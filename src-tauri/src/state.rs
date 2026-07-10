@@ -55,6 +55,8 @@ pub struct AppState {
     pub ssh_pty_sessions: Arc<RwLock<HashMap<String, Arc<tokio::sync::Mutex<SshPtySession>>>>>,
     /// Pending requests sent to frontend plugins, mapped by request UUID.
     pub plugin_requests: Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<Result<serde_json::Value, String>>>>>,
+    /// Limit concurrent file transfers to avoid connection and resource exhaustion.
+    pub transfer_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -68,6 +70,7 @@ impl AppState {
             ssh_sessions: Arc::new(RwLock::new(HashMap::new())),
             ssh_pty_sessions: Arc::new(RwLock::new(HashMap::new())),
             plugin_requests: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            transfer_semaphore: Arc::new(tokio::sync::Semaphore::new(10)),
         }
     }
 

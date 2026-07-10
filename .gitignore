@@ -41,3 +41,7 @@ vault.db-wal
 *.key
 *.backup
 *.bak
+
+# Cargo check target directories
+src-tauri/target_check/
+target_check/

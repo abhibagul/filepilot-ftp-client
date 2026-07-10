@@ -14,6 +14,23 @@ import './index.css';
 
 import { CustomModalContainer } from './components/layout/CustomModalContainer';
 
+let refreshTimeout: ReturnType<typeof setTimeout> | null = null;
+
+const triggerDebouncedRefresh = () => {
+  if (refreshTimeout) {
+    clearTimeout(refreshTimeout);
+  }
+  refreshTimeout = setTimeout(() => {
+    const { refreshLocal, refreshRemote } = useFileSystemStore.getState();
+    refreshLocal().catch(console.error);
+    const activeConn = useConnectionStore.getState().activeConnection;
+    if (activeConn) {
+      refreshRemote(activeConn.connection_id).catch(console.error);
+    }
+    refreshTimeout = null;
+  }, 2000);
+};
+
 export default function App() {
   const navigateLocal = useFileSystemStore((s) => s.navigateLocal);
   const refreshLocal = useFileSystemStore((s) => s.refreshLocal);
@@ -65,10 +82,21 @@ export default function App() {
 
       // Auto-refresh file lists upon successful transfer completion!
       if (status === 'completed') {
-        refreshLocal();
-        const activeConn = useConnectionStore.getState().activeConnection;
-        if (activeConn) {
-          refreshRemote(activeConn.connection_id);
+        const activeTransfers = useTransferStore.getState().transfers;
+        if (activeTransfers.size === 0) {
+          // If queue is empty, cancel any pending debounced refresh and run immediately
+          if (refreshTimeout) {
+            clearTimeout(refreshTimeout);
+            refreshTimeout = null;
+          }
+          refreshLocal().catch(console.error);
+          const activeConn = useConnectionStore.getState().activeConnection;
+          if (activeConn) {
+            refreshRemote(activeConn.connection_id).catch(console.error);
+          }
+        } else {
+          // Otherwise, schedule debounced refresh
+          triggerDebouncedRefresh();
         }
       }
 

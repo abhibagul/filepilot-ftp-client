@@ -64,6 +64,8 @@ export function TransferPanel() {
   }, [showMessageLog, showTransferPanel]);
   const transfers = useTransferStore((s) => s.transfers);
   const history = useTransferStore((s) => s.history);
+  const successfulCount = useTransferStore((s) => s.successfulCount);
+  const failedCount = useTransferStore((s) => s.failedCount);
   const clearHistory = useTransferStore((s) => s.clearHistory);
   const globalSpeedLimit = useTransferStore((s) => s.globalSpeedLimit);
   const setGlobalLimit = useTransferStore((s) => s.setGlobalLimit);
@@ -325,7 +327,7 @@ export function TransferPanel() {
                   ? 'bg-red-500/20 text-accent-red'
                   : 'bg-surface-3 text-text-muted border border-border/80'
               }`}>
-                {failedTransfers.length}
+                {failedCount}
               </span>
             </button>
             <button
@@ -342,7 +344,7 @@ export function TransferPanel() {
                   ? 'bg-emerald-500/20 text-accent-green'
                   : 'bg-surface-3 text-text-muted border border-border/80'
               }`}>
-                {successfulTransfers.length}
+                {successfulCount}
               </span>
             </button>
             <button

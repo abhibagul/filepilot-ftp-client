@@ -136,7 +136,9 @@ export function getParentPath(path: string, isLocal: boolean): string {
   }
   
   const idx = trimmed.lastIndexOf(sep);
-  if (idx === -1) return path;
+  if (idx === -1) {
+    return isLocal ? path : '/';
+  }
   
   const parent = trimmed.slice(0, idx);
   if (parent === '' || (isWindows && parent.endsWith(':'))) {

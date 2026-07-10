@@ -114,7 +114,9 @@ pub async fn upload_file(
     let ctrl = controller.clone();
     let transfer_controllers_thread = transfer_controllers.clone();
     let pool_opt = pool_res.ok();
+    let semaphore = state.transfer_semaphore.clone();
     tokio::spawn(async move {
+        let _permit = semaphore.acquire_owned().await.ok();
         let local_provider = LocalProvider::new();
         let engine = TransferEngine::new();
         let provider = active_conn.provider.read().await;
@@ -316,7 +318,9 @@ pub async fn download_file(
     let ctrl = controller.clone();
     let transfer_controllers_thread = transfer_controllers.clone();
     let pool_opt = pool_res.ok();
+    let semaphore = state.transfer_semaphore.clone();
     tokio::spawn(async move {
+        let _permit = semaphore.acquire_owned().await.ok();
         let local_provider = LocalProvider::new();
         let engine = TransferEngine::new();
         let provider = active_conn.provider.read().await;
@@ -608,8 +612,10 @@ pub async fn migrate_folders(
     let ctrl = controller.clone();
     let transfer_controllers_thread = transfer_controllers.clone();
     let pool_opt = pool_res.ok();
+    let semaphore = state.transfer_semaphore.clone();
 
     tokio::spawn(async move {
+        let _permit = semaphore.acquire_owned().await.ok();
         let local_src;
         let local_dest;
 

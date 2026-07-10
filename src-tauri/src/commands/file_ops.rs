@@ -32,7 +32,7 @@ pub async fn list_directory(
         Ok(entries) => {
             let mut resolved_path = path.clone();
             if !entries.is_empty() {
-                let first = &entries[0].path;
+                let first = entries[0].path.trim_end_matches('/');
                 let last_slash = first.rsplit_once('/');
                 if let Some((parent, _)) = last_slash {
                     resolved_path = if parent.is_empty() { "/".to_string() } else { parent.to_string() };

@@ -31,6 +31,10 @@ interface TransferState {
   transfers: Map<string, TransferProgress>;
   /** Completed/failed transfers for history */
   history: TransferProgress[];
+  /** Total successful transfers count (not sliced) */
+  successfulCount: number;
+  /** Total failed transfers count (not sliced) */
+  failedCount: number;
   /** Global speed limit in bytes per second (0 means no limit) */
   globalSpeedLimit: number;
 
@@ -64,6 +68,8 @@ interface TransferState {
 export const useTransferStore = create<TransferState>((set, get) => ({
   transfers: new Map(),
   history: [],
+  successfulCount: 0,
+  failedCount: 0,
   globalSpeedLimit: 0,
   
   // Real-time speed analytics
@@ -79,8 +85,22 @@ export const useTransferStore = create<TransferState>((set, get) => ({
       const transfers = new Map(state.transfers);
       const isFinishing = progress.status === 'completed' || progress.status === 'failed' || progress.status === 'cancelled';
       
+      let nextSuccessfulCount = state.successfulCount;
+      let nextFailedCount = state.failedCount;
+
+      const prev = state.transfers.get(progress.id);
+      const wasActive = prev && prev.status !== 'completed' && prev.status !== 'failed' && prev.status !== 'cancelled';
+      const isNewCompletion = !prev && (progress.status === 'completed' || progress.status === 'failed' || progress.status === 'cancelled');
+
       if (isFinishing) {
         transfers.delete(progress.id);
+        if (wasActive || isNewCompletion) {
+          if (progress.status === 'completed') {
+            nextSuccessfulCount += 1;
+          } else if (progress.status === 'failed' || progress.status === 'cancelled') {
+            nextFailedCount += 1;
+          }
+        }
       } else {
         transfers.set(progress.id, progress);
       }
@@ -110,6 +130,8 @@ export const useTransferStore = create<TransferState>((set, get) => ({
       return {
         transfers,
         history: filteredHistory,
+        successfulCount: nextSuccessfulCount,
+        failedCount: nextFailedCount,
         speedHistory: nextSpeedHistory,
         lastSampleTime: nextLastSampleTime,
       };
@@ -124,7 +146,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     });
   },
 
-  clearHistory: () => set({ history: [] }),
+  clearHistory: () => set({ history: [], successfulCount: 0, failedCount: 0 }),
 
   pauseTransfer: async (id: string) => {
     try {
