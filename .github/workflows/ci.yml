@@ -18,8 +18,8 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: npm
@@ -38,7 +38,7 @@ jobs:
         platform: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - name: Linux libraries
@@ -56,11 +56,11 @@ jobs:
   servers:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - name: Start test servers
-        run: docker compose -f tests/servers/docker-compose.yml up -d --wait
+        run: docker compose -f tests/servers/docker-compose.yml up -d --wait --wait-timeout 300
       - name: Round trips against SFTP, FTP, FTPS and S3
         run: cargo test -p filepilot-core --test servers -- --ignored --test-threads=1
       - name: Server logs

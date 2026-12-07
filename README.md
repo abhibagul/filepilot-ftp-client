@@ -90,7 +90,7 @@ Release builds also produce signed update packages, so they need the updater key
 npm test                       # frontend unit tests
 cargo test --workspace         # Rust unit tests
 # Round trips against real SFTP, FTP, FTPS and S3 servers (needs Docker):
-docker compose -f tests/servers/docker-compose.yml up -d --wait
+docker compose -f tests/servers/docker-compose.yml up -d --wait --wait-timeout 300
 cargo test -p filepilot-core --test servers -- --ignored --test-threads=1
 ```
 

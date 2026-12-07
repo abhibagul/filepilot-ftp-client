@@ -49,7 +49,7 @@ The `ci` workflow runs on every push and pull request:
 To run the server tests locally (needs Docker):
 
 ```sh
-docker compose -f tests/servers/docker-compose.yml up -d --wait
+docker compose -f tests/servers/docker-compose.yml up -d --wait --wait-timeout 300
 cargo test -p filepilot-core --test servers -- --ignored --test-threads=1
 docker compose -f tests/servers/docker-compose.yml down -v
 ```

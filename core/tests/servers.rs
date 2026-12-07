@@ -1,7 +1,7 @@
 //! Round trips against real servers (SFTP, FTP, FTPS, S3-compatible) started from
 //! tests/servers/docker-compose.yml. Ignored by default:
 //!
-//!   docker compose -f tests/servers/docker-compose.yml up -d --wait
+//!   docker compose -f tests/servers/docker-compose.yml up -d --wait --wait-timeout 300
 //!   cargo test -p filepilot-core --test servers -- --ignored --test-threads=1
 //!
 //! Each test uploads files of several sizes and names, reads them back
@@ -46,7 +46,7 @@ async fn get(p: &dyn TransferProvider, path: &str, offset: u64) -> Vec<u8> {
 
 async fn connect(cfg: &ConnectionConfig) -> Box<dyn TransferProvider> {
     let mut p = ProviderRegistry::create(cfg.protocol).unwrap();
-    // Servers can take a moment after "healthy" to accept logins.
+    // Servers can take a moment after their health check passes to accept logins.
     let mut last = None;
     for _ in 0..10 {
         match p.connect(cfg).await {
