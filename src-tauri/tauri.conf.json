@@ -39,7 +39,21 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: asset: http://asset.localhost",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost https: http: wss: ws:",
+        "worker-src": "'self' blob:",
+        "media-src": "'self' data: blob:",
+        "frame-src": "'none'",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'none'"
+      },
+      "devCsp": null
     }
   },
   "bundle": {
@@ -59,6 +73,18 @@
         "sidebarImage": "assets/installer-sidebar.bmp",
         "installerIcon": "assets/installer-icon.ico",
         "uninstallerIcon": "assets/installer-icon.ico"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJBNkE0OTMzM0QzN0E5N0QKUldSOXFUYzlNMGxxdXB6U0lMS1JET1BaOUlkZjBlc2RubUJPL0dJQmo4TkZseTIvaDZhalV2VHUK",
+      "endpoints": [
+        "https://github.com/abhibagul/filepilot-ftp-client/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

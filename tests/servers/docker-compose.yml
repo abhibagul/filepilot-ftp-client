@@ -1,0 +1,42 @@
+# Real servers for the integration tests in core/tests/servers.rs.
+#
+#   docker compose -f tests/servers/docker-compose.yml up -d --wait
+#   cargo test -p filepilot-core --test servers -- --ignored --test-threads=1
+#   docker compose -f tests/servers/docker-compose.yml down -v
+#
+# Only for testing: the passwords below are public. The tests retry the first
+# login for a few seconds while the servers finish starting.
+name: filepilot-test-servers
+
+services:
+  sftp:
+    image: atmoz/sftp:alpine
+    command: tester:password:1001:1001:upload
+    ports:
+      - "2222:22"
+
+  # Plain FTP and FTPS (explicit TLS, self-signed certificate) on one server.
+  ftp:
+    image: stilliard/pure-ftpd:latest
+    environment:
+      PUBLICHOST: "127.0.0.1"
+      FTP_USER_NAME: tester
+      FTP_USER_PASS: password
+      FTP_USER_HOME: /home/tester
+      FTP_PASSIVE_PORTS: "30000:30009"
+      ADDED_FLAGS: "--tls=1"
+      TLS_CN: "localhost"
+      TLS_ORG: "FilePilot tests"
+      TLS_C: "US"
+    ports:
+      - "2121:21"
+      - "30000-30009:30000-30009"
+
+  # S3-compatible object store (accepts any access key).
+  s3:
+    image: adobe/s3mock:latest
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: filepilot-test
+      initialBuckets: filepilot-test
+    ports:
+      - "9090:9090"

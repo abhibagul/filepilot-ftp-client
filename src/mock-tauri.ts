@@ -56,6 +56,7 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
       }
       if (cmd === 'load_plugin_script') {
         return `
+let files = 1;
 FilePilotAPI.registerProtocol("mockvault", {
   connect: async (config) => {
     FilePilotAPI.log("info", "MockVault connected!");
@@ -70,17 +71,20 @@ FilePilotAPI.registerProtocol("mockvault", {
 FilePilotAPI.registerPanel("vault-stats", {
   title: "Mock Vault Stats",
   icon: "Shield",
-  render: (container) => {
-    container.innerHTML = \`
+  render: () => \`
       <div style="padding: 16px; color: #1e293b; text-align: left;">
         <h3 style="font-size: 14px; font-weight: bold; margin: 0 0 8px 0;">Mock Vault Stats</h3>
         <p style="font-size: 12px; color: #64748b; margin: 0 0 12px 0;">Running inside Browser Mock Mode</p>
         <div style="background: #f1f5f9; padding: 8px; border-radius: 6px; font-size: 11px; margin-bottom: 12px;">
-          Files: 1 | Folders: 0
+          Files: \${files} | window: \${typeof window} | fetch: \${typeof fetch} | indexedDB: \${typeof indexedDB}
         </div>
-        <button style="border: none; background: #ef4444; color: white; padding: 6px 12px; border-radius: 4px; font-size: 11px; cursor: pointer;">Reset Vault Database</button>
+        <img src="x" onerror="document.title='HACKED'"><script>document.title='HACKED2'</script>
+        <a href="javascript:alert(1)">bad link</a>
+        <button data-action="reset" style="border: none; background: #ef4444; color: white; padding: 6px 12px; border-radius: 4px; font-size: 11px; cursor: pointer;">Reset Vault Database</button>
       </div>
-    \`;
+    \`,
+  onAction: async (action) => {
+    if (action === "reset") { files = 0; await FilePilotAPI.notify("Vault reset", "done"); }
   }
 });
         `;

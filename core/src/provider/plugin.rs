@@ -48,17 +48,17 @@ fn get_active_streams() -> &'static Mutex<HashMap<String, StreamSender>> {
 }
 
 pub fn register_stream(stream_id: String, tx: StreamSender) {
-    let mut streams = get_active_streams().lock().unwrap();
+    let mut streams = get_active_streams().lock().unwrap_or_else(|e| e.into_inner());
     streams.insert(stream_id, tx);
 }
 
 pub fn unregister_stream(stream_id: &str) -> Option<StreamSender> {
-    let mut streams = get_active_streams().lock().unwrap();
+    let mut streams = get_active_streams().lock().unwrap_or_else(|e| e.into_inner());
     streams.remove(stream_id)
 }
 
 pub fn push_stream_chunk(stream_id: &str, chunk: Vec<u8>) -> Result<(), String> {
-    let streams = get_active_streams().lock().unwrap();
+    let streams = get_active_streams().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(tx) = streams.get(stream_id) {
         let tx = tx.clone();
         tokio::spawn(async move {

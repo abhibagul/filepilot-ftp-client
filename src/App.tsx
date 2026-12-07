@@ -139,7 +139,7 @@ export default function App() {
                             })
                           }).catch(err => console.error('[Vault Version Save Error]', err));
                         }).catch(err => {
-                          console.log('[Version control] Skipping backup (likely binary or unreadable):', err);
+                          console.debug('[Version control] Skipping backup (likely binary or unreadable):', err);
                         });
                       }
                     } catch (urlErr) {

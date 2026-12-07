@@ -18,3 +18,5 @@ pub mod oauth;
 pub mod dropped;
 
 pub mod site_import;
+pub mod diagnostics;
+pub mod backup;

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { X, Loader2, Save, AlertCircle, Code } from 'lucide-react';
-import Editor from '@monaco-editor/react';
+import Editor from '../../lib/monacoEditor';
 import * as api from '../../lib/tauri-api';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';

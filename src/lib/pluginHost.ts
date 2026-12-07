@@ -1,0 +1,322 @@
+// Runs each plugin in its own Web Worker.
+//
+// A worker has no access to the app window, the Tauri bridge, saved
+// connections or the DOM. The only way out is the message channel below, and
+// the app decides what each message may do: a plugin can register the
+// connection type and panels its manifest declares, read and write its own
+// settings, log and show a notification. Internet access is removed unless the
+// manifest asks for the "network" permission.
+//
+// Plugin code is placed in the worker's own script (no eval), so it also runs
+// under the app's content security policy.
+
+export type PluginPermission = 'network';
+
+export const PERMISSION_LABELS: Record<PluginPermission, string> = {
+  network: 'Connect to the internet',
+};
+
+export interface PluginHostManifest {
+  id: string;
+  name: string;
+  permissions?: string[];
+  protocol?: { scheme: string; name: string };
+  panels?: Array<{ id: string; title: string; icon?: string }>;
+}
+
+/** Messages a plugin sends that the app acts on. */
+export interface PluginHostEvents {
+  onRegisterProtocol(scheme: string): void;
+  onRegisterPanel(id: string, title: string, icon?: string): void;
+  onRegisterSetting(key: string, label: string, type: string, defaultValue: unknown): void;
+  onRefreshPanel(id: string): void;
+  onLog(level: string, message: string): void;
+  /** A call the plugin waits on (settings, notifications, pushing file data). */
+  onCall(method: string, args: unknown[]): Promise<unknown>;
+}
+
+export interface PluginRuntime {
+  readonly pluginId: string;
+  /** Ask the plugin to do something; resolves with its answer. */
+  request(method: string, params: Record<string, unknown>, transfer?: Transferable[]): Promise<any>;
+  terminate(): void;
+}
+
+const READY_TIMEOUT_MS = 10_000;
+
+// Plain JavaScript run at the top of every plugin worker.
+const PRELUDE = String.raw`
+const __perms = new Set(__PLUGIN_PERMISSIONS__);
+const __post = self.postMessage.bind(self);
+
+// Take away what the plugin did not ask for. Storage of the app's origin is
+// always removed: a plugin keeps its data with FilePilotAPI.saveSetting.
+(function lockDown() {
+  const remove = (name) => {
+    for (let o = self; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
+      try { delete o[name]; } catch (_) {}
+      try { Object.defineProperty(o, name, { value: undefined, configurable: false, writable: false }); } catch (_) {}
+    }
+  };
+  ['indexedDB', 'caches', 'BroadcastChannel', 'SharedWorker', 'Worker'].forEach(remove);
+  if (!__perms.has('network')) {
+    ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'WebTransport', 'importScripts'].forEach(remove);
+  }
+})();
+
+const __pending = new Map();
+let __seq = 0;
+function __call(method, args) {
+  return new Promise((resolve, reject) => {
+    const id = ++__seq;
+    __pending.set(id, { resolve, reject });
+    __post({ type: 'call', id, method, args });
+  });
+}
+
+let __protocol = null;
+const __panels = new Map();
+const __writeSessions = new Map();
+const __text = (v) => (v === undefined || v === null ? '' : String(v));
+
+const FilePilotAPI = Object.freeze({
+  registerProtocol(scheme, handler) {
+    __protocol = handler;
+    __post({ type: 'registerProtocol', scheme: __text(scheme) });
+  },
+  registerPanel(id, options) {
+    options = options || {};
+    __panels.set(__text(id), options);
+    __post({ type: 'registerPanel', id: __text(id), title: __text(options.title), icon: options.icon ? __text(options.icon) : undefined });
+  },
+  registerSetting(key, options) {
+    options = options || {};
+    __post({ type: 'registerSetting', key: __text(key), label: __text(options.label || key), settingType: __text(options.type || 'text'), defaultValue: options.default === undefined ? null : options.default });
+  },
+  refreshPanel(id) { __post({ type: 'refreshPanel', id: __text(id) }); },
+  log(level, message) { __post({ type: 'log', level: __text(level), message: __text(message) }); },
+  getSetting(key) { return __call('getSetting', [__text(key)]); },
+  saveSetting(key, value) { return __call('saveSetting', [__text(key), __text(value)]); },
+  notify(title, body) { return __call('notify', [__text(title), __text(body)]); },
+});
+self.FilePilotAPI = FilePilotAPI;
+
+function __need(name) {
+  if (!__protocol) throw new Error('This plugin has not registered a connection type');
+  const fn = __protocol[name];
+  if (typeof fn !== 'function') throw new Error('The plugin does not support ' + name);
+  return fn.bind(__protocol);
+}
+
+async function __handle(method, p) {
+  switch (method) {
+    case 'connect': return (await __need('connect')(p)) || {};
+    case 'disconnect': if (__protocol && __protocol.disconnect) await __protocol.disconnect(); return {};
+    case 'list_dir': return await __need('listDir')(p.path);
+    case 'mkdir': await __need('mkdir')(p.path, p.recursive); return {};
+    case 'rmdir': await __need('rmdir')(p.path, p.recursive); return {};
+    case 'stat': return await __need('stat')(p.path);
+    case 'delete_file': await __need('deleteFile')(p.path); return {};
+    case 'rename': await __need('rename')(p.from, p.to); return {};
+    case 'read_file': {
+      const read = __need('readFile');
+      return await new Promise((resolve, reject) => {
+        let done = false;
+        const finish = (fn, v) => { if (!done) { done = true; fn(v); } };
+        const onChunk = (chunk) => {
+          const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+          return __call('pushChunk', [p.stream_id, bytes]);
+        };
+        try {
+          const r = read(p.path, p.offset || 0, onChunk, () => finish(resolve, {}), (e) => finish(reject, e));
+          if (r && typeof r.then === 'function') r.catch((e) => finish(reject, e));
+        } catch (e) { finish(reject, e); }
+      });
+    }
+    case 'write_file_start': {
+      const session = await __need('writeFileStart')(p.path, p.offset || 0, p.total_size || null);
+      __writeSessions.set(p.stream_id, session);
+      return {};
+    }
+    case 'write_chunk': {
+      const session = __writeSessions.get(p.stream_id);
+      if (!session) throw new Error('Active write session not found');
+      await session.writeChunk(p.data);
+      return {};
+    }
+    case 'write_file_end': {
+      const session = __writeSessions.get(p.stream_id);
+      __writeSessions.delete(p.stream_id);
+      if (session && session.writeEnd) await session.writeEnd();
+      return {};
+    }
+    case 'panel_render': {
+      const panel = __panels.get(p.id);
+      if (!panel || typeof panel.render !== 'function') throw new Error('Unknown panel ' + p.id);
+      const html = await panel.render();
+      if (typeof html !== 'string') throw new Error('render() must return an HTML string');
+      return html;
+    }
+    case 'panel_action': {
+      const panel = __panels.get(p.id);
+      if (!panel || typeof panel.onAction !== 'function') return { rerender: false };
+      const r = await panel.onAction(p.action, p.values || {});
+      return { rerender: r !== false };
+    }
+    default: throw new Error('Unsupported method: ' + method);
+  }
+}
+
+self.onmessage = async (event) => {
+  const m = event.data || {};
+  if (m.type === 'result') {
+    const waiter = __pending.get(m.id);
+    if (!waiter) return;
+    __pending.delete(m.id);
+    if (m.ok) waiter.resolve(m.value); else waiter.reject(new Error(m.error));
+    return;
+  }
+  if (m.type === 'request') {
+    try {
+      const value = await __handle(m.method, m.params || {});
+      __post({ type: 'response', id: m.id, ok: true, value });
+    } catch (e) {
+      __post({ type: 'response', id: m.id, ok: false, error: e && e.message ? e.message : String(e) });
+    }
+  }
+};
+`;
+
+const READY = `\n;__post({ type: 'ready' });\n`;
+
+/** The worker script for one plugin. Exported for tests. */
+export function buildWorkerSource(code: string, permissions: string[]): string {
+  return (
+    PRELUDE.replace('__PLUGIN_PERMISSIONS__', JSON.stringify(permissions)) +
+    // The plugin's own code, in its own function scope.
+    `\n;(function (FilePilotAPI, self) {\n${code}\n}).call(undefined, FilePilotAPI, self);\n` +
+    READY
+  );
+}
+
+export function declaredPermissions(manifest: PluginHostManifest): PluginPermission[] {
+  return (manifest.permissions || []).filter((p): p is PluginPermission => p in PERMISSION_LABELS);
+}
+
+/** What an installed plugin is able to do, in plain words. */
+export function describeAbilities(manifest: PluginHostManifest): string[] {
+  const out: string[] = [];
+  if (manifest.protocol) out.push(`Add ${manifest.protocol.name || manifest.protocol.scheme} connections (${manifest.protocol.scheme}://)`);
+  for (const p of manifest.panels || []) out.push(`Add the “${p.title}” panel`);
+  for (const p of declaredPermissions(manifest)) out.push(PERMISSION_LABELS[p]);
+  if (!declaredPermissions(manifest).includes('network')) out.push('No internet access');
+  return out;
+}
+
+/**
+ * Start a plugin. Resolves once its code has run (and registered what it
+ * provides); rejects if it does not load.
+ */
+export function startPlugin(
+  manifest: PluginHostManifest,
+  code: string,
+  events: PluginHostEvents
+): Promise<PluginRuntime> {
+  const url = URL.createObjectURL(
+    new Blob([buildWorkerSource(code, declaredPermissions(manifest))], { type: 'text/javascript' })
+  );
+  const worker = new Worker(url, { name: `plugin:${manifest.id}` });
+  const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  let seq = 0;
+  let dead = false;
+
+  const allowedPanels = new Set((manifest.panels || []).map((p) => p.id));
+  const allowedScheme = manifest.protocol?.scheme;
+
+  const runtime: PluginRuntime = {
+    pluginId: manifest.id,
+    request(method, params, transfer) {
+      if (dead) return Promise.reject(new Error(`Plugin ${manifest.name} is not running`));
+      return new Promise((resolve, reject) => {
+        const id = ++seq;
+        pending.set(id, { resolve, reject });
+        worker.postMessage({ type: 'request', id, method, params }, transfer || []);
+      });
+    },
+    terminate() {
+      if (dead) return;
+      dead = true;
+      worker.terminate();
+      URL.revokeObjectURL(url);
+      for (const p of pending.values()) p.reject(new Error(`Plugin ${manifest.name} was stopped`));
+      pending.clear();
+    },
+  };
+
+  return new Promise<PluginRuntime>((resolve, reject) => {
+    let ready = false;
+    const timer = window.setTimeout(() => {
+      if (ready) return;
+      runtime.terminate();
+      reject(new Error('The plugin did not finish loading within 10 seconds'));
+    }, READY_TIMEOUT_MS);
+
+    worker.onerror = (e) => {
+      e.preventDefault();
+      const message = e.message || 'The plugin script failed';
+      if (!ready) {
+        window.clearTimeout(timer);
+        runtime.terminate();
+        reject(new Error(message));
+      } else {
+        events.onLog('error', message);
+      }
+    };
+
+    worker.onmessage = async (event: MessageEvent) => {
+      const m = event.data || {};
+      switch (m.type) {
+        case 'ready':
+          ready = true;
+          window.clearTimeout(timer);
+          resolve(runtime);
+          return;
+        case 'response': {
+          const waiter = pending.get(m.id);
+          if (!waiter) return;
+          pending.delete(m.id);
+          if (m.ok) waiter.resolve(m.value);
+          else waiter.reject(new Error(String(m.error)));
+          return;
+        }
+        case 'registerProtocol':
+          if (m.scheme && m.scheme === allowedScheme) events.onRegisterProtocol(m.scheme);
+          else events.onLog('error', `Ignored connection type "${m.scheme}": the manifest declares ${allowedScheme ? `"${allowedScheme}"` : 'none'}`);
+          return;
+        case 'registerPanel':
+          if (allowedPanels.has(m.id)) events.onRegisterPanel(m.id, m.title || m.id, m.icon);
+          else events.onLog('error', `Ignored panel "${m.id}": it is not listed in the manifest`);
+          return;
+        case 'registerSetting':
+          if (m.key) events.onRegisterSetting(m.key, m.label, m.settingType, m.defaultValue);
+          return;
+        case 'refreshPanel':
+          if (allowedPanels.has(m.id)) events.onRefreshPanel(m.id);
+          return;
+        case 'log':
+          events.onLog(String(m.level), String(m.message).slice(0, 4000));
+          return;
+        case 'call': {
+          let reply: { ok: boolean; value?: unknown; error?: string };
+          try {
+            reply = { ok: true, value: await events.onCall(String(m.method), Array.isArray(m.args) ? m.args : []) };
+          } catch (e: any) {
+            reply = { ok: false, error: e?.message || String(e) };
+          }
+          if (!dead) worker.postMessage({ type: 'result', id: m.id, ...reply });
+          return;
+        }
+      }
+    };
+  });
+}

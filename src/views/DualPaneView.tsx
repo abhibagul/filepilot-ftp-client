@@ -96,7 +96,6 @@ export function DualPaneView() {
             await api.migrateFolders(leftConnectionId, f.path, rightConnectionId, dest, false);
           }
         }
-        console.log('Selected files added to migration queue successfully!');
       } else {
         for (const f of files) {
           const finalName = f.renameDestName || f.name;
@@ -124,7 +123,6 @@ export function DualPaneView() {
             await api.migrateFolders(rightConnectionId, f.path, leftConnectionId, dest, false);
           }
         }
-        console.log('Selected files added to migration queue successfully!');
       }
     } catch (err) {
       useToastStore.getState().addToast('Transfer failed: ' + err, 'error', 8000);

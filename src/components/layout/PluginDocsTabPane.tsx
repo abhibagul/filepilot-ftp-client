@@ -70,7 +70,7 @@ export function PluginDocsTabPane() {
                 <div className="space-y-2">
                   <h2 className="text-xl font-black text-text-primary">Extending FilePilot</h2>
                   <p className="text-xs text-text-secondary leading-relaxed">
-                    FilePilot features a fully sandboxed plugin and extension model. Developers can expand the transfer client with custom protocols (e.g. proprietary corporate servers), setup fields, and responsive sidebar tabs without compiling Rust backend code.
+                    Plugins add connection types (for example a company's own storage API), settings and sidebar panels, written in plain JavaScript. Each plugin runs isolated from the rest of FilePilot and can only use what its manifest declares (see Security Sandbox).
                   </p>
                 </div>
 
@@ -329,39 +329,54 @@ await FilePilotAPI.saveSetting("endpoint_url", "https://newapi.internal");`}
                 <div className="space-y-2">
                   <h2 className="text-xl font-black text-text-primary">Sidebar Custom Panels & UI</h2>
                   <p className="text-xs text-text-secondary leading-relaxed">
-                    If your plugin exposes dashboards or status metrics, you can register sidebar panels that render customized HTML views inside the main tab panels:
+                    A panel is listed in the sidebar and opens as a tab. Declare it under <code>panels</code> in <code>manifest.json</code>, then register it with a <code>render()</code> function that returns HTML. Buttons with a <code>data-action</code> attribute call <code>onAction(action, values)</code>, where <code>values</code> holds every input, select and textarea that has a <code>name</code>. The panel is drawn again after <code>onAction</code> unless it returns <code>false</code>.
                   </p>
                 </div>
 
                 <div className="bg-surface-3 border border-border/80 p-5 rounded-2xl space-y-3">
-                  <h3 className="text-xs font-bold text-slate-950 uppercase tracking-wider">Panel Mounting API</h3>
+                  <h3 className="text-xs font-bold text-slate-950 uppercase tracking-wider">Panel API</h3>
                   <pre className="p-4 bg-slate-900 text-[11px] font-mono text-slate-200 rounded-xl overflow-x-auto leading-relaxed">
-{`FilePilotAPI.registerPanel("stats-panel", {
+{`let count = 0;
+
+FilePilotAPI.registerPanel("stats-panel", {   // id listed in manifest.json "panels"
   title: "Vault Stats Overview",
   icon: "Shield",
-  render: (container) => {
-    // container is a raw HTML element div
-    container.innerHTML = \`
-      <div style="padding: 16px; font-family: sans-serif; color: #1e293b;">
-        <h4 style="margin: 0 0 8px 0; font-size: 14px;">Active Vault Connection</h4>
-        <div style="background: #f1f5f9; padding: 12px; border-radius: 8px;">
-          Files Count: <strong id="file-counter">12</strong>
-        </div>
-      </div>
-    \`;
+  render: async () => \`
+    <style>
+      .box { padding: 16px; font-family: sans-serif; }
+      .num { font-size: 20px; font-weight: bold; }
+    </style>
+    <div class="box">
+      <div>Clicks: <span class="num">\${count}</span></div>
+      <input name="note" placeholder="A note">
+      <button data-action="add">Add one</button>
+    </div>\`,
+  onAction: async (action, values) => {
+    if (action === "add") count++;
+    FilePilotAPI.log("info", "Note: " + values.note);
+    // return false to skip redrawing
   }
-});`}
+});
+
+// Redraw from elsewhere, e.g. after a background refresh:
+FilePilotAPI.refreshPanel("stats-panel");`}
                   </pre>
                 </div>
 
                 <div className="space-y-3">
-                  <h3 className="text-sm font-bold text-slate-950 uppercase tracking-wider font-extrabold">UI Conventions</h3>
+                  <h3 className="text-sm font-bold text-slate-950 uppercase tracking-wider font-extrabold">What panel HTML may contain</h3>
                   <ul className="list-disc pl-5 text-xs text-text-secondary space-y-2">
                     <li>
-                      <b>Element Cleanup:</b> The mounting `container` is reused when switching tabs. Always overwrite using `container.innerHTML = ...` or use React ReactDOM mounting with clean unmount hooks.
+                      <b>No scripts.</b> <code>&lt;script&gt;</code>, <code>onclick=</code> and other event attributes, frames, forms and embedded objects are removed before the HTML is shown. Use <code>data-action</code> buttons instead.
                     </li>
                     <li>
-                      <b>Styling Guidelines:</b> Use CSS properties to ensure clean alignments. Standard CSS variables are injected in the webview to inherit themes (e.g. `--text-primary`).
+                      <b>Styles stay inside the panel.</b> A <code>&lt;style&gt;</code> block or <code>style=""</code> attributes only affect your panel, and the app's styles do not leak in.
+                    </li>
+                    <li>
+                      <b>Links</b> to <code>https://</code> pages open in the user's browser.
+                    </li>
+                    <li>
+                      <b>Escape what you insert.</b> Text from files or servers should be HTML-escaped before you put it in the template.
                     </li>
                   </ul>
                 </div>
@@ -372,43 +387,59 @@ await FilePilotAPI.saveSetting("endpoint_url", "https://newapi.internal");`}
             {activeSubTab === 'security' && (
               <div className="space-y-6">
                 <div className="space-y-2">
-                  <h2 className="text-xl font-black text-text-primary">Security Sandbox & Guardrails</h2>
+                  <h2 className="text-xl font-black text-text-primary">Security Sandbox & Permissions</h2>
                   <p className="text-xs text-text-secondary leading-relaxed">
-                    FilePilot executes plugin code inside an isolated environment. The execution container blocks unauthorized node modules or system bridge APIs.
+                    Each plugin runs in its own Web Worker, isolated from the FilePilot window. It cannot see saved connections, passwords, other plugins, local files or the app's internals. Everything it does goes through <code>FilePilotAPI</code>, and FilePilot checks each call against the plugin's manifest.
                   </p>
                 </div>
 
                 <div className="bg-red-50 border border-red-200 p-5 rounded-2xl space-y-3">
-                  <h4 className="text-xs font-bold text-red-800 uppercase tracking-wider">🔒 Banned Scopes</h4>
+                  <h4 className="text-xs font-bold text-red-800 uppercase tracking-wider">🔒 Not available to plugins</h4>
                   <ul className="list-disc pl-5 text-xs text-red-700 space-y-2">
-                    <li>
-                      <b>No Direct fs:</b> Node-like filesystem imports (`fs`, `path`) are blocked.
-                    </li>
-                    <li>
-                      <b>No Native Tauri Internals:</b> Plugins cannot invoke native Tauri methods (`window.__TAURI_INTERNALS__`) directly.
-                    </li>
-                    <li>
-                      <b>No Network Raw Sockets:</b> Network communication must be routed using standard `fetch` or HTTP REST APIs.
-                    </li>
+                    <li><b>The app window and its data:</b> no <code>window</code>, <code>document</code>, <code>localStorage</code> or Tauri bridge.</li>
+                    <li><b>Other connections:</b> a plugin only receives the requests for the connection type it registered.</li>
+                    <li><b>Undeclared features:</b> a connection type or panel not listed in <code>manifest.json</code> is ignored.</li>
+                    <li><b>The internet</b>, unless the manifest asks for the <code>"network"</code> permission: <code>fetch</code>, <code>XMLHttpRequest</code> and <code>WebSocket</code> are removed.</li>
                   </ul>
                 </div>
 
-                <div className="space-y-3">
-                  <h3 className="text-sm font-bold text-slate-950 uppercase tracking-wider font-extrabold">Exposed SDK Context</h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="bg-surface-3 border border-border/80 p-4 rounded-xl space-y-1">
-                      <span className="font-mono text-xs font-bold text-[#00b857]">FilePilotAPI.log(level, msg)</span>
-                      <p className="text-[11px] text-text-secondary">Prints debug/error messages to the terminal logs panel.</p>
-                    </div>
+                <div className="bg-surface-3 border border-border/80 p-5 rounded-2xl space-y-3">
+                  <h3 className="text-xs font-bold text-slate-950 uppercase tracking-wider">Asking for internet access</h3>
+                  <pre className="p-4 bg-slate-900 text-[11px] font-mono text-slate-200 rounded-xl overflow-x-auto leading-relaxed">
+{`// manifest.json
+{
+  "id": "com.example.myplugin",
+  "permissions": ["network"],
+  ...
+}`}
+                  </pre>
+                  <p className="text-[11px] text-text-secondary leading-relaxed">
+                    Users see the permissions before installing. A catalogue entry must list the same permissions, or FilePilot refuses the download.
+                  </p>
+                </div>
 
-                    <div className="bg-surface-3 border border-border/80 p-4 rounded-xl space-y-1">
-                      <span className="font-mono text-xs font-bold text-[#00b857]">FilePilotAPI.getSetting(key)</span>
-                      <p className="text-[11px] text-text-secondary">Reads setting parameters securely namespace-checked from the local store.</p>
-                    </div>
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold text-slate-950 uppercase tracking-wider font-extrabold">The whole SDK</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {[
+                      ['registerProtocol(scheme, handler)', 'Provide the connection type declared under "protocol".'],
+                      ['registerPanel(id, { title, icon, render, onAction })', 'Provide a panel declared under "panels".'],
+                      ['refreshPanel(id)', 'Draw a panel again.'],
+                      ['registerSetting(key, { label, type, default })', 'Add a field to the plugin\'s settings.'],
+                      ['getSetting(key) / saveSetting(key, value)', 'Read and write this plugin\'s own settings.'],
+                      ['notify(title, body)', 'Show a notification in FilePilot.'],
+                      ['log(level, message)', 'Write to the developer console ("info", "warn", "error").'],
+                    ].map(([sig, text]) => (
+                      <div key={sig} className="bg-surface-3 border border-border/80 p-4 rounded-xl space-y-1">
+                        <span className="font-mono text-xs font-bold text-[#00b857]">FilePilotAPI.{sig}</span>
+                        <p className="text-[11px] text-text-secondary">{text}</p>
+                      </div>
+                    ))}
                   </div>
                 </div>
               </div>
             )}
+
 
             {/* 8. FULL BOILERPLATE SCRIPT */}
             {activeSubTab === 'boilerplate' && (
@@ -529,17 +560,19 @@ FilePilotAPI.registerProtocol("customrest", {
   }
 });
 
-// 3. Register Sidebar Status Panel
+// 3. Register Sidebar Status Panel (also list "stats-panel" under "panels" in manifest.json)
 FilePilotAPI.registerPanel("stats-panel", {
   title: "API Connections Stats",
   icon: "Shield",
-  render: (container) => {
-    container.innerHTML = \`
-      <div style="padding: 16px; font-family: sans-serif; color: #1e293b;">
-        <h4 style="margin:0 0 6px 0; font-size:13px;">API Status Overview</h4>
-        <p style="margin:0; font-size:11px; color:#64748b;">All endpoints operating normally</p>
-      </div>
-    \`;
+  render: () => \`
+    <div style="padding: 16px; font-family: sans-serif; color: #1e293b;">
+      <h4 style="margin:0 0 6px 0; font-size:13px;">API Status Overview</h4>
+      <p style="margin:0; font-size:11px; color:#64748b;">\${Object.keys(files).length} files stored</p>
+      <button data-action="clear">Clear all files</button>
+    </div>
+  \`,
+  onAction: async (action) => {
+    if (action === "clear") files = {};
   }
 });`}
                   </pre>
@@ -570,7 +603,7 @@ FilePilotAPI.registerPanel("stats-panel", {
                       <b>Keyboard Shortcut:</b> Press <kbd className="bg-surface-2 px-1 py-0.5 rounded border border-border shadow-sm font-sans font-bold">F12</kbd> or <kbd className="bg-surface-2 px-1 py-0.5 rounded border border-border shadow-sm font-sans font-bold">Ctrl + Shift + I</kbd> when the application has window focus.
                     </li>
                     <li>
-                      <b>Debugging in Inspector:</b> In the DevTools window, navigate to the <b>"Console"</b> tab to review script logs or use the <b>"Sources"</b> tab to set breakpoints inside evaluated plugin entry code.
+                      <b>Debugging in Inspector:</b> In the DevTools window, navigate to the <b>"Console"</b> tab to review script logs or use the <b>"Sources"</b> tab to set breakpoints in your plugin. Each plugin appears there as its own worker, named <code>plugin:&lt;id&gt;</code>.
                     </li>
                   </ul>
                 </div>

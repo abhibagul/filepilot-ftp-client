@@ -350,8 +350,8 @@ impl TransferEngine {
             }
             is_sync = ctrl.is_sync_operation.load(Ordering::Relaxed);
             if is_sync {
-                db_pool = ctrl.sqlite_pool.lock().unwrap().clone();
-                job_id = ctrl.job_id.lock().unwrap().clone();
+                db_pool = ctrl.sqlite_pool.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                job_id = ctrl.job_id.lock().unwrap_or_else(|e| e.into_inner()).clone();
             }
         }
 
@@ -365,7 +365,7 @@ impl TransferEngine {
 
         let mut file_path = dest_path.to_string();
         if let Some(ctrl) = controller {
-            if let Some(ref d_root) = *ctrl.dest_root.lock().unwrap() {
+            if let Some(ref d_root) = *ctrl.dest_root.lock().unwrap_or_else(|e| e.into_inner()) {
                 if dest_path.starts_with(d_root) {
                     file_path = dest_path[d_root.len()..].trim_start_matches(['/', '\\']).to_string().replace('\\', "/");
                 }

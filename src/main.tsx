@@ -1,11 +1,14 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import App from './App';
 import './fonts';
 import { installFocusTrap } from './lib/focusTrap';
 import { startLogListener } from './stores/logStore';
 import { startTransferReportListener, useTransferStore } from './stores/transferStore';
+import { restoreDurable } from './lib/durableStorage';
+import { installErrorLogging } from './lib/errorLogging';
+import { startUpdateChecks } from './stores/updateStore';
 
+installErrorLogging();
 installFocusTrap();
 startLogListener();
 startTransferReportListener();
@@ -39,6 +42,12 @@ async function start() {
   if (import.meta.env.DEV && !(window as any).__TAURI_INTERNALS__) {
     await import('./mock-tauri');
   }
+
+  // Scripts, automations and pinned items from the database (see
+  // durableStorage) must be in place before the stores read them.
+  await restoreDurable();
+  const { default: App } = await import('./App');
+  void startUpdateChecks();
 
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>

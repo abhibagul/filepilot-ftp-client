@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { DiffEditor } from '@monaco-editor/react';
+import { DiffEditor } from '../../lib/monacoEditor';
 import { X, Loader2, GitCompare, RefreshCw } from 'lucide-react';
 import * as api from '../../lib/tauri-api';
 import { useConnectionStore } from '../../stores/connectionStore';

@@ -23,6 +23,7 @@ import { formatBytes } from '../../lib/formatters';
 import * as api from '../../lib/tauri-api';
 import { FolderPicker } from '../layout/FolderPicker';
 import { DiffViewerModal } from '../file-browser/DiffViewerModal';
+import { saveDurable } from '../../lib/durableStorage';
 
 type Action = 'upload' | 'download' | 'delete_local' | 'delete_remote' | 'conflict' | 'in_sync';
 type Direction = 'two-way' | 'upload' | 'download';
@@ -122,7 +123,7 @@ export function SyncTab() {
     if (!localDir.trim() || !remoteDir.trim()) return setError('Choose both folders.');
     setLoading(true);
     setError(null);
-    localStorage.setItem('filepilot_sync_exclude', exclude);
+    saveDurable('filepilot_sync_exclude', exclude);
     try {
       const results = await invoke<SyncDifference[]>('compare_directories', {
         options: {

@@ -28,6 +28,7 @@ import { PluginDocsTabPane } from './PluginDocsTabPane';
 import { SshMacroEditorTabPane } from './SshMacroEditorTabPane';
 
 import { useThemeStore } from '../../stores/themeStore';
+import { UpdateBanner } from './UpdateBanner';
 
 // alert() from plugins and macro scripts shows the app's own dialog instead of
 // the browser one. (App code uses typed toasts; the type here is a guess from
@@ -241,7 +242,9 @@ export function AppShell() {
   ]);
 
   return (
-    <div className={`flex h-screen w-screen overflow-hidden bg-surface-0 theme-${theme}`}>
+    <div className={`flex flex-col h-screen w-screen overflow-hidden bg-surface-0 theme-${theme}`}>
+      <UpdateBanner />
+      <div className="flex flex-1 min-h-0">
       <Sidebar
         onConnect={() => {
           setEditingProfile(null);
@@ -355,6 +358,7 @@ export function AppShell() {
 
       {/* Alert Modals Overlay */}
       <AlertContainer />
+      </div>
     </div>
   );
 }

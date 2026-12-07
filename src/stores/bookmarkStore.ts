@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { saveDurable } from '../lib/durableStorage';
 
 export interface PinnedItem {
   id: string;
@@ -50,14 +51,14 @@ export const useBookmarkStore = create<BookmarkState>((set, get) => {
 
       const updated = [...pinnedItems, newItem];
       set({ pinnedItems: updated });
-      localStorage.setItem('filepilot_pinned_items', JSON.stringify(updated));
+      saveDurable('filepilot_pinned_items', JSON.stringify(updated));
     },
 
     unpinItem: (id) => {
       const { pinnedItems } = get();
       const updated = pinnedItems.filter((p) => p.id !== id);
       set({ pinnedItems: updated });
-      localStorage.setItem('filepilot_pinned_items', JSON.stringify(updated));
+      saveDurable('filepilot_pinned_items', JSON.stringify(updated));
     },
 
     isPinned: (path, isLocal, connectionIdOrHost) => {

@@ -11,6 +11,8 @@ import { useAlertStore } from './alertStore';
 import { useConnectionStore } from './connectionStore';
 import type { SyncJobFinished } from '../lib/tauri-api';
 import { emitAutomationEvent } from '../lib/automationBus';
+import { saveDurable } from '../lib/durableStorage';
+import { fillTemplate, ruleMatches } from '../lib/automationRules';
 
 export type AutomationEventType =
   | 'app_started'
@@ -101,17 +103,17 @@ export const useAutomationStore = create<AutomationState>((set, get) => ({
   saveRule: (rule) => {
     const exists = get().rules.some((r) => r.id === rule.id);
     const rules = exists ? get().rules.map((r) => (r.id === rule.id ? rule : r)) : [...get().rules, rule];
-    localStorage.setItem(RULES_KEY, JSON.stringify(rules));
+    saveDurable(RULES_KEY, JSON.stringify(rules));
     set({ rules });
   },
   deleteRule: (id) => {
     const rules = get().rules.filter((r) => r.id !== id);
-    localStorage.setItem(RULES_KEY, JSON.stringify(rules));
+    saveDurable(RULES_KEY, JSON.stringify(rules));
     set({ rules });
   },
   setEnabled: (id, enabled) => {
     const rules = get().rules.map((r) => (r.id === id ? { ...r, enabled } : r));
-    localStorage.setItem(RULES_KEY, JSON.stringify(rules));
+    saveDurable(RULES_KEY, JSON.stringify(rules));
     set({ rules });
   },
   clearRuns: () => {
@@ -136,34 +138,8 @@ function recordRun(rule: AutomationRule, ok: boolean, message: string) {
 }
 
 /** Replace {field} placeholders with event values. */
-export function fillTemplate(template: string, event: AutomationContext): string {
-  return template.replace(/\{(\w+)\}/g, (_, key: string) => {
-    const v = event[key];
-    return v === undefined || v === null ? '' : String(v);
-  });
-}
 
-function wildcardToRegExp(pattern: string): RegExp {
-  const escaped = pattern.trim().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
-  return new RegExp(`^${escaped}$`, 'i');
-}
 
-function ruleMatches(rule: AutomationRule, event: AutomationContext): boolean {
-  if (!rule.enabled || rule.event !== event.type) return false;
-  if (rule.profileId && event.profileId !== rule.profileId) return false;
-  if (rule.filePattern?.trim()) {
-    const file = String(event.file ?? '');
-    const patterns = rule.filePattern.split(',').map((p) => p.trim()).filter(Boolean);
-    if (!patterns.some((p) => wildcardToRegExp(p).test(file))) return false;
-  }
-  if (rule.event === 'job_finished') {
-    if (rule.jobId && event.jobId !== rule.jobId) return false;
-    const status = String(event.status ?? '');
-    if (rule.jobStatus === 'success' && status !== 'success') return false;
-    if (rule.jobStatus === 'problem' && status !== 'partial' && status !== 'failed') return false;
-  }
-  return true;
-}
 
 async function runRule(rule: AutomationRule, event: AutomationContext): Promise<void> {
   const a = rule.action;
@@ -228,7 +204,7 @@ function sampleEvent(type: AutomationEventType): AutomationContext {
   }
 }
 
-export { emitAutomationEvent };
+export { emitAutomationEvent, fillTemplate };
 
 let started = false;
 

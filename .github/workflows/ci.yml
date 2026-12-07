@@ -1,0 +1,68 @@
+name: ci
+
+# Checks every push and pull request: type check, unit tests and a build on
+# Windows, macOS and Linux, plus round trips against real SFTP/FTP/FTPS/S3
+# servers. Releases are built by release.yml.
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Unit tests
+        run: npm test
+      - name: Build
+        run: npx vite build
+
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      # tauri::generate_context! needs the frontend folder to exist.
+      - name: Placeholder frontend
+        shell: bash
+        run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
+      - name: Tests
+        run: cargo test --workspace
+
+  servers:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Start test servers
+        run: docker compose -f tests/servers/docker-compose.yml up -d --wait
+      - name: Round trips against SFTP, FTP, FTPS and S3
+        run: cargo test -p filepilot-core --test servers -- --ignored --test-threads=1
+      - name: Server logs
+        if: failure()
+        run: docker compose -f tests/servers/docker-compose.yml logs

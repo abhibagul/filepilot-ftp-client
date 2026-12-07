@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { saveDurable } from '../lib/durableStorage';
 
 export interface MacroScript {
   id: string;
@@ -101,7 +102,7 @@ export const useMacroStore = create<MacroState>((set, get) => ({
       } catch (_) {}
     }
     // Seed default templates if empty
-    localStorage.setItem('filepilot_macros', JSON.stringify(DEFAULT_TEMPLATES));
+    saveDurable('filepilot_macros', JSON.stringify(DEFAULT_TEMPLATES));
     set({ scripts: DEFAULT_TEMPLATES });
   },
 
@@ -114,14 +115,14 @@ export const useMacroStore = create<MacroState>((set, get) => ({
     } else {
       updated = [...scripts, script];
     }
-    localStorage.setItem('filepilot_macros', JSON.stringify(updated));
+    saveDurable('filepilot_macros', JSON.stringify(updated));
     set({ scripts: updated });
   },
 
   deleteScript: (id) => {
     const { scripts } = get();
     const updated = scripts.filter(s => s.id !== id);
-    localStorage.setItem('filepilot_macros', JSON.stringify(updated));
+    saveDurable('filepilot_macros', JSON.stringify(updated));
     set({ scripts: updated });
   },
 

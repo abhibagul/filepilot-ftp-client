@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import Editor from '@monaco-editor/react';
+import Editor from '../../lib/monacoEditor';
 import { Play, Save, FileCode, Terminal, HelpCircle, Columns, Rows, Square } from 'lucide-react';
 import { useMacroStore, MacroScript } from '../../stores/macroStore';
 import { runMacroInSandbox, stopAllScripts } from '../../lib/macroSandbox';

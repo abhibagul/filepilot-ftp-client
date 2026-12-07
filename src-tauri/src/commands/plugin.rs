@@ -515,6 +515,25 @@ fn unzip_safely(bytes: &[u8], dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A downloaded plugin may not ask for more than the catalogue showed the user
+/// before they agreed to install it.
+fn check_permissions(manifest: &Value, listed: &[String]) -> Result<(), String> {
+    let asked: Vec<&str> = manifest
+        .get("permissions")
+        .and_then(|p| p.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let extra: Vec<&str> = asked.into_iter().filter(|p| !listed.iter().any(|l| l == p)).collect();
+    if extra.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "The plugin asks for permissions the catalogue does not list ({}). It was not installed.",
+            extra.join(", ")
+        ))
+    }
+}
+
 /// Install a plugin from the catalogue: download its zip, check it is the
 /// one the catalogue lists (SHA-256) and that it is the plugin expected.
 #[tauri::command]
@@ -523,6 +542,7 @@ pub async fn install_plugin_from_url(
     url: String,
     sha256: String,
     plugin_id: String,
+    permissions: Option<Vec<String>>,
 ) -> Result<Value, String> {
     use sha2::{Digest, Sha256};
     let plugins_dir = get_plugins_dir(&app_handle)?;
@@ -552,6 +572,7 @@ pub async fn install_plugin_from_url(
         if id != plugin_id {
             return Err(format!("The archive contains plugin '{}', not '{}'", id, plugin_id));
         }
+        check_permissions(&manifest, permissions.as_deref().unwrap_or(&[]))?;
         let dest_dir = plugin_dir_for(&plugins_dir, id)?;
         // Replace an older version.
         if dest_dir.exists() {
@@ -567,6 +588,14 @@ pub async fn install_plugin_from_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permissions_must_be_listed_in_the_catalogue() {
+        let m = serde_json::json!({ "id": "x", "permissions": ["network"] });
+        assert!(check_permissions(&m, &[]).is_err());
+        assert!(check_permissions(&m, &["network".to_string()]).is_ok());
+        assert!(check_permissions(&serde_json::json!({ "id": "x" }), &[]).is_ok());
+    }
 
     #[test]
     fn plugin_ids_cannot_escape() {

@@ -1,9 +1,10 @@
 {
   "id": "mock-vault",
   "name": "Mock Vault",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Simulates a vault storage protocol. Reads and writes files to a mock in-memory database.",
   "entry": "index.js",
+  "permissions": [],
   "protocol": {
     "scheme": "mockvault",
     "name": "Mock Vault",

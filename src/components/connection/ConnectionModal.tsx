@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { X, Loader2, AlertCircle, Server, Cloud, ChevronDown, ChevronRight, CheckCircle2, LogIn } from 'lucide-react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -38,11 +38,24 @@ const inputClass =
 const labelClass = 'block text-[11px] font-bold text-text-secondary uppercase tracking-wider mb-1.5';
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  const labelId = useId();
+  const hintId = useId();
+  const ref = useRef<HTMLDivElement>(null);
+  // Name the field's control after the visible label (and describe it with
+  // the hint) for screen readers, without every caller passing ids.
+  useEffect(() => {
+    const control = ref.current?.querySelector<HTMLElement>('input, select, textarea');
+    if (!control) return;
+    if (!control.hasAttribute('aria-label') && !control.hasAttribute('aria-labelledby')) {
+      control.setAttribute('aria-labelledby', labelId);
+    }
+    if (hint) control.setAttribute('aria-describedby', hintId);
+  });
   return (
-    <div className="text-left">
-      <label className={labelClass}>{label}</label>
+    <div ref={ref} className="text-left">
+      <label id={labelId} className={labelClass}>{label}</label>
       {children}
-      {hint && <p className="mt-1 text-[11px] text-text-muted leading-snug">{hint}</p>}
+      {hint && <p id={hintId} className="mt-1 text-[11px] text-text-muted leading-snug">{hint}</p>}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 // In-memory mock database of files
-let mockDb = {
+const initialDb = () => ({
   "/": [
     { name: "credentials.json", path: "/credentials.json", entry_type: "file", size: 94, modified: new Date().toISOString(), permissions: "rw-r--r--", owner: "vault" },
     { name: "production_keys.txt", path: "/production_keys.txt", entry_type: "file", size: 24, modified: new Date().toISOString(), permissions: "r--------", owner: "admin" },
@@ -8,14 +8,16 @@ let mockDb = {
   "/backups": [
     { name: "db_dump.sql", path: "/backups/db_dump.sql", entry_type: "file", size: 450, modified: new Date().toISOString(), permissions: "rw-r-----", owner: "postgres" }
   ]
-};
+});
+let mockDb = initialDb();
 
 // Raw file contents dictionary
-let mockFileContents = {
+const initialContents = () => ({
   "/credentials.json": JSON.stringify({ database: "production", port: 5432, username: "db_admin" }, null, 2),
   "/production_keys.txt": "super-secret-vault-key-123",
   "/backups/db_dump.sql": "CREATE TABLE users (id SERIAL PRIMARY KEY, username VARCHAR(50));\nINSERT INTO users VALUES (1, 'alice');"
-};
+});
+let mockFileContents = initialContents();
 
 // Register custom protocol
 FilePilotAPI.registerProtocol("mockvault", {
@@ -231,72 +233,54 @@ FilePilotAPI.registerProtocol("mockvault", {
   }
 });
 
-// Register custom sidebar panel
+// Register custom sidebar panel.
+// render() returns HTML (scripts are removed); buttons with data-action call
+// onAction(action, values), and the panel is drawn again afterwards.
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
 FilePilotAPI.registerPanel("vault-stats", {
   title: "Mock Vault Stats",
   icon: "Shield",
-  render: (container) => {
-    // Render statistical metrics panel
-    const renderPanel = async () => {
-      const endpoint = await FilePilotAPI.getSetting("endpoint") || "https://vault.mock.internal";
-      const fileCount = Object.keys(mockFileContents).length;
-      const dirCount = Object.keys(mockDb).length;
-      
-      container.innerHTML = `
-        <div style="padding: 16px; font-family: sans-serif; color: #1e293b; text-align: left; display: flex; flex-col; gap: 16px;">
-          <div style="background: linear-gradient(135deg, #1e293b, #0f172a); color: white; padding: 16px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);">
-            <h4 style="margin: 0 0 4px 0; font-size: 11px; text-transform: uppercase; tracking: 0.05em; color: #94a3b8;">Active Extension</h4>
-            <h3 style="margin: 0; font-size: 18px; font-weight: bold; display: flex; align-items: center; gap: 6px;">
-              <span>Mock Vault Server</span>
-              <span style="display:inline-block; width: 8px; height: 8px; background: #10b981; border-radius: 50%;"></span>
-            </h3>
-            <p style="margin: 8px 0 0 0; font-size: 11px; color: #cbd5e1; font-family: monospace; word-break: break-all;">
-              ${endpoint}
-            </p>
-          </div>
-          
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-            <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 12px; border-radius: 10px; text-align: center;">
-              <span style="font-size: 20px; font-weight: bold; color: #0f172a; display: block;">${fileCount}</span>
-              <span style="font-size: 9px; font-weight: bold; color: #64748b; text-transform: uppercase;">Files</span>
-            </div>
-            <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 12px; border-radius: 10px; text-align: center;">
-              <span style="font-size: 20px; font-weight: bold; color: #0f172a; display: block;">${dirCount}</span>
-              <span style="font-size: 9px; font-weight: bold; color: #64748b; text-transform: uppercase;">Directories</span>
-            </div>
-          </div>
-          
-          <div style="background: #f1f5f9; border-radius: 8px; padding: 10px; font-size: 10px; color: #475569;">
-            <strong>Vault Database Info:</strong> Real-time changes are saved locally to standard memory context. Files can be created, uploaded, renamed or deleted.
-          </div>
-          
-          <button id="reset-vault-btn" style="width: 100%; border: none; background: #ef4444; hover:background: #dc2626; color: white; padding: 8px; border-radius: 6px; font-size: 11px; font-weight: bold; cursor: pointer; transition: background 0.15s;">
-            Reset Vault Database
-          </button>
+  render: async () => {
+    const endpoint = (await FilePilotAPI.getSetting("endpoint")) || "https://vault.mock.internal";
+    const fileCount = Object.keys(mockFileContents).length;
+    const dirCount = Object.keys(mockDb).length;
+    return `
+      <style>
+        .wrap { padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+        .hero { background: linear-gradient(135deg, #1e293b, #0f172a); color: white; padding: 16px; border-radius: 12px; }
+        .hero h4 { margin: 0 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #94a3b8; }
+        .hero h3 { margin: 0; font-size: 18px; display: flex; align-items: center; gap: 6px; }
+        .dot { width: 8px; height: 8px; background: #10b981; border-radius: 50%; display: inline-block; }
+        .endpoint { margin: 8px 0 0; font: 11px monospace; color: #cbd5e1; word-break: break-all; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .stat { background: #f8fafc; border: 1px solid #e2e8f0; padding: 12px; border-radius: 10px; text-align: center; }
+        .stat b { font-size: 20px; display: block; color: #0f172a; }
+        .stat span { font-size: 9px; font-weight: bold; color: #64748b; text-transform: uppercase; }
+        .note { background: #f1f5f9; border-radius: 8px; padding: 10px; font-size: 11px; color: #475569; }
+        .danger { width: 100%; border: none; background: #ef4444; color: white; padding: 8px; border-radius: 6px; font-size: 11px; font-weight: bold; }
+        .danger:hover { background: #dc2626; }
+      </style>
+      <div class="wrap">
+        <div class="hero">
+          <h4>Active extension</h4>
+          <h3><span>Mock Vault Server</span><span class="dot"></span></h3>
+          <p class="endpoint">${escapeHtml(endpoint)}</p>
         </div>
-      `;
-      
-      container.querySelector("#reset-vault-btn").addEventListener("click", () => {
-        mockDb = {
-          "/": [
-            { name: "credentials.json", path: "/credentials.json", entry_type: "file", size: 94, modified: new Date().toISOString(), permissions: "rw-r--r--", owner: "vault" },
-            { name: "production_keys.txt", path: "/production_keys.txt", entry_type: "file", size: 24, modified: new Date().toISOString(), permissions: "r--------", owner: "admin" },
-            { name: "backups", path: "/backups", entry_type: "directory", modified: new Date().toISOString(), permissions: "rwxr-xr-x", owner: "system" }
-          ],
-          "/backups": [
-            { name: "db_dump.sql", path: "/backups/db_dump.sql", entry_type: "file", size: 450, modified: new Date().toISOString(), permissions: "rw-r-----", owner: "postgres" }
-          ]
-        };
-        mockFileContents = {
-          "/credentials.json": JSON.stringify({ database: "production", port: 5432, username: "db_admin" }, null, 2),
-          "/production_keys.txt": "super-secret-vault-key-123",
-          "/backups/db_dump.sql": "CREATE TABLE users (id SERIAL PRIMARY KEY, username VARCHAR(50));\nINSERT INTO users VALUES (1, 'alice');"
-        };
-        FilePilotAPI.log("info", "MockVault database reset to default.");
-        renderPanel();
-      });
-    };
-    
-    renderPanel();
+        <div class="grid">
+          <div class="stat"><b>${fileCount}</b><span>Files</span></div>
+          <div class="stat"><b>${dirCount}</b><span>Directories</span></div>
+        </div>
+        <div class="note"><strong>Vault database:</strong> changes are kept in memory while the app runs. Files can be created, uploaded, renamed or deleted.</div>
+        <button class="danger" data-action="reset">Reset vault database</button>
+      </div>`;
+  },
+  onAction: async (action) => {
+    if (action === "reset") {
+      mockDb = initialDb();
+      mockFileContents = initialContents();
+      FilePilotAPI.log("info", "MockVault database reset to default.");
+      await FilePilotAPI.notify("Vault reset", "The mock database was restored.");
+    }
   }
 });

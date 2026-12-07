@@ -46,6 +46,9 @@ for (const p of registry.plugins) {
     }
     const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
     if (manifest.id !== p.id) { fail(id, `manifest id is "${manifest.id}"`); continue; }
+    const listed = Array.isArray(p.permissions) ? p.permissions : [];
+    const extra = (manifest.permissions ?? []).filter((x) => !listed.includes(x));
+    if (extra.length) { fail(id, `manifest asks for permissions the catalogue does not list: ${extra.join(', ')}`); continue; }
     if (manifest.version && manifest.version !== p.version) {
       console.warn(`! ${id}: manifest version ${manifest.version} differs from the catalogue's ${p.version}`);
     }

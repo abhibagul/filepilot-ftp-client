@@ -159,6 +159,8 @@ function createApi(log: (line: string) => void) {
 type SandboxApi = ReturnType<typeof createApi>;
 
 // The worker: an `fp` proxy whose calls are sent to the app, and the script.
+// The script is part of the worker's own source (no eval), so it runs under
+// the app's content security policy; a syntax error fails the worker load.
 const WORKER_SOURCE = `
 let seq = 0;
 const pending = new Map();
@@ -186,8 +188,7 @@ self.onmessage = async (e) => {
   } else if (m.type === 'run') {
     event = m.event;
     try {
-      const fn = new Function('fp', 'return (async () => {\\n' + m.code + '\\n})();');
-      await fn(fp);
+      await __script(fp);
       postMessage({ type: 'done' });
     } catch (err) {
       postMessage({ type: 'error', message: String((err && err.message) || err) });
@@ -196,7 +197,10 @@ self.onmessage = async (e) => {
 };
 `;
 
-let workerUrl: string | null = null;
+function workerSource(code: string): string {
+  return `${WORKER_SOURCE}\nconst __script = async function (fp) {\n${code}\n};\n`;
+}
+
 const running = new Set<Worker>();
 
 /** Stop every script that is running. */
@@ -218,8 +222,8 @@ export function runningScriptCount(): number {
 export function runMacroInSandbox(code: string, options: RunOptions = {}): Promise<void> {
   const log = options.onLog ?? ((line: string) => useMacroStore.getState().addLog(`[SCRIPT] ${line}`));
   const sandbox: SandboxApi = createApi(log);
-  if (!workerUrl) workerUrl = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
-  const worker = new Worker(workerUrl);
+  const workerUrl = URL.createObjectURL(new Blob([workerSource(code)], { type: 'text/javascript' }));
+  const worker = new Worker(workerUrl, { name: 'script' });
   running.add(worker);
 
   return new Promise<void>((resolve, reject) => {
@@ -235,6 +239,7 @@ export function runMacroInSandbox(code: string, options: RunOptions = {}): Promi
       if (idleTimer) clearTimeout(idleTimer);
       worker.terminate();
       running.delete(worker);
+      URL.revokeObjectURL(workerUrl);
       if (err) reject(err);
       else resolve();
     };
@@ -289,10 +294,11 @@ export function runMacroInSandbox(code: string, options: RunOptions = {}): Promi
         clearTimeout(timeout);
         if (idleTimer) clearTimeout(idleTimer);
         running.delete(worker);
+        URL.revokeObjectURL(workerUrl);
         reject(new Error('Stopped'));
       }
     };
-    worker.postMessage({ type: 'run', code, event: options.event ?? null });
+    worker.postMessage({ type: 'run', event: options.event ?? null });
   });
 }
 

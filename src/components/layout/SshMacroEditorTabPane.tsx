@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
-import Editor from '@monaco-editor/react';
+import Editor from '../../lib/monacoEditor';
 import { Play, Save, FileCode, Terminal, HelpCircle, Columns, Rows } from 'lucide-react';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { SplitPane } from './SplitPane';
 import { invoke } from '@tauri-apps/api/core';
+import { saveDurable } from '../../lib/durableStorage';
 
 interface SshMacroEditorTabPaneProps {
   tab: {
@@ -111,7 +112,7 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
       list.push(item);
     }
 
-    localStorage.setItem('filepilot_ssh_macros', JSON.stringify(list));
+    saveDurable('filepilot_ssh_macros', JSON.stringify(list));
     setLogs((prev) => [...prev, `💾 [INFO] Macro "${label}" saved successfully.`]);
   };
 

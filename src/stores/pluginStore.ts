@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { startPlugin, type PluginRuntime } from '../lib/pluginHost';
+import { useToastStore } from './toastStore';
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -9,7 +11,10 @@ export interface PluginManifest {
   name: string;
   version: string;
   description?: string;
+  author?: string;
   entry?: string;
+  /** Extra abilities the plugin asks for; see PERMISSION_LABELS. */
+  permissions?: string[];
   protocol?: {
     scheme: string;
     name: string;
@@ -40,7 +45,6 @@ export interface RegisteredPanel {
   id: string;
   title: string;
   icon?: string;
-  render: (container: HTMLDivElement) => void;
 }
 
 export interface RegisteredSetting {
@@ -58,225 +62,134 @@ export interface PluginDetails {
 
 interface PluginState {
   plugins: PluginDetails[];
-  registeredProtocols: Record<string, any>;
+  /** scheme -> plugin id */
+  registeredProtocols: Record<string, string>;
   registeredPanels: RegisteredPanel[];
   registeredSettings: RegisteredSetting[];
+  /** Why an enabled plugin is not running, by plugin id. */
+  loadErrors: Record<string, string>;
+  /** Bumped when a plugin asks for a panel to be drawn again ("pluginId:panelId"). */
+  panelRevisions: Record<string, number>;
   isLoaded: boolean;
 
-  // Actions
   initializePlugins: () => Promise<void>;
   installPlugin: (srcPath: string) => Promise<void>;
   deletePlugin: (pluginId: string) => Promise<void>;
   togglePlugin: (pluginId: string, enabled: boolean) => Promise<void>;
-  registerProtocol: (scheme: string, handler: any) => void;
-  registerPanel: (pluginId: string, panelId: string, options: { title: string; icon?: string; render: (c: HTMLDivElement) => void }) => void;
-  registerSetting: (pluginId: string, key: string, options: { label: string; type: any; default?: any }) => void;
 }
+
+/** Running plugins, by id. */
+const runtimes = new Map<string, PluginRuntime>();
 
 /** Tail of the plugin (re)load queue; see initializePlugins. */
 let pluginInitQueue: Promise<void> = Promise.resolve();
 
-// ── Utility: Base64 Helpers ─────────────────────────────────────────────
-
 function uint8ArrayToBase64(arr: Uint8Array): string {
   let binary = '';
-  const len = arr.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(arr[i]);
+  for (let i = 0; i < arr.byteLength; i += 0x8000) {
+    binary += String.fromCharCode(...arr.subarray(i, i + 0x8000));
   }
   return window.btoa(binary);
 }
 
 function base64ToUint8Array(b64: string): Uint8Array {
   const binary = window.atob(b64);
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+/** Ask a plugin for the HTML of one of its panels. */
+export function renderPluginPanel(pluginId: string, panelId: string): Promise<string> {
+  const rt = runtimes.get(pluginId);
+  if (!rt) return Promise.reject(new Error('The plugin is not running'));
+  return rt.request('panel_render', { id: panelId });
+}
+
+/** Tell a plugin a button in its panel was pressed. Resolves true if the panel should be redrawn. */
+export async function sendPluginPanelAction(
+  pluginId: string,
+  panelId: string,
+  action: string,
+  values: Record<string, string | boolean>
+): Promise<boolean> {
+  const rt = runtimes.get(pluginId);
+  if (!rt) throw new Error('The plugin is not running');
+  const r = await rt.request('panel_action', { id: panelId, action, values });
+  return !!r?.rerender;
+}
+
+/** Write chunks of one read stream to the backend in order. */
+const streamChains = new Map<string, Promise<unknown>>();
+
+async function handlePluginCall(pluginId: string, pluginName: string, method: string, args: unknown[]): Promise<unknown> {
+  const settingKey = (key: unknown) => `plugin:${pluginId}:${String(key)}`;
+  switch (method) {
+    case 'getSetting':
+      return (await invoke<string | null>('get_setting', { key: settingKey(args[0]) })) ?? null;
+    case 'saveSetting':
+      await invoke('save_setting', { key: settingKey(args[0]), value: String(args[1] ?? '') });
+      return null;
+    case 'notify': {
+      const [title, body] = args.map((a) => String(a ?? '').slice(0, 300));
+      // A toast, not a dialog: a plugin must not be able to interrupt the user.
+      useToastStore.getState().addToast(`${pluginName}: ${title}${body ? ` — ${body}` : ''}`, 'info');
+      return null;
+    }
+    case 'pushChunk': {
+      const streamId = String(args[0]);
+      const bytes = args[1] instanceof Uint8Array ? args[1] : new Uint8Array(0);
+      const prev = streamChains.get(streamId) || Promise.resolve();
+      const next = prev.then(() => invoke('plugin_push_chunk', { streamId, chunkBase64: uint8ArrayToBase64(bytes) }));
+      // After a failed push the later ones are skipped; read_file reports the error.
+      streamChains.set(streamId, next);
+      await next;
+      return null;
+    }
+    default:
+      throw new Error(`Unknown call: ${method}`);
+  }
 }
 
 // ── Zustand Store ──────────────────────────────────────────────────────
 
 export const usePluginStore = create<PluginState>((set, get) => {
-  // Listen for Tauri IPC request events
+  // The backend asks a plugin connection to do something.
   listen<{ request_id: string; plugin_id: string; method: string; params: any }>('plugin_request', async (event) => {
     const { request_id, plugin_id, method, params } = event.payload;
-    const { registeredProtocols } = get();
-
-    // Find a protocol registered by this plugin or just matching this plugin
-    // In our system, the handler is associated with the protocol registered by the plugin.
-    // Let's search registered protocols to find the one matching the plugin.
-    let handler: any = null;
-    for (const scheme in registeredProtocols) {
-      if (registeredProtocols[scheme].pluginId === plugin_id) {
-        handler = registeredProtocols[scheme].handler;
-        break;
-      }
+    const respond = (success: boolean, value: unknown) =>
+      invoke('respond_plugin_request', { requestId: request_id, success, value });
+    const rt = runtimes.get(plugin_id);
+    if (!rt) {
+      await respond(false, `The plugin "${plugin_id}" is not running. Enable it in Settings → Plugins.`).catch(() => {});
+      return;
     }
-
-    if (!handler) {
-      // Best-effort match: if the plugin itself registered generic handlers
-      console.warn(`[Plugin Store] No protocol handler found for plugin ${plugin_id}`);
-    }
-
     try {
-      if (method === 'connect') {
-        const res = await handler.connect(params);
-        await invoke('respond_plugin_request', {
-          requestId: request_id,
-          success: true,
-          value: res || {},
-        });
-      } else if (method === 'disconnect') {
-        await handler.disconnect();
-        await invoke('respond_plugin_request', {
-          requestId: request_id,
-          success: true,
-          value: {},
-        });
-      } else if (method === 'list_dir') {
-        const entries = await handler.listDir(params.path);
-        await invoke('respond_plugin_request', {
-          requestId: request_id,
-          success: true,
-          value: entries,
-        });
-      } else if (method === 'mkdir') {
-        await handler.mkdir(params.path, params.recursive);
-        await invoke('respond_plugin_request', {
-          requestId: request_id,
-          success: true,
-          value: {},
-        });
-      } else if (method === 'rmdir') {
-        await handler.rmdir(params.path, params.recursive);
-        await invoke('respond_plugin_request', {
-          requestId: request_id,
-          success: true,
-          value: {},
-        });
-      } else if (method === 'stat') {
-        const entry = await handler.stat(params.path);
-        await invoke('respond_plugin_request', {
-          requestId: request_id,
-          success: true,
-          value: entry,
-        });
-      } else if (method === 'delete_file') {
-        await handler.deleteFile(params.path);
-        await invoke('respond_plugin_request', {
-          requestId: request_id,
-          success: true,
-          value: {},
-        });
-      } else if (method === 'rename') {
-        await handler.rename(params.from, params.to);
-        await invoke('respond_plugin_request', {
-          requestId: request_id,
-          success: true,
-          value: {},
-        });
-      } else if (method === 'read_file') {
+      if (method === 'read_file') {
         const streamId = params.stream_id;
-        // Chunks are pushed strictly one after another (separate invokes may
-        // otherwise complete out of order), and the request is answered once.
-        let chain: Promise<unknown> = Promise.resolve();
-        let settled = false;
-        let pushError: unknown = null;
-        const finish = (success: boolean, value: unknown) => {
-          if (settled) return;
-          settled = true;
-          chain = chain
-            .then(() => invoke('plugin_close_stream', { streamId }))
-            .catch(() => {})
-            .then(() =>
-              pushError
-                ? invoke('respond_plugin_request', { requestId: request_id, success: false, value: String(pushError) })
-                : invoke('respond_plugin_request', { requestId: request_id, success, value })
-            );
-        };
+        let error: unknown = null;
         try {
-          await handler.readFile(
-            params.path,
-            params.offset || 0,
-            // onChunk
-            (chunk: Uint8Array | ArrayBuffer) => {
-              const arr = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
-              const chunkB64 = uint8ArrayToBase64(arr);
-              chain = chain
-                .then(() => (pushError ? undefined : invoke('plugin_push_chunk', { streamId, chunkBase64: chunkB64 })))
-                .catch((e) => {
-                  pushError = pushError || e;
-                });
-              return chain;
-            },
-            // onEnd
-            () => finish(true, {}),
-            // onError
-            (err: any) => finish(false, String(err))
-          );
-        } catch (err) {
-          finish(false, String(err));
+          await rt.request('read_file', params);
+        } catch (e) {
+          error = e;
         }
-      } else if (method === 'write_file_start') {
-        const streamId = params.stream_id;
-        // Create active write session
-        const session = await handler.writeFileStart(
-          params.path,
-          params.offset || 0,
-          params.total_size || null
-        );
-        
-        // Save session locally so write_chunk and write_file_end can refer to it
-        if (!handler._writeSessions) {
-          handler._writeSessions = new Map();
-        }
-        handler._writeSessions.set(streamId, session);
-
-        await invoke('respond_plugin_request', {
-          requestId: request_id,
-          success: true,
-          value: {},
-        });
-      } else if (method === 'write_chunk') {
-        const streamId = params.stream_id;
-        const session = handler._writeSessions?.get(streamId);
-        if (!session) {
-          throw new Error('Active write session not found');
-        }
-
-        const dataBytes = base64ToUint8Array(params.data);
-        await session.writeChunk(dataBytes);
-
-        await invoke('respond_plugin_request', {
-          requestId: request_id,
-          success: true,
-          value: {},
-        });
-      } else if (method === 'write_file_end') {
-        const streamId = params.stream_id;
-        const session = handler._writeSessions?.get(streamId);
-        if (session) {
-          await session.writeEnd();
-          handler._writeSessions.delete(streamId);
-        }
-        await invoke('respond_plugin_request', {
-          requestId: request_id,
-          success: true,
-          value: {},
-        });
-      } else {
-        throw new Error(`Unsupported method: ${method}`);
+        // Wait for every chunk to reach the backend, then close the stream.
+        await (streamChains.get(streamId) || Promise.resolve()).catch((e) => (error = error || e));
+        streamChains.delete(streamId);
+        await invoke('plugin_close_stream', { streamId }).catch(() => {});
+        await respond(!error, error ? String((error as Error).message || error) : {});
+        return;
       }
+      if (method === 'write_chunk') {
+        const data = base64ToUint8Array(params.data);
+        await rt.request('write_chunk', { stream_id: params.stream_id, data }, [data.buffer]);
+        await respond(true, {});
+        return;
+      }
+      const value = await rt.request(method, params || {});
+      await respond(true, value ?? {});
     } catch (err: any) {
-      console.error(`[Plugin Store] Error handling method ${method}:`, err);
-      await invoke('respond_plugin_request', {
-        requestId: request_id,
-        success: false,
-        value: err.toString(),
-      });
+      await respond(false, err?.message || String(err)).catch(() => {});
     }
   });
 
@@ -285,108 +198,76 @@ export const usePluginStore = create<PluginState>((set, get) => {
     registeredProtocols: {},
     registeredPanels: [],
     registeredSettings: [],
+    loadErrors: {},
+    panelRevisions: {},
     isLoaded: false,
-
-    registerProtocol: (scheme: string, handler: any) => {
-      set((state) => ({
-        registeredProtocols: {
-          ...state.registeredProtocols,
-          [scheme]: {
-            pluginId: (window as any)._currentLoadingPluginId || 'unknown',
-            handler,
-          },
-        },
-      }));
-      console.log(`[Plugin Store] Registered protocol: ${scheme}`);
-    },
-
-    registerPanel: (pluginId: string, panelId: string, options: { title: string; icon?: string; render: (c: HTMLDivElement) => void }) => {
-      set((state) => ({
-        registeredPanels: [
-          ...state.registeredPanels.filter(p => p.pluginId !== pluginId || p.id !== panelId),
-          {
-            pluginId,
-            id: panelId,
-            title: options.title,
-            icon: options.icon,
-            render: options.render,
-          },
-        ],
-      }));
-      console.log(`[Plugin Store] Registered panel: ${panelId} for plugin ${pluginId}`);
-    },
-
-    registerSetting: (pluginId: string, key: string, options: { label: string; type: any; default?: any }) => {
-      set((state) => ({
-        registeredSettings: [
-          ...state.registeredSettings.filter(s => s.pluginId !== pluginId || s.key !== key),
-          {
-            pluginId,
-            key,
-            label: options.label,
-            type: options.type,
-            default: options.default,
-          },
-        ],
-      }));
-      console.log(`[Plugin Store] Registered setting: ${key} for plugin ${pluginId}`);
-    },
 
     initializePlugins: async () => {
       // Runs one at a time: two overlapping loads (startup in React dev mode,
-      // install + toggle) would interleave and register plugins twice.
+      // install + toggle) would interleave and start plugins twice.
       const previous = pluginInitQueue;
       let release!: () => void;
       pluginInitQueue = new Promise<void>((r) => (release = r));
       await previous;
       try {
-        set({ isLoaded: false, registeredPanels: [], registeredSettings: [], registeredProtocols: {} });
+        for (const rt of runtimes.values()) rt.terminate();
+        runtimes.clear();
+        set({ isLoaded: false, registeredPanels: [], registeredSettings: [], registeredProtocols: {}, loadErrors: {} });
+
         const list: PluginDetails[] = await invoke('list_plugins');
         set({ plugins: list });
 
-        // Load each enabled plugin script
         for (const item of list) {
-          if (item.enabled) {
-            try {
-              console.log(`[Plugin Store] Loading script for ${item.manifest.name}...`);
-              const script: string = await invoke('load_plugin_script', { pluginId: item.manifest.id });
-              
-              // Set global loading plugin ID context so register functions know who is calling
-              (window as any)._currentLoadingPluginId = item.manifest.id;
-
-              // Safe sandbox execution context
-              const sandboxApi = {
-                registerProtocol: (scheme: string, handler: any) => get().registerProtocol(scheme, handler),
-                registerPanel: (panelId: string, options: any) => get().registerPanel(item.manifest.id, panelId, options),
-                registerSetting: (key: string, options: any) => get().registerSetting(item.manifest.id, key, options),
-                log: (level: string, message: string) => console.log(`[Plugin: ${item.manifest.name}] [${level}] ${message}`),
-                getSetting: async (key: string) => {
-                  const dbKey = `plugin:${item.manifest.id}:${key}`;
-                  const val: string | null = await invoke('get_setting', { key: dbKey });
-                  return val;
-                },
-                saveSetting: async (key: string, val: string) => {
-                  const dbKey = `plugin:${item.manifest.id}:${key}`;
-                  await invoke('save_setting', { key: dbKey, value: val });
-                }
-              };
-
-              // Evaluate script inside scoped wrapper
-              const run = new Function('FilePilotAPI', script);
-              run(sandboxApi);
-
-              console.log(`[Plugin Store] Successfully loaded plugin: ${item.manifest.name}`);
-            } catch (err) {
-              console.error(`[Plugin Store] Failed to load plugin script for ${item.manifest.id}:`, err);
-            }
+          if (!item.enabled) continue;
+          const manifest = item.manifest;
+          try {
+            const script: string = await invoke('load_plugin_script', { pluginId: manifest.id });
+            const rt = await startPlugin(manifest, script, {
+              onRegisterProtocol: (scheme) =>
+                set((s) => ({ registeredProtocols: { ...s.registeredProtocols, [scheme]: manifest.id } })),
+              onRegisterPanel: (id, title, icon) =>
+                set((s) => ({
+                  registeredPanels: [
+                    ...s.registeredPanels.filter((p) => p.pluginId !== manifest.id || p.id !== id),
+                    { pluginId: manifest.id, id, title, icon },
+                  ],
+                })),
+              onRegisterSetting: (key, label, type, defaultValue) =>
+                set((s) => ({
+                  registeredSettings: [
+                    ...s.registeredSettings.filter((x) => x.pluginId !== manifest.id || x.key !== key),
+                    {
+                      pluginId: manifest.id,
+                      key,
+                      label,
+                      type: (['text', 'password', 'number', 'boolean'].includes(type) ? type : 'text') as RegisteredSetting['type'],
+                      default: defaultValue,
+                    },
+                  ],
+                })),
+              onRefreshPanel: (id) =>
+                set((s) => {
+                  const k = `${manifest.id}:${id}`;
+                  return { panelRevisions: { ...s.panelRevisions, [k]: (s.panelRevisions[k] || 0) + 1 } };
+                }),
+              onLog: (level, message) => {
+                const line = `[Plugin: ${manifest.name}] ${message}`;
+                if (level === 'error') console.error(line);
+                else if (level === 'warn') console.warn(line);
+                else console.info(line);
+              },
+              onCall: (method, args) => handlePluginCall(manifest.id, manifest.name, method, args),
+            });
+            runtimes.set(manifest.id, rt);
+          } catch (err: any) {
+            const message = err?.message || String(err);
+            console.error(`[Plugins] ${manifest.name} did not load: ${message}`);
+            set((s) => ({ loadErrors: { ...s.loadErrors, [manifest.id]: message } }));
           }
         }
-
-        // Clean up context
-        delete (window as any)._currentLoadingPluginId;
         set({ isLoaded: true });
       } catch (err) {
-        console.error('[Plugin Store] Initialization failed:', err);
+        console.error('[Plugins] Loading plugins failed:', err);
         set({ isLoaded: true });
       } finally {
         release();
@@ -399,6 +280,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
     },
 
     deletePlugin: async (pluginId: string) => {
+      runtimes.get(pluginId)?.terminate();
+      runtimes.delete(pluginId);
       await invoke('delete_plugin', { pluginId });
       await get().initializePlugins();
     },

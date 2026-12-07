@@ -371,9 +371,14 @@ fn is_ip_allowed(ip: &str, allowlist: &str) -> bool {
 
 /// Diagnostic messages from the UI end up in the regular application log.
 #[tauri::command]
-pub fn log_frontend_msg(msg: String) {
-    let truncated: String = msg.chars().take(2000).collect();
-    tracing::debug!(target: "frontend", "{}", truncated);
+pub fn log_frontend_msg(msg: String, level: Option<String>) {
+    let truncated: String = msg.chars().take(4000).collect();
+    match level.as_deref() {
+        Some("error") => tracing::error!(target: "frontend", "{}", truncated),
+        Some("warn") => tracing::warn!(target: "frontend", "{}", truncated),
+        Some("info") => tracing::info!(target: "frontend", "{}", truncated),
+        _ => tracing::debug!(target: "frontend", "{}", truncated),
+    }
 }
 
 #[cfg(test)]

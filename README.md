@@ -20,6 +20,10 @@ FilePilot is a modern, high-performance desktop file transfer client and CLI sui
 * **Enterprise Profile Sync:** Seamless synchronization with corporate Vault microservices (`filepilot-enterprise-vault`) to fetch Connection Profiles securely over the intranet.
 * **Command Line Interface (CLI):** `filepilot-cli` lists, downloads, uploads, moves and deletes files using the profiles saved in the app (same keychain entries and known hosts), for scripts and headless use.
 * **Security & Encryption:** Local configuration and credentials stored with hardware-backed encryption using standard system keychains.
+* **Plugins, isolated:** Plugins add connection types and panels from a GitHub-hosted catalogue. Each runs in its own worker with no access to saved connections, passwords or the app; internet access is a permission shown before installing. A strict content security policy protects the window.
+* **Scheduler, sync and automations:** Scheduled folder jobs that skip unchanged files, two-way Folder Sync with conflict review, and "when X happens, do Y" automations (notifications, webhooks, scripts).
+* **Automatic updates:** Signed updates from GitHub releases, installed with one click.
+* **Diagnostics and backup:** A rotating log file, "Copy diagnostics" for bug reports (secrets hidden), and export/import of all settings to move to another computer.
 
 ---
 
@@ -76,7 +80,19 @@ To compile a production installer for your platform, run:
 npm run tauri build
 ```
 The compiled bundles (MSI/EXE for Windows, DMG/APP for macOS, DEB/AppImage for Linux) will be located in:
-`src-tauri/target/release/bundle/`
+`target/release/bundle/`
+
+Release builds also produce signed update packages, so they need the updater key: set `TAURI_SIGNING_PRIVATE_KEY` to the key file's path or content (see [docs/RELEASING.md](docs/RELEASING.md)). To build without it, add `--no-bundle` or `--config '{"bundle":{"createUpdaterArtifacts":false}}'`.
+
+### Tests
+
+```bash
+npm test                       # frontend unit tests
+cargo test --workspace         # Rust unit tests
+# Round trips against real SFTP, FTP, FTPS and S3 servers (needs Docker):
+docker compose -f tests/servers/docker-compose.yml up -d --wait
+cargo test -p filepilot-core --test servers -- --ignored --test-threads=1
+```
 
 ### Google Drive, Dropbox and OneDrive sign-in
 

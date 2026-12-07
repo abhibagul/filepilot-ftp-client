@@ -1,17 +1,22 @@
 name: 'publish'
 
+# Builds installers and a draft GitHub release on every push to main (and on
+# v* tags). Pull requests are checked by ci.yml instead.
+#
+# Needs the repository secret TAURI_SIGNING_PRIVATE_KEY (the updater key, see
+# docs/RELEASING.md): installed apps only accept updates signed with it.
 on:
   push:
     branches:
       - main
     tags:
       - 'v*'
-  pull_request:
-    branches:
-      - main
+  workflow_dispatch:
 
+# One group for branch and tag pushes: pushing main together with its version
+# tag would otherwise start two builds uploading to the same release at once.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}
   cancel-in-progress: true
 
 jobs:
@@ -49,7 +54,8 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          # The Cargo workspace is the repository root, so target/ is there.
+          workspaces: '. -> target'
 
       - name: Install dependencies (Ubuntu only)
         if: matrix.platform == 'ubuntu-22.04'
@@ -64,6 +70,18 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update packages and latest.json (auto-update).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Code signing (optional, see docs/RELEASING.md). Empty secrets are
+          # skipped by the bundler only when unset, so these stay commented
+          # out until the certificates exist.
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           tagName: app-v__VERSION__
           releaseName: 'FilePilot v__VERSION__'

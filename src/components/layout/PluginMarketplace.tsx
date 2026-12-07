@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { Search, Download, RefreshCw, BadgeCheck, ExternalLink, Loader2, AlertTriangle, Settings2 } from 'lucide-react';
+import { Search, Download, RefreshCw, BadgeCheck, ExternalLink, Loader2, AlertTriangle, Settings2, Globe } from 'lucide-react';
 import { usePluginStore } from '../../stores/pluginStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useToastStore } from '../../stores/toastStore';
 import { getSetting, saveSetting } from '../../lib/tauri-api';
+import { PERMISSION_LABELS, type PluginPermission } from '../../lib/pluginHost';
 
 /** One entry of the catalogue (registry.json in the plugins repository). */
 interface CatalogPlugin {
@@ -22,6 +23,8 @@ interface CatalogPlugin {
   /** Reviewed by the FilePilot maintainers. */
   verified?: boolean;
   min_app_version?: string;
+  /** Extra abilities the plugin asks for (see PERMISSION_LABELS). */
+  permissions?: string[];
 }
 
 /** Compare dotted versions ("1.10.0" > "1.9.2"). */
@@ -97,13 +100,23 @@ export function PluginMarketplace() {
         p.verified
           ? 'This plugin was reviewed by the FilePilot maintainers.'
           : 'This plugin has NOT been reviewed by the FilePilot maintainers.',
-        'Plugins run inside FilePilot with access to your connections and files. Install only plugins you trust.',
+        'It runs isolated from the rest of FilePilot: it cannot see your saved connections, passwords or files, only what you open through it.',
+        `It asks for: ${
+          (p.permissions ?? []).length
+            ? (p.permissions ?? []).map((x) => PERMISSION_LABELS[x as PluginPermission] ?? x).join(', ')
+            : 'nothing extra (no internet access)'
+        }.`,
       ].join('\n\n')
     );
     if (!ok) return;
     setBusyId(p.id);
     try {
-      await invoke('install_plugin_from_url', { url: p.download, sha256: p.sha256, pluginId: p.id });
+      await invoke('install_plugin_from_url', {
+        url: p.download,
+        sha256: p.sha256,
+        pluginId: p.id,
+        permissions: p.permissions ?? [],
+      });
       await usePluginStore.getState().initializePlugins();
       toast(current ? `${p.name} updated to ${p.version}.` : `${p.name} installed.`, 'success');
     } catch (e) {
@@ -209,6 +222,11 @@ export function PluginMarketplace() {
                       {p.verified && (
                         <span title="Reviewed by the FilePilot maintainers" className="text-brand-400 inline-flex">
                           <BadgeCheck size={13} />
+                        </span>
+                      )}
+                      {(p.permissions ?? []).includes('network') && (
+                        <span title="This plugin can connect to the internet" className="text-text-muted inline-flex">
+                          <Globe size={12} />
                         </span>
                       )}
                     </div>

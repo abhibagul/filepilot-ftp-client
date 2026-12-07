@@ -7,19 +7,12 @@ mod shell;
 
 use state::AppState;
 use tauri::{Emitter, Manager};
-use tracing_subscriber::EnvFilter;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Initialize logging
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
-
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             // Connection commands
@@ -139,8 +132,20 @@ pub fn run() {
             commands::plugin::fetch_plugin_registry,
             commands::plugin::install_plugin_from_url,
             close_splashscreen,
+            // Diagnostics, backup
+            commands::diagnostics::get_diagnostics,
+            commands::diagnostics::open_log_folder,
+            commands::backup::export_app_settings,
+            commands::backup::import_app_settings,
         ])
         .setup(|app| {
+            // Logs to the console and to daily files in the app's log folder.
+            commands::diagnostics::init_logging(app.path().app_log_dir().ok());
+            tracing::info!("FilePilot {} starting", app.package_info().version);
+
+            #[cfg(desktop)]
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+
             let app_handle = app.handle().clone();
 
             // Set up Plugin Bridge
@@ -157,10 +162,14 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 emit_splash_status(&app_handle, 10, "Initializing native configuration...");
 
-                let app_dir = app_handle
-                    .path()
-                    .app_data_dir()
-                    .expect("Failed to get app data dir");
+                let app_dir = match app_handle.path().app_data_dir() {
+                    Ok(dir) => dir,
+                    Err(e) => {
+                        tracing::error!("No app data folder: {}", e);
+                        emit_splash_status(&app_handle, 100, "Could not find the app data folder!");
+                        return;
+                    }
+                };
                 let db_path = app_dir.join("filepilot.db");
 
                 emit_splash_status(&app_handle, 30, "Connecting to database...");
