@@ -1,24 +1,9 @@
 import React, { useEffect, useRef } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import { useLogStore, LogEntry } from '../../stores/logStore';
 
 export const MessageLogPanel: React.FC = () => {
-  const { logs, addLog, clearLogs } = useLogStore();
+  const { logs, clearLogs } = useLogStore();
   const bottomRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-
-    listen<LogEntry>('log-message', (event) => {
-      addLog(event.payload);
-    }).then((fn) => {
-      unlisten = fn;
-    });
-
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }, [addLog]);
 
   useEffect(() => {
     if (bottomRef.current) {
@@ -60,10 +45,10 @@ export const MessageLogPanel: React.FC = () => {
     <div className="flex flex-col h-full bg-[#001b26] text-xs font-mono overflow-hidden">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-2 bg-[#00141d] border-b border-white/5 shrink-0 select-none">
-        <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">System Message Log</span>
+        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-widest">System Message Log</span>
         <button
           onClick={clearLogs}
-          className="text-slate-500 hover:text-white transition-colors text-[9px] uppercase font-bold tracking-wider cursor-pointer border-none bg-transparent"
+          className="text-slate-500 hover:text-white transition-colors text-[11px] uppercase font-bold tracking-wider cursor-pointer border-none bg-transparent"
         >
           Clear Log
         </button>
@@ -76,10 +61,10 @@ export const MessageLogPanel: React.FC = () => {
         ) : (
           logs.map((log, index) => (
             <div key={index} className="flex items-center gap-3.5 leading-relaxed text-[11px]">
-              <span className="text-slate-600 select-none font-bold text-[10px] shrink-0 font-mono">
+              <span className="text-slate-400 select-none font-bold text-[11px] shrink-0 font-mono">
                 [{new Date(log.timestamp).toLocaleTimeString()}]
               </span>
-              <span className={`text-[8px] font-extrabold tracking-wider px-1.5 py-0.5 rounded border ${getLevelClass(log.level)} shrink-0`}>
+              <span className={`text-[11px] font-extrabold tracking-wider px-1.5 py-0.5 rounded border ${getLevelClass(log.level)} shrink-0`}>
                 {getLevelPrefix(log.level)}
               </span>
               <span className="text-slate-200 whitespace-pre-wrap font-mono flex-1">{log.message}</span>

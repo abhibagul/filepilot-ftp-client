@@ -27,7 +27,8 @@ import {
 } from 'lucide-react';
 import type { RemoteEntry } from '../../types/file';
 import { formatBytes, formatDate, getFileExtension } from '../../lib/formatters';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useFileSystemStore, joinPath, getParentPath } from '../../stores/fileSystemStore';
+import { useToastStore } from '../../stores/toastStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useBookmarkStore } from '../../stores/bookmarkStore';
 import * as api from '../../lib/tauri-api';
@@ -89,17 +90,25 @@ export function FileRow({
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
   const lastConnectRequest = useConnectionStore((s) => s.lastConnectRequest);
-  const isSftpSupported = pane === 'local' || (lastConnectRequest && lastConnectRequest.protocol.toLowerCase() === 'sftp');
-  const connectionId = pane === 'local' ? 'local' : activeConnection?.connection_id || '';
+  // The left pane can also be attached to a server (leftConnectionId).
+  const isLocalFs = pane === 'local' && !leftConnectionId;
+  const isSftpSupported = isLocalFs || (pane === 'remote' && !!lastConnectRequest && lastConnectRequest.protocol.toLowerCase() === 'sftp');
+  const connectionId = pane === 'local' ? (leftConnectionId || 'local') : activeConnection?.connection_id || '';
+  const notify = useToastStore.getState().addToast;
+  const refreshPane = () => (pane === 'local' ? refreshLocal() : refreshRemote(connectionId));
 
   const pinItem = useBookmarkStore((s) => s.pinItem);
   const { confirm, prompt } = useModalStore();
   const unpinItem = useBookmarkStore((s) => s.unpinItem);
-  const activeProfileId = useConnectionStore((s) => s.activeProfileId);
+  // Bookmarks name the server of the pane this row is in (the left pane may
+  // show a different server than the right one).
+  const paneSession = useConnectionStore((s) => (isLocalFs ? undefined : s.sessions[connectionId]));
+  const paneProfileId = paneSession?.profileId ?? null;
+  const paneHost = paneSession?.info.host ?? null;
   const isPinned = useBookmarkStore((s) => s.isPinned)(
     entry.path,
-    pane === 'local',
-    pane === 'local' ? null : activeProfileId || activeConnection?.host || null
+    isLocalFs,
+    isLocalFs ? null : paneProfileId || paneHost
   );
   const pinnedItems = useBookmarkStore((s) => s.pinnedItems);
 
@@ -122,9 +131,19 @@ export function FileRow({
     onSelect(entry, index, e);
   };
 
-  const handleDoubleClick = () => {
+  const handleDoubleClick = async () => {
     if (entry.entry_type === 'directory') {
       onOpen(entry);
+    } else if (entry.entry_type === 'symlink') {
+      // A link may point at a folder or a file: if it lists, it is a folder.
+      try {
+        if (isLocalFs) await api.listLocalDirectory(entry.path);
+        else await api.listDirectory(connectionId, entry.path);
+        onOpen({ ...entry, entry_type: 'directory' });
+      } catch {
+        if (isImage) setImagePreviewOpen(true);
+        else setEditorOpen(true);
+      }
     } else if (entry.entry_type === 'file') {
       if (compareActive && opposingEntries) {
         const entryName = entry.name.replace(/[/\\]$/, '').toLowerCase();
@@ -147,7 +166,6 @@ export function FileRow({
   };
 
   const handleDragStart = (e: React.DragEvent) => {
-    console.log('[DRAGSTART] Starting drag on pane:', pane, 'file/path:', entry.path);
     if (entry.path === 'PARENT_DIR') {
       e.preventDefault();
       return;
@@ -159,7 +177,7 @@ export function FileRow({
     e.dataTransfer.setData('text/plain', JSON.stringify(dragPayload));
     e.dataTransfer.effectAllowed = 'copyMove';
 
-    if (pane === 'local' && entry.entry_type === 'file') {
+    if (isLocalFs && entry.entry_type === 'file') {
       const fileUrl = `file:///${entry.path.replace(/\\/g, '/')}`;
       e.dataTransfer.setData('DownloadURL', `application/octet-stream:${entry.name}:${fileUrl}`);
     }
@@ -183,7 +201,7 @@ export function FileRow({
     dragImage.style.display = 'flex';
     dragImage.style.alignItems = 'center';
     dragImage.style.gap = '8px';
-    dragImage.style.fontFamily = "'Outfit', 'Inter', sans-serif";
+    dragImage.style.fontFamily = "'Inter', sans-serif";
     dragImage.style.fontSize = '11px';
     dragImage.style.fontWeight = '700';
     dragImage.style.zIndex = '99999';
@@ -202,7 +220,6 @@ export function FileRow({
   };
 
   const handleDragEnd = () => {
-    console.log('[DRAGEND] Finished dragging on pane:', pane, 'file/path:', entry.path);
     const elem = document.getElementById('custom-drag-image');
     if (elem) {
       elem.remove();
@@ -227,14 +244,6 @@ export function FileRow({
   };
 
   const getFilename = (path: string) => path.split(/[/\\]/).pop() || '';
-
-  const joinPath = (dir: string, name: string, isLocal: boolean) => {
-    const isWindows = isLocal && (dir.includes('\\') || (typeof navigator !== 'undefined' && navigator.userAgent.includes('Windows')));
-    if (isWindows) {
-      return dir.endsWith('\\') ? dir + name : dir + '\\' + name;
-    }
-    return dir.endsWith('/') ? dir + name : dir + '/' + name;
-  };
 
   const handleTransfer = async () => {
     setMenuOpen(false);
@@ -285,13 +294,16 @@ export function FileRow({
     const newName = await prompt('Rename Item', 'Enter new name:', entry.name);
     if (!newName || newName === entry.name) return;
 
-    const parentPath = entry.path.substring(0, entry.path.lastIndexOf(entry.name));
-    const newPath = parentPath + newName;
+    if (/[/\\]/.test(newName)) {
+      notify('A name cannot contain / or \\.', 'error', 5000);
+      return;
+    }
+    const newPath = joinPath(getParentPath(entry.path, isLocalFs), newName, isLocalFs);
 
     try {
       await renameEntry(connectionId, entry.path, newPath);
     } catch (err) {
-      alert('Rename failed: ' + err);
+      notify('Rename failed: ' + err, 'error', 8000);
     }
   };
 
@@ -310,28 +322,15 @@ export function FileRow({
 
     if (!await confirm('Delete Confirmation', message)) return;
 
+    // Make the store's selection match what is being deleted, then let it
+    // delete item by item (it carries on past failures and reports them).
+    const store = useFileSystemStore.getState();
+    if (pane === 'local') store.selectLocalPaths(pathsToDelete, true);
+    else store.selectRemotePaths(pathsToDelete, true);
     try {
-      const entriesList = pane === 'local' 
-        ? useFileSystemStore.getState().localEntries 
-        : useFileSystemStore.getState().remoteEntries;
-
-      for (const path of pathsToDelete) {
-        const e = entriesList.find(item => item.path === path);
-        if (e) {
-          const isDir = e.entry_type === 'directory';
-          await api.deleteEntry(connectionId, path, isDir);
-        }
-      }
-
-      if (pane === 'local') {
-        useFileSystemStore.getState().clearLocalSelection();
-        await refreshLocal();
-      } else {
-        useFileSystemStore.getState().clearRemoteSelection();
-        await refreshRemote(connectionId);
-      }
+      await store.deleteSelected(connectionId);
     } catch (err) {
-      alert('Delete failed: ' + err);
+      notify(err instanceof Error ? err.message : 'Delete failed: ' + err, 'error', 10000);
     }
   };
 
@@ -340,20 +339,13 @@ export function FileRow({
     const name = await prompt('New Folder', 'Enter name for the new folder:');
     if (!name) return;
 
-    const parentPath = entry.entry_type === 'directory' 
-      ? entry.path 
-      : entry.path.substring(0, entry.path.lastIndexOf(entry.name));
-
-    const newPath = joinPath(parentPath, name, pane === 'local');
+    const parentPath = entry.entry_type === 'directory' ? entry.path : getParentPath(entry.path, isLocalFs);
+    const newPath = joinPath(parentPath, name, isLocalFs);
     try {
       await api.createDirectory(connectionId, newPath, true);
-      if (pane === 'local') {
-        await refreshLocal();
-      } else {
-        await refreshRemote(connectionId);
-      }
+      await refreshPane();
     } catch (err) {
-      alert('Failed to create folder: ' + err);
+      notify('Failed to create folder: ' + err, 'error', 8000);
     }
   };
 
@@ -362,20 +354,13 @@ export function FileRow({
     const name = await prompt('New File', 'Enter name for the new file:');
     if (!name) return;
 
-    const parentPath = entry.entry_type === 'directory' 
-      ? entry.path 
-      : entry.path.substring(0, entry.path.lastIndexOf(entry.name));
-
-    const newPath = joinPath(parentPath, name, pane === 'local');
+    const parentPath = entry.entry_type === 'directory' ? entry.path : getParentPath(entry.path, isLocalFs);
+    const newPath = joinPath(parentPath, name, isLocalFs);
     try {
       await api.writeFileContent(connectionId, newPath, '');
-      if (pane === 'local') {
-        await refreshLocal();
-      } else {
-        await refreshRemote(connectionId);
-      }
-    } catch (err: any) {
-      alert('Failed to create file: ' + err.toString());
+      await refreshPane();
+    } catch (err) {
+      notify('Failed to create file: ' + err, 'error', 8000);
     }
   };
 
@@ -386,11 +371,7 @@ export function FileRow({
 
   const handleRefresh = () => {
     setMenuOpen(false);
-    if (pane === 'local') {
-      refreshLocal();
-    } else {
-      refreshRemote(connectionId);
-    }
+    refreshPane();
   };
 
   const handlePermissions = () => {
@@ -417,38 +398,33 @@ export function FileRow({
     if (!archiveName) return;
 
     if (!archiveName.endsWith('.zip') && !archiveName.endsWith('.tar.gz') && !archiveName.endsWith('.tgz')) {
-      alert('Error: Archive must end with .zip, .tar.gz, or .tgz');
+      notify('The archive name must end with .zip, .tar.gz or .tgz.', 'error', 6000);
       return;
     }
 
     try {
-      if (pane === 'local') {
+      if (isLocalFs) {
         const destPath = joinPath(localPath, archiveName, true);
-        alert('Compressing local files...');
+        notify('Compressing…', 'info', 3000);
         await invoke('compress_local', { sources: itemsToCompress, destArchive: destPath });
-        alert('Compression completed successfully!');
+        notify('Archive created.', 'success');
         await refreshLocal();
       } else {
         const lastConnectRequest = useConnectionStore.getState().lastConnectRequest;
         if (!lastConnectRequest) {
-          alert('Error: SSH credentials not found. Please reconnect to enable remote compression.');
+          notify('SSH credentials not found. Reconnect to enable remote compression.', 'error', 8000);
           return;
         }
 
         if (lastConnectRequest.protocol.toLowerCase() !== 'sftp') {
-          alert('SSH operations (such as remote compression and extraction) are only supported on SFTP connections. FTP/FTPS and S3 storage do not support executing commands.');
+          notify('Remote compression and extraction need an SFTP (SSH) connection.', 'error', 8000);
           return;
         }
 
-        const credentials = {
-          host: lastConnectRequest.host,
-          port: lastConnectRequest.port || 22,
-          username: lastConnectRequest.username,
-          password: lastConnectRequest.password,
-        };
+        const credentials = useConnectionStore.getState().sshCredentials()!;
 
         const destArchive = archiveName;
-        alert(`Compressing remote files via SSH on ${credentials.host}:${credentials.port}...`);
+        notify(`Compressing on ${credentials.host}…`, 'info', 3000);
         
         const sourcesBasenames = itemsToCompress.map((p) => {
           return p.split(/[/\\]/).pop() || p;
@@ -460,11 +436,11 @@ export function FileRow({
           sources: sourcesBasenames,
           destArchiveName: destArchive,
         });
-        alert('Compression completed successfully!');
+        notify('Archive created.', 'success');
         await refreshRemote(connectionId);
       }
-    } catch (err: any) {
-      alert('Compression failed: ' + err.toString());
+    } catch (err) {
+      notify('Compression failed: ' + err, 'error', 10000);
     }
   };
 
@@ -480,41 +456,36 @@ export function FileRow({
     if (!destDir) return;
 
     try {
-      if (pane === 'local') {
-        alert('Extracting local archive...');
+      if (isLocalFs) {
+        notify('Extracting…', 'info', 3000);
         await invoke('decompress_local', { archivePath: entry.path, destDir });
-        alert('Extraction completed successfully!');
+        notify('Archive extracted.', 'success');
         await refreshLocal();
       } else {
         const lastConnectRequest = useConnectionStore.getState().lastConnectRequest;
         if (!lastConnectRequest) {
-          alert('Error: SSH credentials not found. Please reconnect to enable remote extraction.');
+          notify('SSH credentials not found. Reconnect to enable remote extraction.', 'error', 8000);
           return;
         }
 
         if (lastConnectRequest.protocol.toLowerCase() !== 'sftp') {
-          alert('SSH operations (such as remote compression and extraction) are only supported on SFTP connections. FTP/FTPS and S3 storage do not support executing commands.');
+          notify('Remote compression and extraction need an SFTP (SSH) connection.', 'error', 8000);
           return;
         }
 
-        const credentials = {
-          host: lastConnectRequest.host,
-          port: lastConnectRequest.port || 22,
-          username: lastConnectRequest.username,
-          password: lastConnectRequest.password,
-        };
+        const credentials = useConnectionStore.getState().sshCredentials()!;
 
-        alert(`Extracting remote archive via SSH on ${credentials.host}:${credentials.port}...`);
+        notify(`Extracting on ${credentials.host}…`, 'info', 3000);
         await invoke('decompress_remote', {
           credentials,
           archivePath: entry.path,
           destDir,
         });
-        alert('Extraction completed successfully!');
+        notify('Archive extracted.', 'success');
         await refreshRemote(connectionId);
       }
-    } catch (err: any) {
-      alert('Extraction failed: ' + err.toString());
+    } catch (err) {
+      notify('Extraction failed: ' + err, 'error', 10000);
     }
   };
 
@@ -574,8 +545,8 @@ export function FileRow({
         <div className="flex-1 min-w-0 flex items-center gap-1.5">
           <span
             className={`text-xs truncate block
-                        ${entry.entry_type === 'directory' ? 'font-semibold' : ''}
-                        ${isSelected ? 'text-brand-700 dark:text-brand-300 font-semibold' : 'text-text-primary'}`}
+                        ${entry.entry_type === 'directory' ? 'font-medium' : ''}
+                        ${isSelected ? 'text-brand-600 dark:text-brand-300 font-medium' : 'text-text-primary'}`}
           >
             {entry.name}
           </span>
@@ -595,24 +566,26 @@ export function FileRow({
 
         {/* Size */}
         <div className="w-20 text-right shrink-0">
-          <span className="text-[10px] text-text-muted">
+          <span className="text-[11px] text-text-muted">
             {entry.entry_type === 'file' ? formatBytes(entry.size) : '—'}
           </span>
         </div>
 
         {/* Modified */}
         <div className="w-32 text-right shrink-0 hidden lg:block">
-          <span className="text-[10px] text-text-muted">
+          <span className="text-[11px] text-text-muted">
             {formatDate(entry.modified)}
           </span>
         </div>
 
-        {/* Permissions */}
-        <div className="w-20 text-right shrink-0 hidden xl:block">
-          <span className="text-[10px] text-text-muted font-mono">
-            {entry.permissions || '—'}
-          </span>
-        </div>
+        {/* Permissions (not shown for the local disk on Windows) */}
+        {!(isLocalFs && navigator.userAgent.includes('Windows')) && (
+          <div className="w-20 text-right shrink-0 hidden xl:block">
+            <span className="text-[11px] text-text-muted font-mono">
+              {entry.permissions || '—'}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Context Menu Portal (Simplified absolute layout) */}
@@ -673,15 +646,16 @@ export function FileRow({
               onClick={() => {
                 setMenuOpen(false);
                 if (isPinned) {
-                  const pin = pinnedItems.find(p => p.path === entry.path && p.isLocal === (pane === 'local') && (p.connectionId === activeProfileId || p.host === (activeConnection?.host || null)));
+                  const key = isLocalFs ? null : paneProfileId || paneHost;
+                  const pin = pinnedItems.find(p => p.path === entry.path && p.isLocal === isLocalFs && (p.connectionId === key || p.host === key));
                   if (pin) unpinItem(pin.id);
                 } else {
                   pinItem(
                     entry.name,
                     entry.path,
-                    pane === 'local',
-                    pane === 'local' ? null : activeProfileId,
-                    pane === 'local' ? null : (activeConnection?.host || null)
+                    isLocalFs,
+                    isLocalFs ? null : paneProfileId,
+                    isLocalFs ? null : paneHost
                   );
                 }
               }}
@@ -707,7 +681,7 @@ export function FileRow({
             </button>
           )}
 
-          {entry.entry_type === 'file' && /\.(zip|tar\.gz|tgz)$/i.test(entry.name) && (
+          {entry.entry_type === 'file' && /\.(zip|tar\.gz|tgz|tar)$/i.test(entry.name) && (
             <button
               disabled={!isSftpSupported}
               onClick={handleExtract}
@@ -725,8 +699,10 @@ export function FileRow({
           <button
             onClick={() => {
               setMenuOpen(false);
-              navigator.clipboard.writeText(entry.path);
-              alert('Absolute path copied to clipboard!');
+              navigator.clipboard.writeText(entry.path).then(
+                () => notify('Path copied to clipboard.', 'success', 2500),
+                (err) => notify('Could not copy: ' + err, 'error')
+              );
             }}
             className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
           >
@@ -739,13 +715,41 @@ export function FileRow({
               onClick={() => {
                 setMenuOpen(false);
                 const link = `${activeConnection.protocol.toLowerCase()}://${activeConnection.host}${entry.path}`;
-                navigator.clipboard.writeText(link);
-                alert('Connection link copied to clipboard!');
+                navigator.clipboard.writeText(link).then(
+                  () => notify('Link copied to clipboard.', 'success', 2500),
+                  (err) => notify('Could not copy: ' + err, 'error')
+                );
               }}
               className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
             >
               <Link2 size={12} />
               <span>Copy Connection Link</span>
+            </button>
+          )}
+
+          {pane === 'remote' && activeConnection?.capabilities?.can_presign && entry.entry_type === 'file' && (
+            <button
+              onClick={async () => {
+                setMenuOpen(false);
+                const input = window.prompt('Share link valid for how many hours? (max 168)', '24');
+                if (input === null) return;
+                const hours = Math.min(168, Math.max(1, parseFloat(input) || 24));
+                try {
+                  const url = await api.generateShareLink(
+                    activeConnection.connection_id,
+                    entry.path,
+                    Math.round(hours * 3600)
+                  );
+                  await navigator.clipboard.writeText(url);
+                  notify(`Share link copied (valid for ${hours} h). Anyone with the link can download this file.`, 'success', 6000);
+                } catch (err) {
+                  notify(`Could not create a share link: ${err}`, 'error', 8000);
+                }
+              }}
+              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
+            >
+              <Link2 size={12} />
+              <span>Copy Share Link (pre-signed)…</span>
             </button>
           )}
 
@@ -855,6 +859,7 @@ export function FileRow({
           connectionId={connectionId}
           filePath={entry.path}
           fileName={entry.name}
+          fileSize={entry.size}
         />,
         document.body
       )}
@@ -864,7 +869,7 @@ export function FileRow({
           onClose={() => setPermissionsModalOpen(false)}
           connectionId={connectionId}
           entry={entry}
-          onSuccess={pane === 'local' ? refreshLocal : () => refreshRemote(connectionId)}
+          onSuccess={refreshPane}
         />,
         document.body
       )}
@@ -875,7 +880,7 @@ export function FileRow({
           entry={entry}
           pane={pane}
           connectionId={connectionId}
-          protocol={pane === 'local' ? 'Local' : activeConnection?.protocol.toUpperCase() || 'Remote'}
+          protocol={isLocalFs ? 'Local' : pane === 'local' ? 'Remote' : activeConnection?.protocol.toUpperCase() || 'Remote'}
         />,
         document.body
       )}

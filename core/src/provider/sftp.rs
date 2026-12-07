@@ -41,20 +41,85 @@ impl Default for SftpProvider {
 }
 
 /// Handler for SSH client events (host key verification, etc.)
-struct SshHandler;
+///
+/// Host keys are verified trust-on-first-use against FilePilot's known-hosts
+/// store: unknown hosts are remembered, changed keys are rejected.
+struct SshHandler {
+    host: String,
+    port: u16,
+    /// `options.host_key_policy = "accept_any"` disables verification.
+    accept_any: bool,
+    /// Set when verification fails so `connect` can report a clear message.
+    rejection: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl SshHandler {
+    fn new(host: &str, port: u16, accept_any: bool) -> (Self, Arc<std::sync::Mutex<Option<String>>>) {
+        let rejection = Arc::new(std::sync::Mutex::new(None));
+        (
+            Self {
+                host: host.to_string(),
+                port,
+                accept_any,
+                rejection: rejection.clone(),
+            },
+            rejection,
+        )
+    }
+}
 
 #[async_trait]
 impl client::Handler for SshHandler {
     type Error = russh::Error;
 
-    /// Called when the server presents its host key.
-    /// TODO: Implement known-hosts verification instead of accepting all keys.
     async fn check_server_key(
         &mut self,
-        _server_public_key: &PublicKey,
+        server_public_key: &PublicKey,
     ) -> Result<bool, Self::Error> {
-        warn!("Accepting server key without verification (TODO: implement known-hosts)");
-        Ok(true)
+        let fingerprint = server_public_key
+            .fingerprint(ssh_key::HashAlg::Sha256)
+            .to_string();
+        if self.accept_any {
+            warn!(
+                "Host key verification disabled for {}:{} (fingerprint {})",
+                self.host, self.port, fingerprint
+            );
+            return Ok(true);
+        }
+        let algorithm = server_public_key.algorithm().as_str().to_string();
+        match crate::known_hosts::verify_or_trust(&self.host, self.port, &algorithm, &fingerprint) {
+            crate::known_hosts::HostKeyStatus::Trusted => Ok(true),
+            crate::known_hosts::HostKeyStatus::NewlyTrusted => {
+                info!(
+                    "Trusting new host key for {}:{} ({} {})",
+                    self.host, self.port, algorithm, fingerprint
+                );
+                Ok(true)
+            }
+            crate::known_hosts::HostKeyStatus::Mismatch { expected } => {
+                let msg = format!(
+                    "{}! The host key for {}:{} is now {} but {} was trusted before. This can mean someone is intercepting the connection, or the server was reinstalled. Only trust the new key if you have verified it with the server administrator.",
+                    crate::known_hosts::HOST_KEY_CHANGED_MARKER,
+                    self.host,
+                    self.port,
+                    fingerprint,
+                    expected
+                );
+                warn!("{}", msg);
+                *self.rejection.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+                Ok(false)
+            }
+        }
+    }
+}
+
+fn host_key_error(
+    rejection: &Arc<std::sync::Mutex<Option<String>>>,
+    fallback: String,
+) -> ProviderError {
+    match rejection.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        Some(msg) => ProviderError::ConnectionFailed(msg),
+        None => ProviderError::ConnectionFailed(fallback),
     }
 }
 
@@ -71,6 +136,10 @@ impl TransferProvider for SftpProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             can_resume: true,
+            can_append: true,
+            can_random_write: true,
+            atomic_upload: false,
+            can_presign: false,
             can_rename: true,
             can_chmod: true,
             can_symlink: true,
@@ -127,8 +196,17 @@ impl TransferProvider for SftpProvider {
 
         // Build SSH client config
         let ssh_config = client::Config {
+            inactivity_timeout: None,
+            keepalive_interval: Some(std::time::Duration::from_secs(30)),
+            keepalive_max: 4,
             ..Default::default()
         };
+
+        let accept_any_host_key = config
+            .options
+            .get("host_key_policy")
+            .map(|p| p == "accept_any")
+            .unwrap_or(false);
 
         let mut bastion_session_handle = None;
         let mut target_stream = None;
@@ -150,13 +228,15 @@ impl TransferProvider for SftpProvider {
                 ..Default::default()
             };
 
+            let (bastion_handler, bastion_rejection) =
+                SshHandler::new(jump_host, jump_port, accept_any_host_key);
             let mut bastion_session = client::connect(
                 Arc::new(bastion_ssh_config),
                 (jump_host.as_str(), jump_port),
-                SshHandler
+                bastion_handler,
             )
             .await
-            .map_err(|e| ProviderError::ConnectionFailed(format!("Bastion Host connect: {}", e)))?;
+            .map_err(|e| host_key_error(&bastion_rejection, format!("Bastion Host connect: {}", e)))?;
 
             // Authenticate Bastion Session
             let mut bastion_authenticated = false;
@@ -202,14 +282,17 @@ impl TransferProvider for SftpProvider {
         }
 
         // Connect to the SSH server (either over target_stream tunnel or directly)
+        // Host keys are always pinned to the logical server address, even when
+        // the TCP connection goes through a local proxy tunnel or a bastion.
+        let (target_handler, target_rejection) = SshHandler::new(host, port, accept_any_host_key);
         let mut session = if let Some(stream) = target_stream {
-            client::connect_stream(Arc::new(ssh_config), stream, SshHandler)
+            client::connect_stream(Arc::new(ssh_config), stream, target_handler)
                 .await
-                .map_err(|e| ProviderError::ConnectionFailed(format!("SSH target connect via Bastion: {}", e)))?
+                .map_err(|e| host_key_error(&target_rejection, format!("SSH target connect via Bastion: {}", e)))?
         } else {
-            client::connect(Arc::new(ssh_config), (target_host.as_str(), target_port), SshHandler)
+            client::connect(Arc::new(ssh_config), (target_host.as_str(), target_port), target_handler)
                 .await
-                .map_err(|e| ProviderError::ConnectionFailed(format!("SSH connect: {}", e)))?
+                .map_err(|e| host_key_error(&target_rejection, format!("SSH connect: {}", e)))?
         };
 
         // Authenticate
@@ -360,6 +443,14 @@ impl TransferProvider for SftpProvider {
 
     async fn is_connected(&self) -> bool {
         self.sftp.is_some()
+    }
+
+    async fn resolve_path(&self, path: &str) -> Result<String, ProviderError> {
+        let sftp = self.sftp()?;
+        let target = if path.is_empty() { "." } else { path };
+        sftp.canonicalize(target)
+            .await
+            .map_err(|e| ProviderError::Protocol(format!("canonicalize: {}", e)))
     }
 
     #[instrument(skip(self), level = "debug")]
@@ -581,11 +672,17 @@ impl TransferProvider for SftpProvider {
     ) -> Result<WriteStream, ProviderError> {
         let sftp = self.sftp()?;
 
+        // offset == 0 means "replace": truncate so a shorter upload (e.g. an
+        // edited file saved from the editor) never keeps the old file's tail.
+        let flags = if offset == 0 {
+            russh_sftp::protocol::OpenFlags::CREATE
+                | russh_sftp::protocol::OpenFlags::WRITE
+                | russh_sftp::protocol::OpenFlags::TRUNCATE
+        } else {
+            russh_sftp::protocol::OpenFlags::CREATE | russh_sftp::protocol::OpenFlags::WRITE
+        };
         let mut file = sftp
-            .open_with_flags(
-                path,
-                russh_sftp::protocol::OpenFlags::CREATE | russh_sftp::protocol::OpenFlags::WRITE,
-            )
+            .open_with_flags(path, flags)
             .await
             .map_err(|e| ProviderError::Protocol(format!("open/create file: {}", e)))?;
 
@@ -631,6 +728,22 @@ impl TransferProvider for SftpProvider {
             .map_err(|e| ProviderError::Protocol(format!("set_metadata: {}", e)))?;
             
         Ok(())
+    }
+
+    async fn set_modified(
+        &self,
+        path: &str,
+        modified: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), ProviderError> {
+        let sftp = self.sftp()?;
+        // SFTP v3 sets access and modification time together.
+        let secs = modified.timestamp().clamp(0, u32::MAX as i64) as u32;
+        let mut attrs = russh_sftp::protocol::FileAttributes::default();
+        attrs.atime = Some(secs);
+        attrs.mtime = Some(secs);
+        sftp.set_metadata(path, attrs)
+            .await
+            .map_err(|e| ProviderError::Protocol(format!("set mtime: {}", e)))
     }
 }
 

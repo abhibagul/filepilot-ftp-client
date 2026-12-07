@@ -11,4 +11,6 @@ export interface TransferProgress {
   eta_seconds?: number;
   status: TransferStatus;
   error?: string;
+  /** The server the transfer runs on (from transfer events), if any. */
+  connection_id?: string | null;
 }

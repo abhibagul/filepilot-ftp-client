@@ -73,6 +73,9 @@ interface PluginState {
   registerSetting: (pluginId: string, key: string, options: { label: string; type: any; default?: any }) => void;
 }
 
+/** Tail of the plugin (re)load queue; see initializePlugins. */
+let pluginInitQueue: Promise<void> = Promise.resolve();
+
 // ── Utility: Base64 Helpers ─────────────────────────────────────────────
 
 function uint8ArrayToBase64(arr: Uint8Array): string {
@@ -177,35 +180,46 @@ export const usePluginStore = create<PluginState>((set, get) => {
         });
       } else if (method === 'read_file') {
         const streamId = params.stream_id;
-        // Call plugin readFile stream
-        handler.readFile(
-          params.path,
-          params.offset || 0,
-          // onChunk
-          async (chunk: Uint8Array | ArrayBuffer) => {
-            const arr = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
-            const chunkB64 = uint8ArrayToBase64(arr);
-            await invoke('plugin_push_chunk', { streamId, chunkBase64: chunkB64 });
-          },
-          // onEnd
-          async () => {
-            await invoke('plugin_close_stream', { streamId });
-            await invoke('respond_plugin_request', {
-              requestId: request_id,
-              success: true,
-              value: {},
-            });
-          },
-          // onError
-          async (err: any) => {
-            await invoke('plugin_close_stream', { streamId });
-            await invoke('respond_plugin_request', {
-              requestId: request_id,
-              success: false,
-              value: String(err),
-            });
-          }
-        );
+        // Chunks are pushed strictly one after another (separate invokes may
+        // otherwise complete out of order), and the request is answered once.
+        let chain: Promise<unknown> = Promise.resolve();
+        let settled = false;
+        let pushError: unknown = null;
+        const finish = (success: boolean, value: unknown) => {
+          if (settled) return;
+          settled = true;
+          chain = chain
+            .then(() => invoke('plugin_close_stream', { streamId }))
+            .catch(() => {})
+            .then(() =>
+              pushError
+                ? invoke('respond_plugin_request', { requestId: request_id, success: false, value: String(pushError) })
+                : invoke('respond_plugin_request', { requestId: request_id, success, value })
+            );
+        };
+        try {
+          await handler.readFile(
+            params.path,
+            params.offset || 0,
+            // onChunk
+            (chunk: Uint8Array | ArrayBuffer) => {
+              const arr = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+              const chunkB64 = uint8ArrayToBase64(arr);
+              chain = chain
+                .then(() => (pushError ? undefined : invoke('plugin_push_chunk', { streamId, chunkBase64: chunkB64 })))
+                .catch((e) => {
+                  pushError = pushError || e;
+                });
+              return chain;
+            },
+            // onEnd
+            () => finish(true, {}),
+            // onError
+            (err: any) => finish(false, String(err))
+          );
+        } catch (err) {
+          finish(false, String(err));
+        }
       } else if (method === 'write_file_start') {
         const streamId = params.stream_id;
         // Create active write session
@@ -319,6 +333,12 @@ export const usePluginStore = create<PluginState>((set, get) => {
     },
 
     initializePlugins: async () => {
+      // Runs one at a time: two overlapping loads (startup in React dev mode,
+      // install + toggle) would interleave and register plugins twice.
+      const previous = pluginInitQueue;
+      let release!: () => void;
+      pluginInitQueue = new Promise<void>((r) => (release = r));
+      await previous;
       try {
         set({ isLoaded: false, registeredPanels: [], registeredSettings: [], registeredProtocols: {} });
         const list: PluginDetails[] = await invoke('list_plugins');
@@ -368,6 +388,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
       } catch (err) {
         console.error('[Plugin Store] Initialization failed:', err);
         set({ isLoaded: true });
+      } finally {
+        release();
       }
     },
 

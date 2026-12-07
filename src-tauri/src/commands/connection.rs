@@ -1,30 +1,10 @@
+use crate::logger::{emit_log, LogLevel};
 use crate::state::{ActiveConnection, AppState};
-use filepilot_core::provider::{ConnectionConfig, Protocol, registry::ProviderRegistry};
-use filepilot_core::credentials::crypto;
+use filepilot_core::provider::{registry::ProviderRegistry, ConnectionConfig, Protocol, ProviderCapabilities};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::State;
 use tokio::sync::RwLock;
-
-fn log_to_file(msg: &str) {
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("C:\\Users\\abbyb\\.gemini\\antigravity-ide\\brain\\19adb536-ab0e-4a96-a70a-f46e63c7fc5a\\scratch\\tauri_connect.log")
-    {
-        use std::io::Write;
-        let _ = writeln!(file, "[{}] {}", chrono::Utc::now().to_rfc3339(), msg);
-    }
-}
-
-async fn has_master_password(pool: &sqlx::SqlitePool) -> bool {
-    let row = sqlx::query("SELECT value FROM app_settings WHERE key = 'master_password_verify'")
-        .fetch_optional(pool)
-        .await;
-    matches!(row, Ok(Some(_)))
-}
-
-
 
 #[derive(Debug, Deserialize)]
 pub struct ConnectRequest {
@@ -44,6 +24,175 @@ pub struct ConnectionInfo {
     pub protocol: String,
     pub host: String,
     pub connected: bool,
+    /// Human-readable service name ("Alibaba Cloud OSS", "Cloudflare R2", …).
+    pub display_name: String,
+    /// What the connected backend supports (share links, chmod, …).
+    pub capabilities: ProviderCapabilities,
+}
+
+/// Validate a vault-managed profile against its vault before connecting.
+/// A 401 revokes the vault's profiles, a 403 marks it suspended.
+async fn check_vault_status(pool: &sqlx::SqlitePool, tags_list: &[String]) -> Result<(), String> {
+    for tag in tags_list {
+        let Some(vault_id) = tag.strip_prefix("vault:") else { continue };
+
+        let vaults_str_opt: Option<(String,)> =
+            sqlx::query_as("SELECT value FROM app_settings WHERE key = 'corporate_vaults'")
+                .fetch_optional(pool)
+                .await
+                .unwrap_or(None);
+        let Some((vaults_json,)) = vaults_str_opt else { continue };
+        let Ok(mut vaults_list) = serde_json::from_str::<Vec<serde_json::Value>>(&vaults_json) else { continue };
+
+        let Some(vault) = vaults_list
+            .iter()
+            .find(|v| v.get("id").and_then(|id| id.as_str()) == Some(vault_id))
+            .cloned()
+        else {
+            continue;
+        };
+
+        let url = vault.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string();
+        let token = vault.get("token").and_then(|t| t.as_str()).unwrap_or("").to_string();
+        if url.is_empty() {
+            continue;
+        }
+
+        let Ok(client) = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()
+        else {
+            continue;
+        };
+        let mut req = client.get(&url);
+        if !token.is_empty() {
+            req = req.header("X-Vault-Token", &token);
+        }
+        // Offline vaults don't block connecting; only explicit denials do.
+        let Ok(res) = req.send().await else { continue };
+        let status = res.status();
+        tracing::debug!("Vault {} status check: {}", vault_id, status);
+
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            for v in &mut vaults_list {
+                if v.get("id").and_then(|id| id.as_str()) == Some(vault_id) {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("suspended".to_string(), serde_json::Value::Bool(true));
+                    }
+                }
+            }
+            if let Ok(new_json) = serde_json::to_string(&vaults_list) {
+                let _ = sqlx::query("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('corporate_vaults', ?)")
+                    .bind(&new_json)
+                    .execute(pool)
+                    .await;
+            }
+
+            if status == reqwest::StatusCode::UNAUTHORIZED {
+                crate::commands::settings::delete_vault_profiles(pool, vault_id).await;
+                return Err("Security Block: Access revoked. This corporate vault is blocked or unauthorized.".to_string());
+            }
+            return Err("Security Block: Profile is suspended by Administrator".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Enforce the optional client IP allowlist.
+async fn check_ip_allowlist(pool: &sqlx::SqlitePool) -> Result<(), String> {
+    let ip_allowlist_opt: Option<(String,)> =
+        sqlx::query_as("SELECT value FROM app_settings WHERE key = 'ip_allowlist'")
+            .fetch_optional(pool)
+            .await
+            .unwrap_or(None);
+
+    let Some((list_str,)) = ip_allowlist_opt else { return Ok(()) };
+    if list_str.trim().is_empty() {
+        return Ok(());
+    }
+    match get_local_ip() {
+        Some(ip) => {
+            let ip_str = ip.to_string();
+            if is_ip_allowed(&ip_str, &list_str) {
+                Ok(())
+            } else {
+                Err(format!("Security Block: Client IP '{}' is not on the IP Allowlist.", ip_str))
+            }
+        }
+        None => Err("Security Block: Could not determine local client IP for allowlist validation.".to_string()),
+    }
+}
+
+/// Shared pre-flight + connect logic for connect and test.
+async fn open_provider(
+    app_handle: &tauri::AppHandle,
+    state: &AppState,
+    request: &ConnectRequest,
+    enforce_vault_checks: bool,
+) -> Result<Box<dyn filepilot_core::provider::TransferProvider>, String> {
+    let pool = state.get_db().await?;
+
+    if enforce_vault_checks {
+        if let Some(ref pid) = request.profile_id {
+            let tags_opt: Option<(String,)> = sqlx::query_as("SELECT tags FROM connection_profiles WHERE id = ?")
+                .bind(pid)
+                .fetch_optional(&pool)
+                .await
+                .unwrap_or(None);
+            if let Some((tags_json,)) = tags_opt {
+                if let Ok(tags_list) = serde_json::from_str::<Vec<String>>(&tags_json) {
+                    check_vault_status(&pool, &tags_list).await?;
+                    if let Err(sus_err) = crate::scheduler::is_profile_suspended_or_frozen(&pool, &tags_list, false).await {
+                        emit_log(app_handle, LogLevel::Error, &sus_err);
+                        return Err(format!("Security Block: {}", sus_err));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Err(e) = check_ip_allowlist(&pool).await {
+        emit_log(app_handle, LogLevel::Error, &e);
+        return Err(e);
+    }
+
+    let resolved_password =
+        crate::secrets::resolve_request_secret(state, &pool, request.password.as_deref()).await?;
+
+    let mut options = request.options.clone();
+    crate::secrets::hydrate_options(
+        state,
+        &pool,
+        request.profile_id.as_deref(),
+        request.password.as_deref(),
+        &mut options,
+    )
+    .await?;
+    crate::commands::oauth::prepare_drive_options(&pool, request.protocol, request.profile_id.as_deref(), &mut options)
+        .await;
+
+    let config = ConnectionConfig {
+        protocol: request.protocol,
+        host: request.host.trim().to_string(),
+        port: request.port,
+        username: request.username.clone(),
+        credential_id: resolved_password,
+        options,
+    };
+
+    let mut provider = ProviderRegistry::create(request.protocol).map_err(|e| {
+        let err_msg = format!("Failed to create provider: {}", e);
+        emit_log(app_handle, LogLevel::Error, &err_msg);
+        err_msg
+    })?;
+
+    provider.connect(&config).await.map_err(|e| {
+        let err_msg = format!("Connection failed: {}", e);
+        emit_log(app_handle, LogLevel::Error, &err_msg);
+        err_msg
+    })?;
+
+    Ok(provider)
 }
 
 /// Connect to a remote server.
@@ -53,8 +202,6 @@ pub async fn connect_to_server(
     state: State<'_, AppState>,
     request: ConnectRequest,
 ) -> Result<ConnectionInfo, String> {
-    use crate::logger::{emit_log, LogLevel};
-
     let protocol_str = request.protocol.to_string();
     emit_log(
         &app_handle,
@@ -72,186 +219,9 @@ pub async fn connect_to_server(
         ),
     );
 
-    let pool = state.get_db().await?;
+    let provider = open_provider(&app_handle, &state, &request, true).await?;
 
-    log_to_file(&format!("Connect request received: profile_id={:?}, host={}", request.profile_id, request.host));
-
-    // Check if the profile is suspended by vault admin
-    if let Some(ref pid) = request.profile_id {
-        log_to_file(&format!("Profile ID Some: {}", pid));
-        let tags_opt: Option<(String,)> = sqlx::query_as("SELECT tags FROM connection_profiles WHERE id = ?")
-            .bind(pid)
-            .fetch_optional(&pool)
-            .await
-            .unwrap_or(None);
-            
-        log_to_file(&format!("Profile tags from database: {:?}", tags_opt));
-        if let Some((tags_json,)) = tags_opt {
-            if let Ok(tags_list) = serde_json::from_str::<Vec<String>>(&tags_json) {
-                // Find vault tag and do active validation if online
-                for tag in &tags_list {
-                    if tag.starts_with("vault:") {
-                        let vault_id = &tag[6..];
-                        
-                        let vaults_str_opt: Option<(String,)> = sqlx::query_as("SELECT value FROM app_settings WHERE key = 'corporate_vaults'")
-                            .fetch_optional(&pool)
-                            .await
-                            .unwrap_or(None);
-                            
-                        if let Some((vaults_json,)) = vaults_str_opt {
-                            if let Ok(mut vaults_list) = serde_json::from_str::<Vec<serde_json::Value>>(&vaults_json) {
-                                let mut vault_found = None;
-                                for v in &vaults_list {
-                                    if v.get("id").and_then(|id| id.as_str()) == Some(vault_id) {
-                                        vault_found = Some(v.clone());
-                                        break;
-                                    }
-                                }
-                                
-                                if let Some(vault) = vault_found {
-                                    let url = vault.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string();
-                                    let token = vault.get("token").and_then(|t| t.as_str()).unwrap_or("").to_string();
-                                    
-                                    log_to_file(&format!("Vault found in settings: id={}, url={}, token={}", vault_id, url, token));
-                                    if !url.is_empty() {
-                                        let client = reqwest::Client::builder()
-                                            .timeout(std::time::Duration::from_secs(2))
-                                            .build();
-                                            
-                                        if let Ok(client) = client {
-                                            let mut req = client.get(&url);
-                                            if !token.is_empty() {
-                                                req = req.header("X-Vault-Token", &token);
-                                            }
-                                            
-                                            log_to_file("Sending real-time vault token status request...");
-                                            if let Ok(res) = req.send().await {
-                                                let status = res.status();
-                                                log_to_file(&format!("Real-time vault response status: {}", status));
-                                                if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-                                                    log_to_file(&format!("Vault is suspended or blocked. Status: {}", status));
-                                                    let mut changed = false;
-                                                    for v in &mut vaults_list {
-                                                        if v.get("id").and_then(|id| id.as_str()) == Some(vault_id) {
-                                                            v.as_object_mut().map(|obj| obj.insert("suspended".to_string(), serde_json::Value::Bool(true)));
-                                                            changed = true;
-                                                        }
-                                                    }
-                                                    if changed {
-                                                        if let Ok(new_json) = serde_json::to_string(&vaults_list) {
-                                                            let _ = sqlx::query("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('corporate_vaults', ?)")
-                                                                .bind(&new_json)
-                                                                .execute(&pool)
-                                                                .await;
-                                                        }
-                                                    }
-                                                    
-                                                    if status == reqwest::StatusCode::UNAUTHORIZED {
-                                                        let delete_tag = format!("%vault:{}%", vault_id);
-                                                        let _ = sqlx::query("DELETE FROM connection_profiles WHERE tags LIKE ?")
-                                                            .bind(&delete_tag)
-                                                            .execute(&pool)
-                                                            .await;
-                                                        return Err("Security Block: Access revoked. This corporate vault is blocked or unauthorized.".to_string());
-                                                    }
-                                                    
-                                                    return Err("Security Block: Profile is suspended by Administrator".to_string());
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if let Err(sus_err) = crate::scheduler::is_profile_suspended_or_frozen(&pool, &tags_list, false).await {
-                    emit_log(&app_handle, LogLevel::Error, &sus_err);
-                    return Err(format!("Security Block: {}", sus_err));
-                }
-            }
-        }
-    }
-
-    // Check IP allowlist before connecting
-    let ip_allowlist_opt: Option<(String,)> = sqlx::query_as("SELECT value FROM app_settings WHERE key = 'ip_allowlist'")
-        .fetch_optional(&pool)
-        .await
-        .unwrap_or(None);
-        
-    if let Some((list_str,)) = ip_allowlist_opt {
-        if !list_str.trim().is_empty() {
-            let local_ip = get_local_ip();
-            match local_ip {
-                Some(ip) => {
-                    let ip_str = ip.to_string();
-                    let is_allowed = is_ip_allowed(&ip_str, &list_str);
-                    if !is_allowed {
-                        let err_msg = format!("Security Block: Client IP '{}' is not on the IP Allowlist.", ip_str);
-                        emit_log(&app_handle, LogLevel::Error, &err_msg);
-                        return Err(err_msg);
-                    }
-                }
-                None => {
-                    let err_msg = "Security Block: Could not determine local client IP for allowlist validation.".to_string();
-                    emit_log(&app_handle, LogLevel::Error, &err_msg);
-                    return Err(err_msg);
-                }
-            }
-        }
-    }
-
-    let resolved_password = if let Some(ref pw_or_id) = request.password {
-        if filepilot_core::credentials::credential_exists(pw_or_id) {
-            let raw = filepilot_core::credentials::get_credential(pw_or_id)
-                .map_err(|e| format!("Failed to read credential from keyring: {}", e))?;
-            let is_locked = has_master_password(&pool).await;
-            if is_locked {
-                let mp = state.master_password.read().await;
-                if let Some(ref key) = *mp {
-                    let decrypted = crypto::decrypt(&raw, key)
-                        .map_err(|e| format!("Failed to decrypt credential: {}", e))?;
-                    Some(decrypted)
-                } else {
-                    return Err("Master password locked. Unlock credentials first.".to_string());
-                }
-            } else {
-                Some(raw)
-            }
-        } else {
-            Some(pw_or_id.clone())
-        }
-    } else {
-        None
-    };
-
-    let config = ConnectionConfig {
-        protocol: request.protocol,
-        host: request.host.clone(),
-        port: request.port,
-        username: request.username.clone(),
-        credential_id: resolved_password,
-        options: request.options.clone(),
-    };
-
-    let mut provider = ProviderRegistry::create(request.protocol).map_err(|e| {
-        let err_msg = format!("Failed to create provider: {}", e);
-        emit_log(&app_handle, LogLevel::Error, &err_msg);
-        err_msg
-    })?;
-
-    if let Err(e) = provider.connect(&config).await {
-        let err_msg = format!("Connection failed: {}", e);
-        emit_log(&app_handle, LogLevel::Error, &err_msg);
-        return Err(err_msg);
-    }
-
-    emit_log(
-        &app_handle,
-        LogLevel::Response,
-        "Connection established successfully.",
-    );
+    emit_log(&app_handle, LogLevel::Response, "Connection established successfully.");
 
     let connection_id = uuid::Uuid::new_v4().to_string();
     let info = ConnectionInfo {
@@ -259,6 +229,8 @@ pub async fn connect_to_server(
         protocol: request.protocol.to_string(),
         host: request.host.clone(),
         connected: true,
+        display_name: provider.name().to_string(),
+        capabilities: provider.capabilities(),
     };
 
     let active_conn = ActiveConnection {
@@ -268,8 +240,7 @@ pub async fn connect_to_server(
         profile_id: request.profile_id,
     };
 
-    let mut connections = state.connections.write().await;
-    connections.insert(connection_id, active_conn);
+    state.connections.write().await.insert(connection_id, active_conn);
 
     Ok(info)
 }
@@ -281,96 +252,16 @@ pub async fn test_connection(
     state: State<'_, AppState>,
     request: ConnectRequest,
 ) -> Result<(), String> {
-    use crate::logger::{emit_log, LogLevel};
-
-    let protocol_str = request.protocol.to_string();
     emit_log(
         &app_handle,
         LogLevel::Status,
-        &format!("Testing connection to {} via {}...", request.host, protocol_str),
+        &format!("Testing connection to {} via {}...", request.host, request.protocol),
     );
 
-    let pool = state.get_db().await?;
+    let mut provider = open_provider(&app_handle, &state, &request, false).await?;
+    let _ = provider.disconnect().await;
 
-    // Check IP allowlist before connecting
-    let ip_allowlist_opt: Option<(String,)> = sqlx::query_as("SELECT value FROM app_settings WHERE key = 'ip_allowlist'")
-        .fetch_optional(&pool)
-        .await
-        .unwrap_or(None);
-        
-    if let Some((list_str,)) = ip_allowlist_opt {
-        if !list_str.trim().is_empty() {
-            let local_ip = get_local_ip();
-            match local_ip {
-                Some(ip) => {
-                    let ip_str = ip.to_string();
-                    let is_allowed = is_ip_allowed(&ip_str, &list_str);
-                    if !is_allowed {
-                        let err_msg = format!("Security Block: Client IP '{}' is not on the IP Allowlist.", ip_str);
-                        emit_log(&app_handle, LogLevel::Error, &err_msg);
-                        return Err(err_msg);
-                    }
-                }
-                None => {
-                    let err_msg = "Security Block: Could not determine local client IP for allowlist validation.".to_string();
-                    emit_log(&app_handle, LogLevel::Error, &err_msg);
-                    return Err(err_msg);
-                }
-            }
-        }
-    }
-
-    let resolved_password = if let Some(ref pw_or_id) = request.password {
-        if filepilot_core::credentials::credential_exists(pw_or_id) {
-            let raw = filepilot_core::credentials::get_credential(pw_or_id)
-                .map_err(|e| format!("Failed to read credential from keyring: {}", e))?;
-            let is_locked = has_master_password(&pool).await;
-            if is_locked {
-                let mp = state.master_password.read().await;
-                if let Some(ref key) = *mp {
-                    let decrypted = crypto::decrypt(&raw, key)
-                        .map_err(|e| format!("Failed to decrypt credential: {}", e))?;
-                    Some(decrypted)
-                } else {
-                    return Err("Master password locked. Unlock credentials first.".to_string());
-                }
-            } else {
-                Some(raw)
-            }
-        } else {
-            Some(pw_or_id.clone())
-        }
-    } else {
-        None
-    };
-
-    let config = ConnectionConfig {
-        protocol: request.protocol,
-        host: request.host.clone(),
-        port: request.port,
-        username: request.username.clone(),
-        credential_id: resolved_password,
-        options: request.options.clone(),
-    };
-
-    let mut provider = ProviderRegistry::create(request.protocol).map_err(|e| {
-        let err_msg = format!("Failed to create provider: {}", e);
-        emit_log(&app_handle, LogLevel::Error, &err_msg);
-        err_msg
-    })?;
-
-    if let Err(e) = provider.connect(&config).await {
-        let err_msg = format!("Connection test failed: {}", e);
-        emit_log(&app_handle, LogLevel::Error, &err_msg);
-        return Err(err_msg);
-    }
-
-    emit_log(
-        &app_handle,
-        LogLevel::Response,
-        "Connection test successful.",
-    );
-
+    emit_log(&app_handle, LogLevel::Response, "Connection test successful.");
     Ok(())
 }
 
@@ -381,22 +272,25 @@ pub async fn disconnect_from_server(
     state: State<'_, AppState>,
     connection_id: String,
 ) -> Result<(), String> {
-    use crate::logger::{emit_log, LogLevel};
-
-    let mut connections = state.connections.write().await;
-    if let Some(active_conn) = connections.remove(&connection_id) {
+    // Release the map lock before the (possibly slow) disconnect.
+    let removed = state.connections.write().await.remove(&connection_id);
+    if let Some(active_conn) = removed {
         emit_log(
             &app_handle,
             LogLevel::Status,
             &format!("Disconnecting from {}...", active_conn.host),
         );
-        let mut provider = active_conn.provider.write().await;
-        if let Err(e) = provider.disconnect().await {
-            let err_msg = format!("Disconnect error: {}", e);
-            emit_log(&app_handle, LogLevel::Error, &err_msg);
-            return Err(err_msg);
-        }
-        emit_log(&app_handle, LogLevel::Response, "Disconnected successfully.");
+        // A running transfer holds the provider until it ends; don't make the
+        // UI wait for that. The connection is already gone from the list, so
+        // nothing new can start on it.
+        let app = app_handle.clone();
+        tokio::spawn(async move {
+            let mut provider = active_conn.provider.write().await;
+            match provider.disconnect().await {
+                Ok(()) => emit_log(&app, LogLevel::Response, "Disconnected successfully."),
+                Err(e) => emit_log(&app, LogLevel::Error, &format!("Disconnect error: {}", e)),
+            }
+        });
     }
     Ok(())
 }
@@ -406,16 +300,32 @@ pub async fn disconnect_from_server(
 pub async fn get_connection_status(
     state: State<'_, AppState>,
 ) -> Result<Vec<ConnectionInfo>, String> {
-    let connections = state.connections.read().await;
-    let mut infos = Vec::new();
+    let snapshot: Vec<(String, ActiveConnection)> = state
+        .connections
+        .read()
+        .await
+        .iter()
+        .map(|(id, c)| (id.clone(), c.clone()))
+        .collect();
 
-    for (id, active_conn) in connections.iter() {
-        let provider = active_conn.provider.read().await;
+    let mut infos = Vec::new();
+    for (id, active_conn) in snapshot {
+        // Don't wait behind a long transfer holding the provider.
+        let (connected, display_name, capabilities) = match active_conn.provider.try_read() {
+            Ok(provider) => (
+                provider.is_connected().await,
+                provider.name().to_string(),
+                provider.capabilities(),
+            ),
+            Err(_) => (true, active_conn.protocol.clone(), ProviderCapabilities::default()),
+        };
         infos.push(ConnectionInfo {
-            connection_id: id.clone(),
+            connection_id: id,
             protocol: active_conn.protocol.clone(),
             host: active_conn.host.clone(),
-            connected: provider.is_connected().await,
+            connected,
+            display_name,
+            capabilities,
         });
     }
 
@@ -423,32 +333,59 @@ pub async fn get_connection_status(
 }
 
 fn get_local_ip() -> Option<std::net::IpAddr> {
+    // UDP "connect" sends no packets; it only selects the outbound interface.
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
     socket.local_addr().ok().map(|addr| addr.ip())
 }
 
 fn is_ip_allowed(ip: &str, allowlist: &str) -> bool {
-    let list: Vec<&str> = allowlist.split(',').map(|s| s.trim()).collect();
-    for pattern in list {
-        if pattern == "*" || pattern == "0.0.0.0" {
-            return true;
-        }
-        if pattern == ip {
+    for pattern in allowlist.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if pattern == "*" || pattern == "0.0.0.0" || pattern == ip {
             return true;
         }
         // Wildcard prefix check, e.g. "192.168.1.*" matches "192.168.1.15"
-        if pattern.ends_with('*') {
-            let prefix = &pattern[..pattern.len() - 1];
+        if let Some(prefix) = pattern.strip_suffix('*') {
             if ip.starts_with(prefix) {
                 return true;
+            }
+        }
+        // CIDR notation, e.g. "10.0.0.0/8"
+        if let Some((net, bits)) = pattern.split_once('/') {
+            if let (Ok(net), Ok(bits), Ok(addr)) = (
+                net.parse::<std::net::Ipv4Addr>(),
+                bits.parse::<u32>(),
+                ip.parse::<std::net::Ipv4Addr>(),
+            ) {
+                if bits <= 32 {
+                    let mask = if bits == 0 { 0 } else { u32::MAX << (32 - bits) };
+                    if u32::from(net) & mask == u32::from(addr) & mask {
+                        return true;
+                    }
+                }
             }
         }
     }
     false
 }
 
+/// Diagnostic messages from the UI end up in the regular application log.
 #[tauri::command]
 pub fn log_frontend_msg(msg: String) {
-    log_to_file(&format!("[Frontend] {}", msg));
+    let truncated: String = msg.chars().take(2000).collect();
+    tracing::debug!(target: "frontend", "{}", truncated);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_ip_allowed;
+
+    #[test]
+    fn ip_allowlist_patterns() {
+        assert!(is_ip_allowed("192.168.1.15", "10.0.0.1, 192.168.1.*"));
+        assert!(is_ip_allowed("10.20.30.40", "10.0.0.0/8"));
+        assert!(!is_ip_allowed("11.0.0.1", "10.0.0.0/8"));
+        assert!(!is_ip_allowed("192.168.2.1", "192.168.1.*"));
+        assert!(is_ip_allowed("1.2.3.4", "*"));
+    }
 }

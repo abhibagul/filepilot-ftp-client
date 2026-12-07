@@ -19,9 +19,12 @@ pub async fn list_directory(
 ) -> Result<ListingResult, String> {
     emit_log(&app_handle, LogLevel::Command, &format!("listing directory: {}", path));
 
-    let connections = state.connections.read().await;
-    let active_conn = connections
+    let active_conn = state
+        .connections
+        .read()
+        .await
         .get(&connection_id)
+        .cloned()
         .ok_or_else(|| {
             let err = format!("Connection {} not found", connection_id);
             emit_log(&app_handle, LogLevel::Error, &err);
@@ -37,8 +40,10 @@ pub async fn list_directory(
                 if let Some((parent, _)) = last_slash {
                     resolved_path = if parent.is_empty() { "/".to_string() } else { parent.to_string() };
                 }
-            } else if path == "." || path.is_empty() {
-                resolved_path = "/".to_string();
+            } else if !path.starts_with('/') {
+                // An empty folder gives no entry to read its location from:
+                // ask the server (e.g. an empty SFTP home is not "/").
+                resolved_path = provider.resolve_path(&path).await.unwrap_or_else(|_| "/".to_string());
             }
             emit_log(&app_handle, LogLevel::Response, &format!("directory listed: {} items found.", entries.len()));
             Ok(ListingResult {
@@ -64,10 +69,15 @@ pub async fn list_local_directory(path: String) -> Result<ListingResult, String>
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| path.clone());
         
-    let mut resolved_path = abs_path;
-    if resolved_path.starts_with(r"\\?\") {
-        resolved_path = resolved_path[4..].to_string();
-    }
+    // "\\?\UNC\server\share" is the network path "\\server\share";
+    // "\\?\C:\dir" is "C:\dir".
+    let resolved_path = if let Some(rest) = abs_path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest)
+    } else if let Some(rest) = abs_path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        abs_path
+    };
     
     let entries = local.list_dir(&resolved_path).await.map_err(|e| e.to_string())?;
     Ok(ListingResult {
@@ -92,9 +102,14 @@ pub async fn create_directory(
         let local = LocalProvider::new();
         local.mkdir(&path, recursive).await.map_err(|e| e.to_string())
     } else {
-        let connections = state.connections.read().await;
-        let active_conn = connections
+        // Clone the handle so the connection map is not locked for the
+        // whole operation (that would stall connects and disconnects).
+        let active_conn = state
+            .connections
+            .read()
+            .await
             .get(&connection_id)
+            .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
         provider
@@ -135,9 +150,14 @@ pub async fn delete_entry(
             local.delete_file(&path).await.map_err(|e| e.to_string())
         }
     } else {
-        let connections = state.connections.read().await;
-        let active_conn = connections
+        // Clone the handle so the connection map is not locked for the
+        // whole operation (that would stall connects and disconnects).
+        let active_conn = state
+            .connections
+            .read()
+            .await
             .get(&connection_id)
+            .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
 
@@ -182,9 +202,14 @@ pub async fn rename_entry(
         let local = LocalProvider::new();
         local.rename(&old_path, &new_path).await.map_err(|e| e.to_string())
     } else {
-        let connections = state.connections.read().await;
-        let active_conn = connections
+        // Clone the handle so the connection map is not locked for the
+        // whole operation (that would stall connects and disconnects).
+        let active_conn = state
+            .connections
+            .read()
+            .await
             .get(&connection_id)
+            .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
 
@@ -251,12 +276,27 @@ pub async fn set_permissions(
         }
         #[cfg(not(unix))]
         {
-            Ok(())
+            // Windows only has a read-only attribute: map the owner write bit.
+            match u32::from_str_radix(permissions.trim(), 8) {
+                Ok(mode) if mode <= 0o7777 => std::fs::metadata(&path)
+                    .and_then(|meta| {
+                        let mut perms = meta.permissions();
+                        perms.set_readonly(mode & 0o200 == 0);
+                        std::fs::set_permissions(&path, perms)
+                    })
+                    .map_err(|e| e.to_string()),
+                _ => Err("Invalid octal permissions".to_string()),
+            }
         }
     } else {
-        let connections = state.connections.read().await;
-        let active_conn = connections
+        // Clone the handle so the connection map is not locked for the
+        // whole operation (that would stall connects and disconnects).
+        let active_conn = state
+            .connections
+            .read()
+            .await
             .get(&connection_id)
+            .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
 
@@ -288,19 +328,45 @@ pub async fn read_file_content(
 ) -> Result<String, String> {
     emit_log(&app_handle, LogLevel::Command, &format!("reading file content: {}", path));
 
+    // Text is shown in the editor, diff and previews: refuse files that are
+    // too big to handle there instead of loading gigabytes into memory.
+    const MAX_TEXT_BYTES: u64 = 20 * 1024 * 1024;
+    let too_large = || {
+        format!(
+            "File is too large to open as text (over {} MB). Download it instead.",
+            MAX_TEXT_BYTES / 1024 / 1024
+        )
+    };
+
     let bytes = if connection_id == "local" {
+        let meta = tokio::fs::metadata(&path).await.map_err(|e| e.to_string())?;
+        if meta.len() > MAX_TEXT_BYTES {
+            return Err(too_large());
+        }
         tokio::fs::read(&path).await.map_err(|e| e.to_string())?
     } else {
-        let connections = state.connections.read().await;
-        let active_conn = connections
+        // Clone the handle so the connection map is not locked for the
+        // whole operation (that would stall connects and disconnects).
+        let active_conn = state
+            .connections
+            .read()
+            .await
             .get(&connection_id)
+            .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
 
-        let mut stream = provider.read_file(&path, 0).await.map_err(|e| e.to_string())?;
+        let stream = provider.read_file(&path, 0).await.map_err(|e| e.to_string())?;
         let mut content = Vec::new();
         use tokio::io::AsyncReadExt;
-        stream.read_to_end(&mut content).await.map_err(|e| e.to_string())?;
+        stream
+            .take(MAX_TEXT_BYTES + 1)
+            .read_to_end(&mut content)
+            .await
+            .map_err(|e| e.to_string())?;
+        if content.len() as u64 > MAX_TEXT_BYTES {
+            return Err(too_large());
+        }
         content
     };
 
@@ -319,19 +385,39 @@ pub async fn read_file_binary(
 ) -> Result<String, String> {
     emit_log(&app_handle, LogLevel::Command, &format!("reading binary file content: {}", path));
 
+    // Only previews use this; never pull a huge file into memory for one.
+    const MAX_BINARY_BYTES: u64 = 64 * 1024 * 1024;
+    let too_large = || format!("File is too large to preview (over {} MB).", MAX_BINARY_BYTES / 1024 / 1024);
+
     let bytes = if connection_id == "local" {
+        let meta = tokio::fs::metadata(&path).await.map_err(|e| e.to_string())?;
+        if meta.len() > MAX_BINARY_BYTES {
+            return Err(too_large());
+        }
         tokio::fs::read(&path).await.map_err(|e| e.to_string())?
     } else {
-        let connections = state.connections.read().await;
-        let active_conn = connections
+        // Clone the handle so the connection map is not locked for the
+        // whole operation (that would stall connects and disconnects).
+        let active_conn = state
+            .connections
+            .read()
+            .await
             .get(&connection_id)
+            .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
 
-        let mut stream = provider.read_file(&path, 0).await.map_err(|e| e.to_string())?;
+        let stream = provider.read_file(&path, 0).await.map_err(|e| e.to_string())?;
         let mut content = Vec::new();
         use tokio::io::AsyncReadExt;
-        stream.read_to_end(&mut content).await.map_err(|e| e.to_string())?;
+        stream
+            .take(MAX_BINARY_BYTES + 1)
+            .read_to_end(&mut content)
+            .await
+            .map_err(|e| e.to_string())?;
+        if content.len() as u64 > MAX_BINARY_BYTES {
+            return Err(too_large());
+        }
         content
     };
 
@@ -359,9 +445,14 @@ pub async fn write_file_content(
     if connection_id == "local" {
         tokio::fs::write(&path, bytes).await.map_err(|e| e.to_string())?;
     } else {
-        let connections = state.connections.read().await;
-        let active_conn = connections
+        // Clone the handle so the connection map is not locked for the
+        // whole operation (that would stall connects and disconnects).
+        let active_conn = state
+            .connections
+            .read()
+            .await
             .get(&connection_id)
+            .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
 
@@ -454,9 +545,14 @@ pub async fn search_files(
         let path_buf = std::path::PathBuf::from(&base_path);
         search_local_rec(path_buf, &query, &mut results).await;
     } else {
-        let connections = state.connections.read().await;
-        let active_conn = connections
+        // Clone the handle so the connection map is not locked for the
+        // whole operation (that would stall connects and disconnects).
+        let active_conn = state
+            .connections
+            .read()
+            .await
             .get(&connection_id)
+            .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
         search_remote_rec(&**provider, base_path, &query, &mut results, 0).await;
@@ -500,6 +596,50 @@ fn copy_dir_all(src: impl AsRef<std::path::Path>, dst: impl AsRef<std::path::Pat
     Ok(())
 }
 
+/// Pick a safe file name for a downloaded URL: the Content-Disposition name
+/// if any, else the last path segment, without query string, fragment,
+/// directory parts or characters that are invalid on Windows.
+fn download_file_name(url: &reqwest::Url, content_disposition: Option<&str>) -> String {
+    let from_header = content_disposition.and_then(|cd| {
+        cd.split(';').map(str::trim).find_map(|part| {
+            part.strip_prefix("filename=")
+                .map(|v| v.trim_matches('"').to_string())
+        })
+    });
+    let from_url = url
+        .path_segments()
+        .and_then(|mut segs| segs.next_back().map(|s| s.to_string()))
+        .filter(|s| !s.is_empty())
+        .map(|s| urlencoding_decode(&s));
+    let raw = from_header.or(from_url).unwrap_or_else(|| "download".to_string());
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("").to_string();
+    let cleaned: String = base
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') { '_' } else { c })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').to_string();
+    if cleaned.is_empty() { "download".to_string() } else { cleaned }
+}
+
+fn urlencoding_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[tauri::command]
 pub async fn download_url_to_path(
     state: State<'_, AppState>,
@@ -507,66 +647,120 @@ pub async fn download_url_to_path(
     dest_connection_id: Option<String>,
     dest_path: String,
 ) -> Result<(), String> {
-    let client = reqwest::Client::new();
-    let res = client.get(&url)
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|e| format!("Invalid URL: {}", e))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Only http:// and https:// URLs can be downloaded.".to_string());
+    }
+    let dest_conn = dest_connection_id.filter(|c| !c.is_empty() && c != "local");
+    if let Some(ref conn_id) = dest_conn {
+        check_write_freeze(&state, conn_id).await?;
+    }
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let res = client
+        .get(parsed.clone())
         .send()
         .await
         .map_err(|e| format!("Failed to fetch URL: {}", e))?;
-        
+    if !res.status().is_success() {
+        return Err(format!("Server answered {} for {}", res.status(), parsed));
+    }
+
     let content_length = res.content_length();
-    
-    // Resolve filename from URL
-    let filename = url.split('/').last().unwrap_or("downloaded_file").to_string();
-    let is_windows = dest_path.contains('\\') || dest_path.contains(':');
-    let full_dest_path = if is_windows {
-        let normalized = dest_path.replace('/', "\\");
-        if normalized.ends_with('\\') { format!("{}{}", normalized, filename) } else { format!("{}\\{}", normalized, filename) }
+    let filename = download_file_name(
+        res.url(),
+        res.headers().get(reqwest::header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()),
+    );
+
+    let full_dest_path = if dest_conn.is_none() {
+        std::path::Path::new(&dest_path).join(&filename).to_string_lossy().to_string()
+    } else if dest_path.ends_with('/') {
+        format!("{}{}", dest_path, filename)
     } else {
-        if dest_path.ends_with('/') { format!("{}{}", dest_path, filename) } else { format!("{}/{}", dest_path, filename) }
+        format!("{}/{}", dest_path, filename)
     };
 
-    let mut writer: std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send + Unpin>> = if let Some(ref conn_id) = dest_connection_id {
-        if conn_id.is_empty() {
-            let file = tokio::fs::File::create(&full_dest_path)
+    let provider_conn = match dest_conn {
+        Some(ref conn_id) => Some(
+            state
+                .connections
+                .read()
                 .await
-                .map_err(|e| format!("Failed to create local file: {}", e))?;
-            Box::pin(file)
-        } else {
-            let connections = state.connections.read().await;
-            let active = connections.get(conn_id)
-                .ok_or_else(|| "Connection not found".to_string())?;
-            let provider = active.provider.read().await;
-            
-            let write_stream = provider.write_file(&full_dest_path, 0, content_length)
-                .await
-                .map_err(|e| format!("Failed to open remote writer: {}", e))?;
-            write_stream
-        }
-    } else {
-        let file = tokio::fs::File::create(&full_dest_path)
+                .get(conn_id)
+                .cloned()
+                .ok_or_else(|| "Connection not found".to_string())?,
+        ),
+        None => None,
+    };
+    let provider_guard = match provider_conn {
+        Some(ref c) => Some(c.provider.read().await),
+        None => None,
+    };
+
+    let mut writer: std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send + Unpin>> = match provider_guard {
+        Some(ref provider) => provider
+            .write_file(&full_dest_path, 0, content_length)
             .await
-            .map_err(|e| format!("Failed to create local file: {}", e))?;
-        Box::pin(file)
+            .map_err(|e| format!("Failed to open remote writer: {}", e))?,
+        None => Box::pin(
+            tokio::fs::File::create(&full_dest_path)
+                .await
+                .map_err(|e| format!("Failed to create local file: {}", e))?,
+        ),
     };
 
     let mut stream = res.bytes_stream();
     use futures::StreamExt;
-    
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| format!("Stream chunk error: {}", e))?;
-        tokio::io::AsyncWriteExt::write_all(&mut writer, &chunk)
-            .await
-            .map_err(|e| format!("Write chunk error: {}", e))?;
+    use tokio::io::AsyncWriteExt;
+
+    let copy = async {
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res.map_err(|e| format!("Download interrupted: {}", e))?;
+            writer.write_all(&chunk).await.map_err(|e| format!("Write error: {}", e))?;
+        }
+        writer.flush().await.map_err(|e| format!("Flush error: {}", e))?;
+        writer.shutdown().await.map_err(|e| format!("Finishing the file failed: {}", e))
+    };
+    if let Err(e) = copy.await {
+        // Do not leave a truncated file behind.
+        match provider_guard {
+            Some(ref provider) => {
+                let _ = provider.delete_file(&full_dest_path).await;
+            }
+            None => {
+                let _ = tokio::fs::remove_file(&full_dest_path).await;
+            }
+        }
+        return Err(e);
     }
-    
-    tokio::io::AsyncWriteExt::flush(&mut writer)
-        .await
-        .map_err(|e| format!("Flush error: {}", e))?;
-    tokio::io::AsyncWriteExt::shutdown(&mut writer)
-        .await
-        .map_err(|e| format!("Shutdown error: {}", e))?;
 
     Ok(())
+}
+
+/// Create a time-limited public link for a file on a cloud storage
+/// connection (S3, OSS, COS, OBS, GCS, Azure).
+#[tauri::command]
+pub async fn generate_share_link(
+    state: State<'_, AppState>,
+    connection_id: String,
+    path: String,
+    expires_secs: Option<u64>,
+) -> Result<String, String> {
+    let conn = state
+        .connections
+        .read()
+        .await
+        .get(&connection_id)
+        .cloned()
+        .ok_or_else(|| format!("Connection {} not found", connection_id))?;
+    let provider = conn.provider.read().await;
+    provider
+        .presign_url(&path, expires_secs.unwrap_or(3600))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
@@ -601,13 +795,49 @@ fn is_binary_file(path: &Path) -> bool {
     false
 }
 
+/// How a line is matched by the content search.
+enum LineMatcher {
+    Regex(regex::Regex),
+    Plain { needle: String, case_insensitive: bool },
+}
+
+impl LineMatcher {
+    fn new(query: &str, is_regex: bool, case_insensitive: bool) -> Result<Self, String> {
+        if is_regex {
+            regex::RegexBuilder::new(query)
+                .case_insensitive(case_insensitive)
+                .size_limit(1 << 20)
+                .build()
+                .map(LineMatcher::Regex)
+                .map_err(|e| format!("Invalid regular expression: {}", e))
+        } else {
+            Ok(LineMatcher::Plain {
+                needle: if case_insensitive { query.to_lowercase() } else { query.to_string() },
+                case_insensitive,
+            })
+        }
+    }
+
+    fn is_match(&self, line: &str) -> bool {
+        match self {
+            LineMatcher::Regex(re) => re.is_match(line),
+            LineMatcher::Plain { needle, case_insensitive: true } => line.to_lowercase().contains(needle.as_str()),
+            LineMatcher::Plain { needle, .. } => line.contains(needle.as_str()),
+        }
+    }
+}
+
+/// Stop collecting once this many files matched, to keep the UI responsive.
+const MAX_CONTENT_RESULTS: usize = 1000;
+
 fn search_local_content_rec(
     dir: PathBuf,
-    query: &str,
-    is_regex: bool,
-    case_insensitive: bool,
+    matcher: &LineMatcher,
     results: &mut Vec<ContentSearchResult>,
 ) {
+    if results.len() >= MAX_CONTENT_RESULTS {
+        return;
+    }
     if let Ok(rd) = std::fs::read_dir(dir) {
         for entry in rd.flatten() {
             let path = entry.path();
@@ -617,8 +847,12 @@ fn search_local_content_rec(
                 continue;
             }
 
-            if path.is_dir() {
-                search_local_content_rec(path, query, is_regex, case_insensitive, results);
+            let Ok(file_type) = entry.file_type() else { continue };
+            if file_type.is_symlink() {
+                continue; // avoid loops through symlinked directories
+            }
+            if file_type.is_dir() {
+                search_local_content_rec(path, matcher, results);
             } else if path.is_file() {
                 if let Ok(meta) = entry.metadata() {
                     if meta.len() > 10 * 1024 * 1024 {
@@ -636,24 +870,7 @@ fn search_local_content_rec(
 
                         for line_res in reader.lines() {
                             if let Ok(line) = line_res {
-                                let matched = if is_regex {
-                                    if let Ok(re) = regex::RegexBuilder::new(query)
-                                        .case_insensitive(case_insensitive)
-                                        .build()
-                                    {
-                                        re.is_match(&line)
-                                    } else {
-                                        false
-                                    }
-                                } else {
-                                    if case_insensitive {
-                                        line.to_lowercase().contains(&query.to_lowercase())
-                                    } else {
-                                        line.contains(query)
-                                    }
-                                };
-
-                                if matched {
+                                if matcher.is_match(&line) {
                                     matches.push(ContentMatch {
                                         line_number: line_num,
                                         content: line.trim().to_string(),
@@ -697,11 +914,12 @@ pub async fn search_file_contents(
     case_insensitive: bool,
 ) -> Result<Vec<ContentSearchResult>, String> {
     if connection_id == "local" {
+        let matcher = LineMatcher::new(&query, is_regex, case_insensitive)?;
         let mut results = Vec::new();
         let path_buf = PathBuf::from(&base_path);
-        
+
         tokio::task::spawn_blocking(move || {
-            search_local_content_rec(path_buf, &query, is_regex, case_insensitive, &mut results);
+            search_local_content_rec(path_buf, &matcher, &mut results);
             results
         })
         .await
@@ -709,14 +927,21 @@ pub async fn search_file_contents(
     } else {
         let creds = credentials.ok_or_else(|| "SSH credentials required for remote search".to_string())?;
         
-        let flags = if is_regex {
-            if case_insensitive { "-rnE -i" } else { "-rnE" }
-        } else {
-            if case_insensitive { "-rni" } else { "-rn" }
-        };
-        
-        let escaped_query = query.replace('"', "\\\"");
-        let cmd = format!("grep {} -e \"{}\" \"{}\"", flags, escaped_query, base_path);
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut flags = String::from("-rnI");
+        flags.push(if is_regex { 'E' } else { 'F' });
+        if case_insensitive {
+            flags.push('i');
+        }
+        // Every user value is single-quoted so it cannot run shell code.
+        let cmd = format!(
+            "grep {} --exclude-dir=.git --exclude-dir=node_modules -e {} -- {} 2>/dev/null | head -n 5000",
+            flags,
+            crate::shell::quote(&query),
+            crate::shell::quote_path(&base_path)
+        );
 
         let output = crate::commands::ssh::execute_ssh_command(
             state,
@@ -792,9 +1017,14 @@ pub async fn get_file_metadata(
             modified,
         })
     } else {
-        let connections = state.connections.read().await;
-        let active_conn = connections
+        // Clone the handle so the connection map is not locked for the
+        // whole operation (that would stall connects and disconnects).
+        let active_conn = state
+            .connections
+            .read()
+            .await
             .get(&connection_id)
+            .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
         let entry = provider.stat(&path).await.map_err(|e| e.to_string())?;
@@ -835,8 +1065,7 @@ pub async fn check_write_freeze(state: &AppState, connection_id: &str) -> Result
     if connection_id == "local" {
         return Ok(());
     }
-    let connections = state.connections.read().await;
-    let active_conn = match connections.get(connection_id) {
+    let active_conn = match state.connections.read().await.get(connection_id).cloned() {
         Some(c) => c,
         None => return Ok(()),
     };
@@ -866,9 +1095,14 @@ pub async fn backup_revert_file(
     let bytes = if connection_id == "local" {
         tokio::fs::read(&path).await.map_err(|e| e.to_string())?
     } else {
-        let connections = state.connections.read().await;
-        let active_conn = connections
+        // Clone the handle so the connection map is not locked for the
+        // whole operation (that would stall connects and disconnects).
+        let active_conn = state
+            .connections
+            .read()
+            .await
             .get(&connection_id)
+            .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
         
@@ -878,15 +1112,41 @@ pub async fn backup_revert_file(
         b_buffer
     };
     
-    let backup_dir = ".filepilot-sync-backups/revert";
-    tokio::fs::create_dir_all(backup_dir).await.map_err(|e| e.to_string())?;
-    
-    let timestamp = chrono::Utc::now().timestamp();
-    let sanitized_filename = path.replace(['/', '\\', ':', '*'], "_");
-    let backup_path = format!("{}/{}_{}.bak", backup_dir, sanitized_filename, timestamp);
-    
+    // Keep backups in the app data folder, not wherever the app was started.
+    let backup_dir = filepilot_core::paths::backups_dir().join("revert");
+    tokio::fs::create_dir_all(&backup_dir).await.map_err(|e| e.to_string())?;
+
+    let timestamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let sanitized_filename = filepilot_core::paths::sanitize_for_filename(&path);
+    let backup_path = backup_dir
+        .join(format!("{}_{}.bak", sanitized_filename, timestamp))
+        .to_string_lossy()
+        .to_string();
+
     tokio::fs::write(&backup_path, bytes).await.map_err(|e| e.to_string())?;
     
     emit_log(&app_handle, LogLevel::Response, &format!("Successfully created revert backup: {}", backup_path));
     Ok(backup_path)
+}
+
+/// SHA-256 of a local file, read in chunks (works for any file size).
+#[tauri::command]
+pub async fn local_file_sha256(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        use sha2::Digest;
+        use std::io::Read;
+        let mut file = std::fs::File::open(&path).map_err(|e| format!("{}: {}", path, e))?;
+        let mut hasher = sha2::Sha256::new();
+        let mut buf = vec![0u8; 1024 * 1024];
+        loop {
+            let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(format!("{:X}", hasher.finalize()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

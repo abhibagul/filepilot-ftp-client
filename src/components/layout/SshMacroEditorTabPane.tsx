@@ -58,53 +58,23 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
     consoleBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [logs]);
 
-  // Hook live active terminal PTY output feed when running
+  // Stop listening to the PTY when the pane unmounts mid-run.
+  const unlistenRef = useRef<(() => void) | null>(null);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    if (!isRunning) return;
-
-    const activeSshTabId = useFileSystemStore.getState().activeSshTabId;
-    const activeConnection = useConnectionStore.getState().activeConnection;
-
-    if (!activeSshTabId || !activeConnection) {
-      setLogs((prev) => [
-        ...prev,
-        '❌ [ERROR] No active SSH terminal connection found. Please log in to a server and focus a terminal tab first.',
-      ]);
-      setIsRunning(false);
-      return;
-    }
-
-    setLogs((prev) => [
-      ...prev,
-      `🔄 [INFO] Connecting to SSH PTY stream of tab ID: ${activeSshTabId}...`,
-    ]);
-
-    let unlistenStdout: (() => void) | null = null;
-
-    import('@tauri-apps/api/event').then(async ({ listen }) => {
-      // Listen to live stdout events from PTY backend
-      const unsub = await listen<number[]>(`ssh-stdout:${activeSshTabId}`, (event) => {
-        const text = new TextDecoder().decode(new Uint8Array(event.payload));
-        // Strip control characters for cleaner log presentation
-        const cleanText = text.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
-        if (cleanText.trim()) {
-          setLogs((prev) => [...prev, cleanText]);
-        }
-      });
-      unlistenStdout = unsub;
-    });
-
-    // Timeout execution simulation end after 6 seconds
-    const timeout = setTimeout(() => {
-      setLogs((prev) => [...prev, '✅ [SUCCESS] Macro execution completed successfully.']);
-      setIsRunning(false);
-    }, 6000);
-
     return () => {
-      clearTimeout(timeout);
-      if (unlistenStdout) unlistenStdout();
+      unlistenRef.current?.();
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
     };
-  }, [isRunning]);
+  }, []);
+
+  const finishRun = () => {
+    unlistenRef.current?.();
+    unlistenRef.current = null;
+    if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    timeoutRef.current = null;
+    setIsRunning(false);
+  };
 
   const handleSave = () => {
     const label = scriptName.trim() || 'Untitled SSH Macro';
@@ -120,7 +90,11 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
     if (!targetId) {
       targetId = crypto.randomUUID();
       setMacroId(targetId);
-      tab.sshMacroId = targetId; // link tab
+      // Link the tab to the new macro (without mutating store state in place).
+      const newId = targetId;
+      useFileSystemStore.setState((s) => ({
+        tabs: s.tabs.map((t) => (t.id === tab.id ? { ...t, sshMacroId: newId, title: `SSH Macro: ${label}` } : t)),
+      }));
     }
 
     const existingIdx = list.findIndex((m) => m.id === targetId);
@@ -141,7 +115,7 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
     setLogs((prev) => [...prev, `💾 [INFO] Macro "${label}" saved successfully.`]);
   };
 
-  const handleRun = () => {
+  const handleRun = async () => {
     const activeSshTabId = useFileSystemStore.getState().activeSshTabId;
     const activeConnection = useConnectionStore.getState().activeConnection;
 
@@ -150,31 +124,76 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
       return;
     }
 
-    setLogs([
-      `🚀 [START] Executing macro commands on PTY session tab: ${activeConnection.host}...`,
-    ]);
-    setIsRunning(true);
-
-    // Clean script lines (comments starting with # are skipped)
+    // Comments (#) and blank lines are skipped.
     const lines = code
       .split('\n')
       .map((line) => line.trim())
       .filter((line) => line.length > 0 && !line.startsWith('#'));
 
     if (lines.length === 0) {
-      setLogs((prev) => [...prev, '⚠️ [WARNING] No valid executable commands found in script.']);
-      setIsRunning(false);
+      setLogs(['⚠️ [WARNING] No valid executable commands found in script.']);
       return;
     }
 
-    // Combine commands with newlines and send to backend PTY input channel
-    const commandSequence = lines.join('\n') + '\n';
-    const bytes = Array.from(new TextEncoder().encode(commandSequence));
+    setLogs([`🚀 [START] Executing ${lines.length} command(s) on ${activeConnection.host}...`]);
+    setIsRunning(true);
 
-    invoke('write_ssh_input', { tabId: activeSshTabId, data: bytes }).catch((err) => {
-      setLogs((prev) => [...prev, `❌ [PTY WRITE ERROR] ${err.toString()}`]);
-      setIsRunning(false);
-    });
+    // Completion marker printed after the last command, with its exit status.
+    // It is assembled by printf so the terminal's echo of the typed line
+    // ("__FP_DONE <id>") can never be mistaken for the marker itself.
+    const runId = Math.random().toString(36).slice(2, 10);
+    const marker = `__FP_DONE_${runId}`;
+    const markerRe = new RegExp(`${marker} (\\d+)`);
+    const ansi = /\x1b\[[0-9;?]*[a-zA-Z]/g;
+    let buffer = '';
+
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      // Listen before writing so no output is missed.
+      unlistenRef.current = await listen<number[]>(`ssh-stdout:${activeSshTabId}`, (event) => {
+        const text = new TextDecoder().decode(new Uint8Array(event.payload));
+        buffer = (buffer + text).slice(-4096);
+        const visible = text
+          .replace(ansi, '')
+          .replace(/\r/g, '')
+          .split('\n')
+          .filter((l) => !l.includes('__FP_DONE'))
+          .join('\n');
+        if (visible.trim()) setLogs((prev) => [...prev, visible]);
+
+        const m = markerRe.exec(buffer.replace(ansi, ''));
+        if (m) {
+          const status = parseInt(m[1], 10);
+          setLogs((prev) => [
+            ...prev,
+            status === 0
+              ? '✅ [SUCCESS] Macro finished (last command exited with status 0).'
+              : `❌ [FAILED] Macro finished; the last command exited with status ${status}.`,
+          ]);
+          finishRun();
+        }
+      });
+
+      const sequence = lines.join('\n') + `\nprintf '%s_%s %s\\n' __FP_DONE ${runId} "$?"\n`;
+      await invoke('write_ssh_input', {
+        tabId: activeSshTabId,
+        data: Array.from(new TextEncoder().encode(sequence)),
+      });
+
+      // Already finished while the write was in flight.
+      if (!unlistenRef.current) return;
+      // Long-running commands are fine; just stop waiting after 10 minutes.
+      timeoutRef.current = setTimeout(() => {
+        setLogs((prev) => [
+          ...prev,
+          '⏱️ [INFO] Stopped waiting after 10 minutes; the commands may still be running in the terminal.',
+        ]);
+        finishRun();
+      }, 10 * 60 * 1000);
+    } catch (err) {
+      setLogs((prev) => [...prev, `❌ [PTY WRITE ERROR] ${String(err)}`]);
+      finishRun();
+    }
   };
 
   return (
@@ -196,7 +215,7 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="bg-[#001017] text-slate-300 text-[10px] rounded-lg px-2 py-1.5 border border-[#113243] focus:outline-none focus:border-[#00b857] cursor-pointer"
+                className="bg-[#001017] text-slate-300 text-[11px] rounded-lg px-2 py-1.5 border border-[#113243] focus:outline-none focus:border-[#00b857] cursor-pointer"
               >
                 <option value="Custom">Custom Category</option>
                 <option value="Monitor">Monitor</option>
@@ -205,7 +224,7 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
               </select>
               <button
                 onClick={handleSave}
-                className="px-3 py-1.5 rounded-lg bg-[#001721] hover:bg-[#002a3a] text-slate-200 border border-[#113243] hover:border-[#00b857]/45 font-bold text-[10px] cursor-pointer flex items-center gap-1.5 transition-all"
+                className="px-3 py-1.5 rounded-lg bg-[#001721] hover:bg-[#002a3a] text-slate-200 border border-[#113243] hover:border-[#00b857]/45 font-bold text-[11px] cursor-pointer flex items-center gap-1.5 transition-all"
               >
                 <Save size={11} className="text-[#00b857]" />
                 <span>Save Macro</span>
@@ -259,7 +278,7 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
 
           {/* Bottom Execution Bar */}
           <div className="p-3 border-t border-[#113243] bg-[#001017]/40 flex items-center justify-between shrink-0 select-none">
-            <div className="flex items-center gap-1.5 text-[9.5px] text-slate-400 font-medium">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-medium">
               <HelpCircle size={12} className="text-emerald-500" />
               <span>Shell commands are sent directly to the active SSH console stream tab.</span>
             </div>
@@ -285,22 +304,22 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
           <div className="px-4 py-2.5 border-b border-[#113243] bg-[#001721] flex items-center justify-between shrink-0 select-none">
             <div className="flex items-center gap-1.5">
               <Terminal size={13} className="text-[#00b857]" />
-              <span className="text-[10px] font-black text-white uppercase tracking-wider">Console Output Feed</span>
+              <span className="text-[11px] font-black text-white uppercase tracking-wider">Console Output Feed</span>
             </div>
             <button
               onClick={() => setLogs([])}
-              className="text-[9px] font-bold text-slate-400 hover:text-white bg-transparent border-none cursor-pointer"
+              className="text-[11px] font-bold text-slate-400 hover:text-white bg-transparent border-none cursor-pointer"
             >
               Clear
             </button>
           </div>
 
           {/* Output lines */}
-          <div className="flex-1 overflow-y-auto p-3 font-mono text-[10px] space-y-1.5 scrollbar-thin scrollbar-thumb-[#113243]">
+          <div className="flex-1 overflow-y-auto p-3 font-mono text-[11px] space-y-1.5 scrollbar-thin scrollbar-thumb-[#113243]">
             {logs.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-slate-600 gap-1.5 select-none">
+              <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-1.5 select-none">
                 <Terminal size={18} className="opacity-25" />
-                <span className="text-[9px] italic">Console feed is empty</span>
+                <span className="text-[11px] italic">Console feed is empty</span>
               </div>
             ) : (
               logs.map((log, i) => (

@@ -9,6 +9,8 @@ description = "Core transfer engine for FilePilot — protocol providers, transf
 # Async
 tokio = { workspace = true }
 tokio-util = { version = "0.7", features = ["compat"] }
+# Socket type of suppaftp's data-connection hook (FTP through a proxy).
+async-std = "1"
 async-trait = { workspace = true }
 
 # Serialization
@@ -18,7 +20,23 @@ serde_json = { workspace = true }
 # Error handling
 thiserror = { workspace = true }
 anyhow = { workspace = true }
-opendal = { version = "0.50", features = ["services-s3", "services-webdav"] }
+# Object storage, WebDAV and consumer drives. OSS = Alibaba Cloud (Aliyun), COS = Tencent,
+# OBS = Huawei, GCS = Google Cloud Storage, azblob = Azure Blob Storage.
+opendal = { version = "0.50", features = [
+    "services-s3",
+    "services-oss",
+    "services-cos",
+    "services-obs",
+    "services-gcs",
+    "services-azblob",
+    "services-webdav",
+    "services-gdrive",
+    "services-dropbox",
+    "services-onedrive",
+] }
+# HTTP for OAuth token exchange and chunked uploads to Google Drive,
+# Dropbox and OneDrive (same version OpenDAL already uses).
+reqwest = { version = "0.12", features = ["json"] }
 futures = "0.3"
 
 # Logging
@@ -34,14 +52,8 @@ russh-keys = "0.46"
 ssh-key = "0.6"
 
 # FTP/FTPS
-suppaftp = { version = "6", features = ["async", "async-native-tls"] }
-
-# WebDAV — deferred to Phase 3 (its reqwest dep pulls in aws-lc-sys)
-# reqwest_dav = "0.3"
-# reqwest = { version = "0.12", features = ["native-tls", "json", "stream"] }
-
-# S3 (via OpenDAL for multi-backend support) — deferred to Phase 3
-# opendal = { version = "0.51", features = ["services-s3", "services-fs"] }
+# "deprecated" enables connect_secure_implicit (implicit FTPS on port 990).
+suppaftp = { version = "6", features = ["async", "async-native-tls", "deprecated"] }
 
 # SQLite
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }

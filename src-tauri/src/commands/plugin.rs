@@ -58,11 +58,16 @@ impl PluginBridge for TauriPluginBridge {
             )
             .map_err(|e| format!("Failed to emit Tauri event: {}", e))?;
 
-        // Await the response from the frontend
-        match rx.await {
-            Ok(Ok(val)) => Ok(val),
-            Ok(Err(err)) => Err(err),
-            Err(_) => Err("Request timed out or was cancelled".to_string()),
+        // Await the response from the frontend. A plugin that never answers
+        // (crashed, reloaded) must not hang the operation forever.
+        match tokio::time::timeout(std::time::Duration::from_secs(300), rx).await {
+            Ok(Ok(Ok(val))) => Ok(val),
+            Ok(Ok(Err(err))) => Err(err),
+            Ok(Err(_)) => Err("Plugin request was cancelled".to_string()),
+            Err(_) => {
+                state.plugin_requests.lock().await.remove(&request_id);
+                Err(format!("Plugin did not answer '{}' within 5 minutes", method))
+            }
         }
     }
 }
@@ -80,6 +85,27 @@ fn get_plugins_dir(app_handle: &AppHandle) -> Result<PathBuf, String> {
             .map_err(|e| format!("Failed to create plugins dir: {}", e))?;
     }
     Ok(plugins_dir)
+}
+
+/// The folder of a plugin inside the plugins directory. The id comes from a
+/// manifest file (or the UI) and becomes a folder name, so it must be a plain
+/// name: "..", "a/b" or "C:\x" would reach outside the plugins directory, where
+/// install and delete remove folders.
+fn plugin_dir_for(plugins_dir: &Path, plugin_id: &str) -> Result<PathBuf, String> {
+    let valid = !plugin_id.is_empty()
+        && plugin_id.len() <= 128
+        && plugin_id != "."
+        && plugin_id != ".."
+        && plugin_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !valid {
+        return Err(format!(
+            "Invalid plugin id '{}': use only letters, digits, '.', '_' and '-'",
+            plugin_id
+        ));
+    }
+    Ok(plugins_dir.join(plugin_id))
 }
 
 // ── Helper: Recursive Directory Copy ────────────────────────────────────
@@ -160,7 +186,7 @@ pub async fn load_plugin_script(
     plugin_id: String,
 ) -> Result<String, String> {
     let plugins_dir = get_plugins_dir(&app_handle)?;
-    let plugin_dir = plugins_dir.join(&plugin_id);
+    let plugin_dir = plugin_dir_for(&plugins_dir, &plugin_id)?;
     let manifest_path = plugin_dir.join("manifest.json");
     
     if !manifest_path.exists() {
@@ -180,6 +206,14 @@ pub async fn load_plugin_script(
     let script_path = plugin_dir.join(entry_file);
     if !script_path.exists() {
         return Err(format!("Plugin entry file not found at {:?}", script_path));
+    }
+    // The entry must be a file of this plugin, not "../../somewhere".
+    let inside = match (script_path.canonicalize(), plugin_dir.canonicalize()) {
+        (Ok(script), Ok(dir)) => script.starts_with(dir),
+        _ => false,
+    };
+    if !inside {
+        return Err(format!("Plugin entry '{}' is outside the plugin folder", entry_file));
     }
 
     fs::read_to_string(script_path).map_err(|e| format!("Failed to read plugin script: {}", e))
@@ -213,7 +247,7 @@ pub async fn install_plugin(
         .ok_or_else(|| "manifest.json must contain 'id'".to_string())?;
 
     let plugins_dir = get_plugins_dir(&app_handle)?;
-    let dest_dir = plugins_dir.join(plugin_id);
+    let dest_dir = plugin_dir_for(&plugins_dir, plugin_id)?;
 
     // Clean up destination directory if it exists
     if dest_dir.exists() {
@@ -233,7 +267,7 @@ pub async fn delete_plugin(
     plugin_id: String,
 ) -> Result<(), String> {
     let plugins_dir = get_plugins_dir(&app_handle)?;
-    let plugin_dir = plugins_dir.join(&plugin_id);
+    let plugin_dir = plugin_dir_for(&plugins_dir, &plugin_id)?;
     if plugin_dir.exists() {
         fs::remove_dir_all(plugin_dir)
             .map_err(|e| format!("Failed to delete plugin files: {}", e))?;
@@ -326,7 +360,7 @@ pub async fn plugin_close_stream(
 #[tauri::command]
 pub async fn select_and_install_plugin(
     app_handle: AppHandle,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let folder_path = rfd::FileDialog::new()
         .set_title("Select Plugin Folder (must contain manifest.json)")
         .pick_folder();
@@ -334,9 +368,245 @@ pub async fn select_and_install_plugin(
     if let Some(path) = folder_path {
         let src_path = path.to_string_lossy().to_string();
         install_plugin(app_handle, src_path).await?;
-        Ok(())
+        Ok(true)
     } else {
-        Err("No folder selected".to_string())
+        Ok(false) // cancelled
     }
 }
 
+
+// ── Marketplace ────────────────────────────────────────────────────────
+//
+// The catalogue is a JSON file in a GitHub repository (see
+// docs/plugin-marketplace). Each entry points at a release zip and gives its
+// SHA-256, so what is installed is exactly what the catalogue reviewed.
+
+/// Where the catalogue lives unless Settings says otherwise.
+pub const DEFAULT_REGISTRY_URL: &str = "https://raw.githubusercontent.com/abhibagul/filepilot-plugins/main/registry.json";
+
+const MAX_REGISTRY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PLUGIN_ZIP_BYTES: usize = 25 * 1024 * 1024;
+const MAX_PLUGIN_UNPACKED_BYTES: u64 = 100 * 1024 * 1024;
+
+fn http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent(concat!("FilePilot/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Download at most `limit` bytes from an https URL.
+async fn download_limited(url: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid URL {}: {}", url, e))?;
+    if parsed.scheme() != "https" {
+        return Err("Only https:// downloads are allowed".to_string());
+    }
+    let mut response = http_client()?
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {}", e))?;
+    if !response.status().is_success() {
+        return Err(format!("Download failed: the server answered {}", response.status()));
+    }
+    if response.content_length().is_some_and(|n| n as usize > limit) {
+        return Err(format!("The download is larger than {} MB", limit / 1024 / 1024));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| format!("Download failed: {}", e))? {
+        body.extend_from_slice(&chunk);
+        if body.len() > limit {
+            return Err(format!("The download is larger than {} MB", limit / 1024 / 1024));
+        }
+    }
+    Ok(body)
+}
+
+async fn registry_url(state: &AppState) -> String {
+    if let Ok(pool) = state.get_db().await {
+        let row: Option<(String,)> = sqlx::query_as("SELECT value FROM app_settings WHERE key = 'plugin_registry_url'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap_or(None);
+        if let Some((url,)) = row.filter(|(u,)| !u.trim().is_empty()) {
+            return url.trim().to_string();
+        }
+    }
+    DEFAULT_REGISTRY_URL.to_string()
+}
+
+/// The plugin catalogue: `{ "url": ..., "plugins": [ ... ] }`.
+#[tauri::command]
+pub async fn fetch_plugin_registry(state: State<'_, AppState>) -> Result<Value, String> {
+    let url = registry_url(&state).await;
+    let body = download_limited(&url, MAX_REGISTRY_BYTES)
+        .await
+        .map_err(|e| format!("Could not load the plugin catalogue from {}: {}", url, e))?;
+    let registry: Value = serde_json::from_slice(&body).map_err(|e| format!("The plugin catalogue is not valid JSON: {}", e))?;
+    let plugins = registry
+        .get("plugins")
+        .and_then(|p| p.as_array())
+        .ok_or("The plugin catalogue has no \"plugins\" list")?;
+    // Keep only entries that can be installed safely.
+    let valid: Vec<Value> = plugins
+        .iter()
+        .filter(|p| {
+            let s = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            !s("id").is_empty()
+                && !s("name").is_empty()
+                && s("download").starts_with("https://")
+                && s("sha256").len() == 64
+                && s("sha256").chars().all(|c| c.is_ascii_hexdigit())
+        })
+        .cloned()
+        .collect();
+    Ok(serde_json::json!({ "url": url, "plugins": valid }))
+}
+
+/// Find the folder holding manifest.json: the archive root or its only folder
+/// (GitHub release zips usually wrap everything in one).
+fn find_plugin_root(dir: &Path) -> Option<PathBuf> {
+    if dir.join("manifest.json").is_file() {
+        return Some(dir.to_path_buf());
+    }
+    let subdirs: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    match subdirs.as_slice() {
+        [only] if only.join("manifest.json").is_file() => Some(only.clone()),
+        _ => None,
+    }
+}
+
+/// Unpack a zip into `dest`, refusing paths that leave it and archives that
+/// unpack to more than the size limit.
+fn unzip_safely(bytes: &[u8], dest: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("Not a valid zip file: {}", e))?;
+    let mut total: u64 = 0;
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Some(relative) = file.enclosed_name() else {
+            return Err(format!("The archive contains an unsafe path: {}", file.name()));
+        };
+        let out = dest.join(relative);
+        if file.is_dir() {
+            fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut data = Vec::new();
+        (&mut file)
+            .take(MAX_PLUGIN_UNPACKED_BYTES - total + 1)
+            .read_to_end(&mut data)
+            .map_err(|e| e.to_string())?;
+        total += data.len() as u64;
+        if total > MAX_PLUGIN_UNPACKED_BYTES {
+            return Err("The plugin unpacks to more than 100 MB".to_string());
+        }
+        fs::write(&out, data).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Install a plugin from the catalogue: download its zip, check it is the
+/// one the catalogue lists (SHA-256) and that it is the plugin expected.
+#[tauri::command]
+pub async fn install_plugin_from_url(
+    app_handle: AppHandle,
+    url: String,
+    sha256: String,
+    plugin_id: String,
+) -> Result<Value, String> {
+    use sha2::{Digest, Sha256};
+    let plugins_dir = get_plugins_dir(&app_handle)?;
+    // Check the id before downloading anything.
+    plugin_dir_for(&plugins_dir, &plugin_id)?;
+
+    let bytes = download_limited(&url, MAX_PLUGIN_ZIP_BYTES).await?;
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    if !actual.eq_ignore_ascii_case(sha256.trim()) {
+        return Err(format!(
+            "The downloaded file does not match the catalogue (SHA-256 {} instead of {}). It was not installed.",
+            actual,
+            sha256.trim()
+        ));
+    }
+
+    let staging = std::env::temp_dir().join(format!("filepilot-plugin-{}", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<Value, String> {
+        fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+        unzip_safely(&bytes, &staging)?;
+        let root = find_plugin_root(&staging).ok_or("The archive has no manifest.json")?;
+        let manifest: Value = serde_json::from_str(
+            &fs::read_to_string(root.join("manifest.json")).map_err(|e| format!("Failed to read manifest: {}", e))?,
+        )
+        .map_err(|e| format!("manifest.json is not valid JSON: {}", e))?;
+        let id = manifest.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if id != plugin_id {
+            return Err(format!("The archive contains plugin '{}', not '{}'", id, plugin_id));
+        }
+        let dest_dir = plugin_dir_for(&plugins_dir, id)?;
+        // Replace an older version.
+        if dest_dir.exists() {
+            fs::remove_dir_all(&dest_dir).map_err(|e| format!("Could not remove the old version: {}", e))?;
+        }
+        copy_dir_all(&root, &dest_dir).map_err(|e| format!("Failed to copy plugin files: {}", e))?;
+        Ok(manifest)
+    })();
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_ids_cannot_escape() {
+        let base = Path::new("plugins");
+        assert!(plugin_dir_for(base, "com.example.ok-1").is_ok());
+        for bad in ["..", "../x", "a/b", "C:\\x", ""] {
+            assert!(plugin_dir_for(base, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn zip_with_wrapper_folder_and_unsafe_paths() {
+        use std::io::Write;
+        let mut buf = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("my-plugin-1.0/manifest.json", opts).unwrap();
+            z.write_all(br#"{"id":"my.plugin","name":"x","version":"1.0"}"#).unwrap();
+            z.start_file("my-plugin-1.0/index.js", opts).unwrap();
+            z.write_all(b"// code").unwrap();
+            z.finish().unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("fp-plugin-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        unzip_safely(&buf, &dir).unwrap();
+        let root = find_plugin_root(&dir).unwrap();
+        assert!(root.ends_with("my-plugin-1.0"));
+        let _ = fs::remove_dir_all(&dir);
+
+        let mut evil = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut evil));
+            z.start_file("../escape.txt", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"x").unwrap();
+            z.finish().unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("fp-plugin-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(unzip_safely(&evil, &dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

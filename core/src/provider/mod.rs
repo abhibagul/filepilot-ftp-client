@@ -4,6 +4,9 @@ pub mod sftp;
 pub mod ftp;
 pub mod proxy;
 pub mod cloud;
+pub mod completion;
+pub mod drive_upload;
+pub mod oauth;
 pub mod plugin;
 
 use async_trait::async_trait;
@@ -50,9 +53,23 @@ pub enum EntryType {
 /// Capabilities a provider supports. The UI and transfer engine use this
 /// to decide which operations and UI elements to show.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProviderCapabilities {
-    /// Supports resumable upload/download (seek to offset).
+    /// Supports ranged reads (`read_file` with a non-zero offset).
     pub can_resume: bool,
+    /// `write_file` honours a non-zero offset, so an interrupted upload can be
+    /// continued by appending to a partial file.
+    pub can_append: bool,
+    /// Several writers may write disjoint ranges of the same file concurrently
+    /// (needed for multi-connection segmented transfers).
+    pub can_random_write: bool,
+    /// Uploads become visible atomically when the writer is closed (object
+    /// stores). The engine then writes straight to the final path instead of
+    /// using a `.filepilot-partial` file plus a rename, which on object stores
+    /// would cost a full server-side copy.
+    pub atomic_upload: bool,
+    /// Can generate pre-signed (shareable, expiring) download URLs.
+    pub can_presign: bool,
     /// Supports atomic rename.
     pub can_rename: bool,
     /// Supports permission changes (chmod).
@@ -71,6 +88,10 @@ impl Default for ProviderCapabilities {
     fn default() -> Self {
         Self {
             can_resume: false,
+            can_append: false,
+            can_random_write: false,
+            atomic_upload: false,
+            can_presign: false,
             can_rename: true,
             can_chmod: false,
             can_symlink: false,
@@ -89,7 +110,16 @@ pub enum Protocol {
     Ftp,
     Ftps,
     WebDav,
+    /// Amazon S3 and every S3-compatible service (R2, B2, Wasabi, MinIO, …).
     S3,
+    /// Alibaba Cloud (Aliyun) Object Storage Service, native API.
+    Oss,
+    /// Tencent Cloud Object Storage, native API.
+    Cos,
+    /// Huawei Cloud Object Storage Service, native API.
+    Obs,
+    /// Google Cloud Storage, native JSON API.
+    Gcs,
     GoogleDrive,
     Dropbox,
     AzureBlob,
@@ -106,6 +136,10 @@ impl std::fmt::Display for Protocol {
             Protocol::Ftps => write!(f, "FTPS"),
             Protocol::WebDav => write!(f, "WebDAV"),
             Protocol::S3 => write!(f, "S3"),
+            Protocol::Oss => write!(f, "Alibaba Cloud OSS"),
+            Protocol::Cos => write!(f, "Tencent COS"),
+            Protocol::Obs => write!(f, "Huawei OBS"),
+            Protocol::Gcs => write!(f, "Google Cloud Storage"),
             Protocol::GoogleDrive => write!(f, "Google Drive"),
             Protocol::Dropbox => write!(f, "Dropbox"),
             Protocol::AzureBlob => write!(f, "Azure Blob"),
@@ -138,9 +172,23 @@ impl ConnectionConfig {
         self.port.unwrap_or(match self.protocol {
             Protocol::Sftp => 22,
             Protocol::Ftp => 21,
-            Protocol::Ftps => 990,
+            // Explicit FTPS (AUTH TLS) runs on the normal FTP port. Implicit
+            // FTPS (port 990) is selected with `ftps_mode=implicit` or by
+            // setting the port to 990 explicitly.
+            Protocol::Ftps => {
+                if self.options.get("ftps_mode").map(|m| m == "implicit").unwrap_or(false) {
+                    990
+                } else {
+                    21
+                }
+            }
             Protocol::WebDav => 443,
-            Protocol::S3 => 443,
+            Protocol::S3
+            | Protocol::Oss
+            | Protocol::Cos
+            | Protocol::Obs
+            | Protocol::Gcs
+            | Protocol::AzureBlob => 443,
             _ => 0,
         })
     }
@@ -227,6 +275,13 @@ pub trait TransferProvider: Send + Sync {
     /// List entries in the given remote directory.
     async fn list_dir(&self, path: &str) -> Result<Vec<RemoteEntry>, ProviderError>;
 
+    /// Absolute form of `path` ("." is the login folder). Used when a
+    /// listing is empty and so cannot reveal where it is. Providers without a
+    /// working directory treat relative paths as the root.
+    async fn resolve_path(&self, path: &str) -> Result<String, ProviderError> {
+        Ok(if path.starts_with('/') { path.to_string() } else { "/".to_string() })
+    }
+
     /// Create a directory (and parents if `recursive` is true).
     async fn mkdir(&self, path: &str, recursive: bool) -> Result<(), ProviderError>;
 
@@ -244,8 +299,14 @@ pub trait TransferProvider: Send + Sync {
         -> Result<ReadStream, ProviderError>;
 
     /// Open a writable stream for uploading.
-    /// `offset` enables resumable uploads (append from byte N).
+    ///
+    /// * `offset == 0` creates the file or truncates an existing one.
+    /// * `offset > 0` keeps the existing content and writes from byte N
+    ///   (only meaningful when `capabilities().can_append` is true).
+    ///
     /// `total_size` lets backends pre-allocate or set Content-Length.
+    /// The upload is only guaranteed to be complete once `shutdown()` on the
+    /// returned stream has succeeded.
     async fn write_file(
         &self,
         path: &str,
@@ -262,6 +323,23 @@ pub trait TransferProvider: Send + Sync {
     /// Server-side copy (if supported). Default returns Unsupported.
     async fn copy(&self, _from: &str, _to: &str) -> Result<(), ProviderError> {
         Err(ProviderError::Unsupported("server-side copy".into()))
+    }
+
+    /// Generate a time-limited public download URL for a file
+    /// (object stores only). Default returns Unsupported.
+    async fn presign_url(&self, _path: &str, _expires_secs: u64) -> Result<String, ProviderError> {
+        Err(ProviderError::Unsupported("pre-signed URLs".into()))
+    }
+
+    /// Set a file's modification time (used to preserve timestamps after a
+    /// transfer, which sync relies on). Only called when
+    /// `capabilities().can_set_modified` is true. Default returns Unsupported.
+    async fn set_modified(
+        &self,
+        _path: &str,
+        _modified: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), ProviderError> {
+        Err(ProviderError::Unsupported("set_modified".into()))
     }
 
     // ── Permissions (optional) ──────────────────────────────────

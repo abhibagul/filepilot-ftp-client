@@ -51,25 +51,39 @@ async fn accept_and_tunnel(
     target_host: String,
     target_port: u16,
 ) -> Result<(), std::io::Error> {
-    // We only need to accept one connection from our client provider
-    let (mut client_socket, _) = listener.accept().await?;
-    
-    // Connect to the proxy server
-    let mut proxy_socket = TcpStream::connect((proxy.proxy_host.as_str(), proxy.proxy_port)).await?;
-
-    // Perform handshake
-    match proxy.proxy_type {
-        ProxyType::Socks5 => {
-            perform_socks5_handshake(&mut proxy_socket, &target_host, target_port).await?;
-        }
-        ProxyType::Http => {
-            perform_http_handshake(&mut proxy_socket, &target_host, target_port).await?;
-        }
+    // Serve every connection the provider opens (a reconnect after a dropped
+    // session opens a new one) until the tunnel is shut down.
+    loop {
+        let (client_socket, _) = listener.accept().await?;
+        let proxy = proxy.clone();
+        let target_host = target_host.clone();
+        tokio::spawn(async move {
+            if let Err(e) = tunnel_one(client_socket, &proxy, &target_host, target_port).await {
+                error!("Proxy tunnel connection failed: {}", e);
+            }
+        });
     }
+}
 
-    // Bidirectional copy
+async fn tunnel_one(
+    mut client_socket: TcpStream,
+    proxy: &ProxyConfig,
+    target_host: &str,
+    target_port: u16,
+) -> Result<(), std::io::Error> {
+    let mut proxy_socket = connect_via_proxy(proxy, target_host, target_port).await?;
     let _ = copy_bidirectional(&mut client_socket, &mut proxy_socket).await;
     Ok(())
+}
+
+/// Open a TCP connection to `host:port` through the proxy.
+pub async fn connect_via_proxy(proxy: &ProxyConfig, host: &str, port: u16) -> Result<TcpStream, std::io::Error> {
+    let mut socket = TcpStream::connect((proxy.proxy_host.as_str(), proxy.proxy_port)).await?;
+    match proxy.proxy_type {
+        ProxyType::Socks5 => perform_socks5_handshake(&mut socket, host, port).await?,
+        ProxyType::Http => perform_http_handshake(&mut socket, host, port).await?,
+    }
+    Ok(socket)
 }
 
 async fn perform_socks5_handshake(
@@ -149,21 +163,37 @@ async fn perform_http_handshake(
     host: &str,
     port: u16,
 ) -> Result<(), std::io::Error> {
+    // IPv6 literals need brackets in an authority.
+    let authority = if host.contains(':') && !host.starts_with('[') {
+        format!("[{}]:{}", host, port)
+    } else {
+        format!("{}:{}", host, port)
+    };
     let request = format!(
-        "CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\nProxy-Connection: Keep-Alive\r\n\r\n",
-        host, port, host, port
+        "CONNECT {a} HTTP/1.1\r\nHost: {a}\r\nProxy-Connection: Keep-Alive\r\n\r\n",
+        a = authority
     );
     stream.write_all(request.as_bytes()).await?;
 
-    let mut buf = [0u8; 1024];
-    let n = stream.read(&mut buf).await?;
-    let resp = String::from_utf8_lossy(&buf[..n]);
-    if resp.contains("200 Connection established") || resp.contains("200 OK") || resp.contains("200 Connection Established") {
+    // Read exactly the response head (up to the blank line), byte by byte, so
+    // no tunneled data that follows it is consumed here.
+    let mut head = Vec::with_capacity(256);
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 16 * 1024 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "HTTP proxy response too long"));
+        }
+        head.push(stream.read_u8().await?);
+    }
+    let resp = String::from_utf8_lossy(&head);
+    let status_line = resp.lines().next().unwrap_or("");
+    // "HTTP/1.1 200 Connection established" (the reason text varies).
+    let code = status_line.split_whitespace().nth(1).unwrap_or("");
+    if status_line.starts_with("HTTP/") && code == "200" {
         Ok(())
     } else {
         Err(std::io::Error::new(
             std::io::ErrorKind::Other,
-            format!("HTTP Proxy CONNECT failed: {}", resp),
+            format!("HTTP proxy refused CONNECT: {}", status_line),
         ))
     }
 }

@@ -1,0 +1,59 @@
+//! Well-known on-disk locations used by FilePilot.
+//!
+//! Everything lives under the per-user application data directory
+//! (`%APPDATA%\com.filepilot.app` on Windows, `~/Library/Application Support/com.filepilot.app`
+//! on macOS, `~/.local/share/com.filepilot.app` on Linux), which matches the
+//! directory Tauri uses for the app identifier `com.filepilot.app`.
+//!
+//! Never write next to the current working directory: for an installed app that
+//! is usually `C:\Program Files\…` or `C:\Windows\System32`, which is either
+//! read-only or the wrong place for user data.
+
+use std::path::PathBuf;
+
+const APP_IDENTIFIER: &str = "com.filepilot.app";
+
+/// Root of all FilePilot user data.
+pub fn app_data_dir() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(APP_IDENTIFIER)
+}
+
+/// Directory holding pre-overwrite and revert backups.
+pub fn backups_dir() -> PathBuf {
+    app_data_dir().join("backups")
+}
+
+/// Directory holding SSH keys provisioned by corporate vaults.
+pub fn keys_dir() -> PathBuf {
+    app_data_dir().join("keys")
+}
+
+/// File storing trusted SSH host key fingerprints.
+pub fn known_hosts_file() -> PathBuf {
+    app_data_dir().join("known_hosts.json")
+}
+
+/// Turn an arbitrary remote path into a safe single file-name component.
+pub fn sanitize_for_filename(path: &str) -> String {
+    let cleaned: String = path
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == '.' || c == ' ' || c == '_');
+    let mut out = if trimmed.is_empty() { "file".to_string() } else { trimmed.to_string() };
+    // Keep names well below common path limits.
+    if out.len() > 120 {
+        let mut cut = 120;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+    }
+    out
+}

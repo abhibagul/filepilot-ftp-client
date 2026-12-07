@@ -1,5 +1,7 @@
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
+
+/* `dark:` utilities follow the app's theme, not the operating system's. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 /* ── FilePilot Design System ───────────────────────────────────────── */
 
@@ -37,6 +39,18 @@
   --color-border: #d8e2e0; /* Clean light grey-slate border line */
   --color-border-hover: #b2c2bf; /* Active hover border line */
 
+  /* In-between shades used in the markup (slate-350, -450, …). Tailwind only
+     has the 50/100…900/950 steps, so without these the classes generated no
+     CSS at all and the text fell back to whatever color it inherited. */
+  --color-slate-350: #b0bccc;
+  --color-slate-450: #7c8ba1;
+  --color-slate-455: #7a89a0;
+  --color-slate-550: #56657a;
+  --color-slate-650: #3d4b5f;
+  --color-slate-750: #283548;
+  --color-slate-850: #172033;
+  --color-brand-450: #00b857;
+
   /* Spacing */
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -61,19 +75,31 @@
 }
 
 [data-theme="dark"] {
-  --color-surface-0: #0d1216 !important;
-  --color-surface-1: #12191e !important;
-  --color-surface-2: #192229 !important;
-  --color-surface-3: #162026 !important;
-  --color-surface-4: #1c362b !important;
-  --color-surface-hover: #222f38 !important;
+  /* Same navy family as the sidebar and header (#001e2b), a step lighter
+     so the panes stand apart from the chrome. */
+  --color-surface-0: #061923 !important;
+  --color-surface-1: #091f2b !important;
+  --color-surface-2: #0c2532 !important;
+  --color-surface-3: #0f2a39 !important;
+  --color-surface-4: #0d3b33 !important;
+  --color-surface-hover: #12303f !important;
 
-  --color-text-primary: #f8fafc !important;
-  --color-text-secondary: #94a3b8 !important;
-  --color-text-muted: #64748b !important;
+  --color-text-primary: #e8f0f2 !important;
+  --color-text-secondary: #9fb2bc !important;
+  --color-text-muted: #6f8794 !important;
 
-  --color-border: #26333d !important;
-  --color-border-hover: #3b4e5c !important;
+  --color-border: #183444 !important;
+  --color-border-hover: #29495b !important;
+}
+
+/* ── Platform tweaks ───────────────────────────────────────────────── */
+
+/* WebKitGTK (Linux) renders backdrop blur very slowly: every open dialog or
+   menu over a blurred backdrop made the whole window sluggish. Use the plain
+   translucent backdrop there instead. */
+.platform-linux [class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 
 /* ── Base styles ───────────────────────────────────────────────────── */
@@ -98,13 +124,20 @@ html, body, #root {
 }
 
 body {
-  font-family: 'Outfit', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  /* Inter is designed for small UI text; Outfit (the brand face) stays for
+     the logo and headings that opt in with .font-brand. */
+  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-feature-settings: 'cv11', 'ss01';
   background: var(--color-surface-0);
   color: var(--color-text-primary);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-size: 13px;
   line-height: 1.5;
+}
+
+.font-brand {
+  font-family: 'Outfit', 'Inter', system-ui, sans-serif;
 }
 
 /* ── Scrollbar styling ─────────────────────────────────────────────── */
@@ -298,6 +331,94 @@ body {
   color: var(--color-text-primary) !important;
   border-color: var(--color-border) !important;
 }
+/* Dropdown lists. The open list of a <select> is drawn by the platform (a
+   GTK menu on Linux); give its items explicit colors so they never end up
+   as light text on a light popup or dark text on a dark one. */
+:root {
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+select option,
+select optgroup {
+  background-color: var(--color-surface-1);
+  color: var(--color-text-primary);
+}
+select option:disabled {
+  color: var(--color-text-muted);
+}
+[data-theme="dark"] select option,
+[data-theme="dark"] select optgroup {
+  background-color: var(--color-surface-2) !important;
+  color: var(--color-text-primary) !important;
+}
+
+/* Light hover/focus colors written for the light theme: in dark mode they
+   turned menu items near-white under near-white text. */
+[data-theme="dark"] .hover\:bg-slate-50:hover,
+[data-theme="dark"] .hover\:bg-slate-100:hover,
+[data-theme="dark"] .hover\:bg-slate-200:hover {
+  background-color: var(--color-surface-hover) !important;
+}
+/* Light tinted badges/rows (green-50, sky-50, …) and the dark text shades
+   used on them: translucent tints and light text in dark mode. */
+[data-theme="dark"] .bg-green-50,
+[data-theme="dark"] .bg-emerald-50,
+[data-theme="dark"] .hover\:bg-emerald-50:hover,
+[data-theme="dark"] .hover\:bg-green-50:hover {
+  background-color: rgba(16, 185, 129, 0.1) !important;
+}
+[data-theme="dark"] .bg-sky-50,
+[data-theme="dark"] .bg-cyan-50,
+[data-theme="dark"] .hover\:bg-cyan-50:hover {
+  background-color: rgba(14, 165, 233, 0.1) !important;
+}
+[data-theme="dark"] .bg-rose-50 {
+  background-color: rgba(244, 63, 94, 0.1) !important;
+}
+[data-theme="dark"] .bg-purple-50 {
+  background-color: rgba(168, 85, 247, 0.1) !important;
+}
+[data-theme="dark"] .text-green-700,
+[data-theme="dark"] .text-green-800,
+[data-theme="dark"] .text-emerald-700,
+[data-theme="dark"] .text-emerald-800 {
+  color: #34d399 !important;
+}
+[data-theme="dark"] .text-sky-700,
+[data-theme="dark"] .text-sky-800,
+[data-theme="dark"] .text-cyan-700,
+[data-theme="dark"] .text-cyan-800 {
+  color: #38bdf8 !important;
+}
+[data-theme="dark"] .text-rose-700,
+[data-theme="dark"] .text-rose-800 {
+  color: #fb7185 !important;
+}
+[data-theme="dark"] .text-purple-700,
+[data-theme="dark"] .text-purple-800 {
+  color: #c084fc !important;
+}
+[data-theme="dark"] .border-green-200,
+[data-theme="dark"] .border-emerald-200,
+[data-theme="dark"] .border-sky-200,
+[data-theme="dark"] .border-cyan-200 {
+  border-color: rgba(148, 163, 184, 0.2) !important;
+}
+
+/* Mostly the "off" track of toggle switches: keep it visible. */
+[data-theme="dark"] .bg-slate-200 {
+  background-color: var(--color-border-hover) !important;
+}
+[data-theme="dark"] .hover\:text-slate-900:hover,
+[data-theme="dark"] .hover\:text-slate-700:hover {
+  color: var(--color-text-primary) !important;
+}
+[data-theme="dark"] .focus\:bg-white:focus {
+  background-color: var(--color-surface-1) !important;
+}
+
 [data-theme="dark"] input::placeholder {
   color: var(--color-text-muted) !important;
 }

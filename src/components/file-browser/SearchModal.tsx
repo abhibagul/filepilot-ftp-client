@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Search, Loader2, Folder, X, Filter, FileCode } from 'lucide-react';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useFileSystemStore, getParentPath } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { formatBytes } from '../../lib/formatters';
 import { invoke } from '@tauri-apps/api/core';
@@ -32,7 +32,11 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
     remotePath,
     navigateLocal,
     navigateRemote,
+    leftConnectionId,
   } = useFileSystemStore();
+  // "Local" scope searches the left pane, which may itself be on a server.
+  const leftConnId = leftConnectionId || 'local';
+  const sessions = useConnectionStore((s) => s.sessions);
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
 
@@ -46,7 +50,8 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
   const [caseInsensitive, setCaseInsensitive] = useState(true);
   
   const lastConnectRequest = useConnectionStore((s) => s.lastConnectRequest);
-  const isSftp = scope === 'local' || (lastConnectRequest && lastConnectRequest.protocol.toLowerCase() === 'sftp');
+  const leftIsSftp = !leftConnectionId || String(sessions[leftConnectionId]?.request.protocol || '').toLowerCase() === 'sftp';
+  const isSftp = scope === 'local' ? leftIsSftp : !!lastConnectRequest && lastConnectRequest.protocol.toLowerCase() === 'sftp';
 
   useEffect(() => {
     if (!isSftp) {
@@ -73,6 +78,17 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
     initialLine?: number;
   } | null>(null);
 
+  // Each time the dialog opens, start from the current folders/connection.
+  useEffect(() => {
+    if (!isOpen) return;
+    const startScope = useConnectionStore.getState().activeConnection ? 'remote' : 'local';
+    const fs = useFileSystemStore.getState();
+    setScope(startScope);
+    setBasePath(startScope === 'local' ? fs.localPath : fs.remotePath);
+    setResults([]);
+    setError(null);
+  }, [isOpen]);
+
   const handleScopeChange = (newScope: 'local' | 'remote') => {
     setScope(newScope);
     setBasePath(newScope === 'local' ? localPath : remotePath);
@@ -88,7 +104,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
     setError(null);
     setResults([]);
 
-    const connId = scope === 'local' ? 'local' : activeConnection?.connection_id || '';
+    const connId = scope === 'local' ? leftConnId : activeConnection?.connection_id || '';
     if (scope === 'remote' && !connId) {
       setError('No active remote connection.');
       setSearching(false);
@@ -120,13 +136,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
 
       // 2. Fetch File Content Matches
       if (matchTarget === 'content' || matchTarget === 'both') {
-        const lastConnectRequest = useConnectionStore.getState().lastConnectRequest;
-        const credentials = scope === 'remote' && lastConnectRequest ? {
-          host: lastConnectRequest.host,
-          port: lastConnectRequest.protocol.toLowerCase() === 'sftp' ? lastConnectRequest.port : 22,
-          username: lastConnectRequest.username,
-          password: lastConnectRequest.password,
-        } : null;
+        const credentials = connId === 'local' ? null : useConnectionStore.getState().sshCredentials(connId);
 
         const matches: ContentSearchResult[] = await invoke('search_file_contents', {
           connectionId: connId,
@@ -183,19 +193,17 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
       });
 
       setResults(filtered);
-    } catch (err: any) {
-      setError(err.toString());
+    } catch (err) {
+      setError(String(err));
     } finally {
       setSearching(false);
     }
   };
 
   const handleResultDoubleClick = async (entry: ContentSearchResult) => {
-    const parentDir = entry.is_dir
-      ? entry.path
-      : entry.path.substring(0, entry.path.lastIndexOf(entry.name) - 1) || '/';
+    const parentDir = entry.is_dir ? entry.path : getParentPath(entry.path, scope === 'local' && !leftConnectionId);
 
-    const connId = scope === 'local' ? 'local' : activeConnection?.connection_id || '';
+    const connId = scope === 'local' ? leftConnId : activeConnection?.connection_id || '';
 
     try {
       if (scope === 'local') {
@@ -205,7 +213,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
       }
       onClose();
     } catch (err) {
-      alert('Failed to navigate: ' + err);
+      setError('Failed to navigate: ' + err);
     }
   };
 
@@ -220,7 +228,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
       <div className="absolute inset-0 bg-transparent" onClick={onClose} />
       <div className="relative flex flex-col w-full max-w-3xl h-[600px] bg-surface-1 border border-border rounded-xl shadow-2xl overflow-hidden animate-fade-in text-xs select-none" onClick={(e) => e.stopPropagation()}>
         
@@ -230,7 +238,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
             <Search size={15} className="text-[#00b857]" />
             <span>Search Workspace Contents & Files</span>
           </div>
-          <button
+          <button aria-label="Close"
             type="button"
             onClick={onClose}
             className="p-1 rounded-lg hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
@@ -245,7 +253,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
           {/* Base scopes & directories */}
           <div className="flex items-center gap-4 flex-wrap">
             <div className="flex flex-col gap-1.5 shrink-0">
-              <span className="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Search Scope</span>
+              <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Search Scope</span>
               <div className="flex bg-surface-0 border border-border rounded-lg p-0.5">
                 <button
                   type="button"
@@ -270,7 +278,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
             </div>
 
             <div className="flex-1 min-w-[200px] flex flex-col gap-1.5">
-              <span className="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Search Directory</span>
+              <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Search Directory</span>
               <input
                 type="text"
                 value={basePath}
@@ -280,7 +288,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
             </div>
 
             <div className="flex flex-col gap-1.5 shrink-0">
-              <span className="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Match Target</span>
+              <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Match Target</span>
               <select
                 value={matchTarget}
                 onChange={(e: any) => setMatchTarget(e.target.value)}
@@ -311,7 +319,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
                     onChange={(e) => setCaseInsensitive(!e.target.checked)}
                     className="accent-[#00b857] cursor-pointer"
                   />
-                  <span className="text-[10px] font-bold">Aa</span>
+                  <span className="text-[11px] font-bold">Aa</span>
                 </label>
                 <label className="flex items-center gap-1 cursor-pointer hover:text-text-primary text-text-secondary">
                   <input
@@ -320,7 +328,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
                     onChange={(e) => setIsRegex(e.target.checked)}
                     className="accent-[#00b857] cursor-pointer"
                   />
-                  <span className="text-[10px] font-bold">.*</span>
+                  <span className="text-[11px] font-bold">.*</span>
                 </label>
               </div>
             </div>
@@ -359,7 +367,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
           {showFilters && (
             <div className="grid grid-cols-3 gap-3 p-3 bg-surface-2 border border-border rounded-lg animate-slide-down">
               <div className="flex flex-col gap-1">
-                <span className="text-[9px] font-bold text-text-secondary uppercase tracking-wider">Min File Size</span>
+                <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Min File Size</span>
                 <div className="flex gap-1">
                   <input
                     type="number"
@@ -381,7 +389,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
               </div>
 
               <div className="flex flex-col gap-1">
-                <span className="text-[9px] font-bold text-text-secondary uppercase tracking-wider">Max File Size</span>
+                <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Max File Size</span>
                 <div className="flex gap-1">
                   <input
                     type="number"
@@ -403,20 +411,20 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
               </div>
 
               <div className="flex flex-col gap-1">
-                <span className="text-[9px] font-bold text-text-secondary uppercase tracking-wider">Date Modified Bounds</span>
+                <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Date Modified Bounds</span>
                 <div className="flex items-center gap-1">
                   <input
                     type="date"
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
-                    className="w-1/2 px-2 py-1 bg-surface-1 border border-border rounded text-[10px] text-text-primary focus:outline-none cursor-pointer"
+                    className="w-1/2 px-2 py-1 bg-surface-1 border border-border rounded text-[11px] text-text-primary focus:outline-none cursor-pointer"
                   />
-                  <span className="text-text-muted text-[10px]">to</span>
+                  <span className="text-text-muted text-[11px]">to</span>
                   <input
                     type="date"
                     value={endDate}
                     onChange={(e) => setEndDate(e.target.value)}
-                    className="w-1/2 px-2 py-1 bg-surface-1 border border-border rounded text-[10px] text-text-primary focus:outline-none cursor-pointer"
+                    className="w-1/2 px-2 py-1 bg-surface-1 border border-border rounded text-[11px] text-text-primary focus:outline-none cursor-pointer"
                   />
                 </div>
               </div>
@@ -441,7 +449,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
 
           {results.length > 0 && (
             <div className="flex flex-col gap-2">
-              <div className="px-2 py-1 text-[9px] text-text-muted font-bold uppercase tracking-wider border-b border-border select-none">
+              <div className="px-2 py-1 text-[11px] text-text-muted font-bold uppercase tracking-wider border-b border-border select-none">
                 Double-click file to navigate. Click line pills to open file at that line.
               </div>
 
@@ -459,10 +467,10 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
                     )}
                     <div className="flex-1 min-w-0 flex flex-col">
                       <span className="font-bold text-text-primary truncate">{r.name}</span>
-                      <span className="text-[9px] text-text-muted font-mono truncate">{r.path}</span>
+                      <span className="text-[11px] text-text-muted font-mono truncate">{r.path}</span>
                     </div>
                     {r.size > 0 && (
-                      <span className="text-[10px] text-text-secondary font-bold font-mono shrink-0 select-none">
+                      <span className="text-[11px] text-text-secondary font-bold font-mono shrink-0 select-none">
                         {formatBytes(r.size)}
                       </span>
                     )}
@@ -477,7 +485,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
                           onClick={() => handleLineClick(r, m.line_number)}
                           className="flex items-start gap-3 px-4 py-1.5 hover:bg-surface-hover cursor-pointer transition-colors"
                         >
-                          <span className="px-1.5 py-0.5 rounded bg-[#00b857]/20 text-[#00b857] text-[9px] font-bold select-none shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-[#00b857]/20 text-[#00b857] text-[11px] font-bold select-none shrink-0">
                             L{m.line_number}
                           </span>
                           <span className="text-text-primary truncate leading-relaxed">
@@ -499,7 +507,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
         <FileEditorModal
           isOpen={true}
           onClose={() => setSelectedEditorFile(null)}
-          connectionId={scope === 'local' ? 'local' : activeConnection?.connection_id || ''}
+          connectionId={scope === 'local' ? leftConnId : activeConnection?.connection_id || ''}
           filePath={selectedEditorFile.path}
           fileName={selectedEditorFile.name}
           initialLine={selectedEditorFile.initialLine}

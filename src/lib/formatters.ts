@@ -1,10 +1,10 @@
 /** Format bytes to human-readable string (e.g., "1.5 MB") */
 export function formatBytes(bytes: number | undefined | null): string {
   if (bytes === undefined || bytes === null) return '—';
-  if (bytes === 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
   const k = 1024;
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  const i = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log(bytes) / Math.log(k))));
   return `${(bytes / Math.pow(k, i)).toFixed(i > 0 ? 1 : 0)} ${units[i]}`;
 }
 
@@ -16,7 +16,8 @@ export function formatSpeed(bps: number): string {
 
 /** Format seconds to ETA string (e.g., "2m 30s") */
 export function formatEta(seconds: number | undefined | null): string {
-  if (seconds === undefined || seconds === null) return '—';
+  if (seconds === undefined || seconds === null || !Number.isFinite(seconds)) return '—';
+  seconds = Math.max(0, Math.round(seconds));
   if (seconds < 60) return `${seconds}s`;
   const mins = Math.floor(seconds / 60);
   const secs = seconds % 60;

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Type, ShieldAlert, Loader2, RefreshCw } from 'lucide-react';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
+import * as api from '../../lib/tauri-api';
 
 interface BatchRenameModalProps {
   isOpen: boolean;
@@ -11,9 +12,9 @@ interface BatchRenameModalProps {
 }
 
 export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: BatchRenameModalProps) {
-  const renameEntry = useFileSystemStore((s) => s.renameEntry);
   const activeConnection = useConnectionStore((s) => s.activeConnection);
-  const connectionId = pane === 'local' ? 'local' : activeConnection?.connection_id || '';
+  const leftConnectionId = useFileSystemStore((s) => s.leftConnectionId);
+  const connectionId = pane === 'local' ? (leftConnectionId || 'local') : activeConnection?.connection_id || '';
 
   const [findText, setFindText] = useState('');
   const [replaceText, setReplaceText] = useState('');
@@ -88,25 +89,60 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
     };
   });
 
+  // Refuse names that would collide or are not valid file names, so a batch
+  // never overwrites files or stops half-way.
+  const validationError = (() => {
+    const changed = previewItems.filter((i) => i.originalName !== i.newName);
+    for (const item of previewItems) {
+      if (!item.newName.trim()) return `"${item.originalName}" would get an empty name.`;
+      if (/[/\\]/.test(item.newName)) return `"${item.newName}" contains a path separator.`;
+    }
+    const seen = new Set<string>();
+    for (const item of previewItems) {
+      if (seen.has(item.newPath)) return `Two items would both be named "${item.newName}".`;
+      seen.add(item.newPath);
+    }
+    const sources = new Set(selectedPaths);
+    const existing = (pane === 'local' ? useFileSystemStore.getState().localEntries : useFileSystemStore.getState().remoteEntries)
+      .map((e) => e.path)
+      .filter((p) => !sources.has(p));
+    const clash = changed.find((i) => existing.includes(i.newPath));
+    if (clash) return `"${clash.newName}" already exists.`;
+    if (changed.some((i) => sources.has(i.newPath))) {
+      return 'A new name matches another selected item; rename in two steps.';
+    }
+    return null;
+  })();
+
   const handleRename = async () => {
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
     setRenaming(true);
     setError(null);
 
-    try {
-      for (const item of previewItems) {
-        if (item.originalName === item.newName) continue;
-        await renameEntry(connectionId, item.originalPath, item.newPath);
+    const failures: string[] = [];
+    for (const item of previewItems) {
+      if (item.originalName === item.newName) continue;
+      try {
+        await api.renameEntry(connectionId, item.originalPath, item.newPath);
+      } catch (err) {
+        failures.push(`${item.originalName}: ${err}`);
       }
+    }
+    const fs = useFileSystemStore.getState();
+    await (pane === 'local' ? fs.refreshLocal() : fs.refreshRemote(connectionId)).catch(() => {});
+    setRenaming(false);
+    if (failures.length > 0) {
+      setError(`Could not rename ${failures.length} item(s):\n${failures.join('\n')}`);
+    } else {
       onClose();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setRenaming(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
       <div className="relative flex flex-col w-full max-w-2xl bg-surface-1 border border-border rounded-xl shadow-2xl overflow-hidden p-6 text-xs text-text-primary animate-fade-in max-h-[85vh]">
         {/* Header */}
         <div className="flex items-center gap-2 mb-4 border-b border-border pb-3">
@@ -120,7 +156,7 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
           <div className="space-y-3">
             <div className="bg-surface-2 p-3 rounded-lg border border-border space-y-2">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-text-secondary uppercase text-[10px]">Find & Replace</span>
+                <span className="font-semibold text-text-secondary uppercase text-[11px]">Find & Replace</span>
                 <label className="flex items-center gap-1 cursor-pointer">
                   <input
                     type="checkbox"
@@ -128,7 +164,7 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
                     onChange={(e) => setIsRegex(e.target.checked)}
                     className="rounded border-border bg-surface-3 text-brand-600 focus:ring-brand-500/30"
                   />
-                  <span className="text-[10px] text-text-muted">Regex</span>
+                  <span className="text-[11px] text-text-muted">Regex</span>
                 </label>
               </div>
               <div className="flex gap-2">
@@ -150,13 +186,13 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
             </div>
 
             <div className="bg-surface-2 p-3 rounded-lg border border-border space-y-2">
-              <span className="block font-semibold text-text-secondary uppercase text-[10px]">Case Transformation</span>
+              <span className="block font-semibold text-text-secondary uppercase text-[11px]">Case Transformation</span>
               <div className="grid grid-cols-4 gap-1">
                 {(['none', 'lower', 'upper', 'title'] as const).map((t) => (
                   <button
                     key={t}
                     onClick={() => setCaseTransform(t)}
-                    className={`py-1 rounded border text-[10px] font-medium capitalize cursor-pointer border-none
+                    className={`py-1 rounded border text-[11px] font-medium capitalize cursor-pointer border-none
                       ${caseTransform === t
                         ? 'bg-brand-500 text-white font-semibold'
                         : 'bg-surface-3 text-text-secondary hover:bg-surface-hover'
@@ -172,7 +208,7 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
           {/* Right panel: prefix/suffix/sequence */}
           <div className="space-y-3">
             <div className="bg-surface-2 p-3 rounded-lg border border-border space-y-2">
-              <span className="block font-semibold text-text-secondary uppercase text-[10px]">Prefix & Suffix</span>
+              <span className="block font-semibold text-text-secondary uppercase text-[11px]">Prefix & Suffix</span>
               <div className="flex gap-2">
                 <input
                   type="text"
@@ -193,7 +229,7 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
 
             <div className="bg-surface-2 p-3 rounded-lg border border-border space-y-2">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-text-secondary uppercase text-[10px]">Number Sequencing</span>
+                <span className="font-semibold text-text-secondary uppercase text-[11px]">Number Sequencing</span>
                 <label className="flex items-center gap-1 cursor-pointer">
                   <input
                     type="checkbox"
@@ -201,13 +237,13 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
                     onChange={(e) => setEnableSequence(e.target.checked)}
                     className="rounded border-border bg-surface-3 text-brand-600 focus:ring-brand-500/30"
                   />
-                  <span className="text-[10px] text-text-muted">Enable</span>
+                  <span className="text-[11px] text-text-muted">Enable</span>
                 </label>
               </div>
               {enableSequence && (
                 <div className="flex gap-2">
                   <div className="flex-1">
-                    <span className="text-[9px] text-text-muted block mb-0.5">Start</span>
+                    <span className="text-[11px] text-text-muted block mb-0.5">Start</span>
                     <input
                       type="number"
                       value={sequenceStart}
@@ -216,7 +252,7 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
                     />
                   </div>
                   <div className="flex-1">
-                    <span className="text-[9px] text-text-muted block mb-0.5">Step</span>
+                    <span className="text-[11px] text-text-muted block mb-0.5">Step</span>
                     <input
                       type="number"
                       value={sequenceStep}
@@ -225,7 +261,7 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
                     />
                   </div>
                   <div className="flex-1">
-                    <span className="text-[9px] text-text-muted block mb-0.5">Digits</span>
+                    <span className="text-[11px] text-text-muted block mb-0.5">Digits</span>
                     <input
                       type="number"
                       value={sequencePadding}
@@ -241,7 +277,7 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
 
         {/* Preview List */}
         <div className="flex-1 min-h-[150px] border border-border rounded-lg overflow-hidden flex flex-col bg-surface-2 mb-4">
-          <div className="flex items-center gap-2 px-3 py-1.5 bg-surface-3 border-b border-border font-semibold text-[10px] text-text-muted uppercase tracking-wider">
+          <div className="flex items-center gap-2 px-3 py-1.5 bg-surface-3 border-b border-border font-semibold text-[11px] text-text-muted uppercase tracking-wider">
             <span className="flex-1">Original Name</span>
             <span className="w-6 text-center">→</span>
             <span className="flex-1 text-left">New Name</span>
@@ -259,10 +295,10 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
           </div>
         </div>
 
-        {error && (
-          <div className="mb-3 flex items-center gap-1.5 text-accent-red font-medium">
-            <ShieldAlert size={12} className="shrink-0" />
-            <span>{error}</span>
+        {(error || validationError) && (
+          <div className="mb-3 flex items-start gap-1.5 text-accent-red font-medium">
+            <ShieldAlert size={12} className="shrink-0 mt-0.5" />
+            <span className="whitespace-pre-wrap">{error || validationError}</span>
           </div>
         )}
 
@@ -277,7 +313,7 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
           </button>
           <button
             onClick={handleRename}
-            disabled={renaming}
+            disabled={renaming || !!validationError}
             className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-bold bg-brand-500 hover:bg-brand-600 text-white disabled:opacity-50 transition-all border-none cursor-pointer"
           >
             {renaming ? (

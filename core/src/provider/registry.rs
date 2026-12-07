@@ -6,17 +6,22 @@ pub struct ProviderRegistry;
 impl ProviderRegistry {
     /// Create a new (disconnected) provider for the given protocol.
     pub fn create(protocol: Protocol) -> Result<Box<dyn TransferProvider>, super::ProviderError> {
-        match protocol {
-            Protocol::Sftp => Ok(Box::new(super::sftp::SftpProvider::new())),
-            Protocol::Local => Ok(Box::new(super::local::LocalProvider::new())),
-            Protocol::Ftp | Protocol::Ftps => Ok(Box::new(super::ftp::FtpProvider::new(protocol))),
-            Protocol::S3 | Protocol::WebDav => Ok(Box::new(super::cloud::CloudProvider::new(protocol))),
-            Protocol::Custom => Ok(Box::new(super::plugin::PluginProvider::new())),
-            other => Err(super::ProviderError::Unsupported(format!(
-                "Protocol {} is not yet implemented",
-                other
-            ))),
-        }
+        Ok(match protocol {
+            Protocol::Sftp => Box::new(super::sftp::SftpProvider::new()),
+            Protocol::Local => Box::new(super::local::LocalProvider::new()),
+            Protocol::Ftp | Protocol::Ftps => Box::new(super::ftp::FtpProvider::new(protocol)),
+            Protocol::S3
+            | Protocol::Oss
+            | Protocol::Cos
+            | Protocol::Obs
+            | Protocol::Gcs
+            | Protocol::AzureBlob
+            | Protocol::WebDav
+            | Protocol::GoogleDrive
+            | Protocol::Dropbox
+            | Protocol::OneDrive => Box::new(super::cloud::CloudProvider::new(protocol)),
+            Protocol::Custom => Box::new(super::plugin::PluginProvider::new()),
+        })
     }
 
     /// List all currently supported protocols.
@@ -27,7 +32,15 @@ impl ProviderRegistry {
             Protocol::Ftps,
             Protocol::Local,
             Protocol::S3,
+            Protocol::Oss,
+            Protocol::Cos,
+            Protocol::Obs,
+            Protocol::Gcs,
+            Protocol::AzureBlob,
             Protocol::WebDav,
+            Protocol::GoogleDrive,
+            Protocol::Dropbox,
+            Protocol::OneDrive,
             Protocol::Custom,
         ]
     }

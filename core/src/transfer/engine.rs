@@ -3,13 +3,45 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 use std::pin::Pin;
 use std::future::Future;
-use std::sync::atomic::Ordering;
-use chrono::Timelike;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use chrono::{DateTime, Utc};
+use futures::StreamExt;
+use std::time::{Duration, Instant};
 use sha2::Digest;
 
 use super::progress::{TransferProgress, TransferStatus};
 use super::controller::TransferController;
-use crate::provider::TransferProvider;
+use crate::error::FilePilotError;
+use crate::provider::{EntryType, Protocol, TransferProvider};
+
+/// Minimum interval between two InProgress events for the same transfer.
+/// Without it a fast LAN transfer emits thousands of events per second and
+/// floods the UI thread.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Message used for every user cancellation, so callers can recognise it.
+pub const CANCELLED_MESSAGE: &str = "Cancelled by user";
+
+/// Note on a sync file left alone because neither copy changed.
+const UNCHANGED_MESSAGE: &str = "Unchanged since the last sync";
+
+/// Give the destination file the source's modification time, so later sync
+/// comparisons see the two copies as identical. Best effort: a failure only
+/// logs, because the data itself was transferred correctly.
+async fn preserve_mtime(
+    dest: &dyn TransferProvider,
+    dest_path: &str,
+    modified: Option<chrono::DateTime<chrono::Utc>>,
+) {
+    let Some(modified) = modified else { return };
+    if !dest.capabilities().can_set_modified {
+        return;
+    }
+    if let Err(e) = dest.set_modified(dest_path, modified).await {
+        tracing::debug!("Could not preserve modification time of {}: {}", dest_path, e);
+    }
+}
 
 /// The transfer engine orchestrates file transfers between providers.
 ///
@@ -28,6 +60,235 @@ impl Default for TransferEngine {
     }
 }
 
+/// Builds progress events for one transfer.
+struct Reporter<'a> {
+    tx: &'a mpsc::UnboundedSender<TransferProgress>,
+    id: &'a str,
+    source_path: &'a str,
+    dest_path: &'a str,
+    is_upload: bool,
+    total_bytes: Option<u64>,
+}
+
+impl Reporter<'_> {
+    fn send(&self, status: TransferStatus, transferred: u64, speed_bps: u64, error: Option<String>) {
+        let eta_seconds = match (status, self.total_bytes) {
+            (TransferStatus::Completed, _) => Some(0),
+            (_, Some(total)) if speed_bps > 0 => Some(total.saturating_sub(transferred) / speed_bps),
+            _ => None,
+        };
+        let _ = self.tx.send(TransferProgress {
+            id: self.id.to_string(),
+            source_path: self.source_path.to_string(),
+            dest_path: self.dest_path.to_string(),
+            is_upload: self.is_upload,
+            total_bytes: self.total_bytes,
+            transferred_bytes: transferred,
+            speed_bps,
+            eta_seconds,
+            status,
+            error,
+        });
+    }
+}
+
+fn cancelled() -> FilePilotError {
+    FilePilotError::Transfer(CANCELLED_MESSAGE.to_string())
+}
+
+/// Block while paused. Returns `Err` if the transfer is cancelled meanwhile.
+async fn wait_while_paused(
+    ctrl: &TransferController,
+    on_pause: impl Fn(),
+) -> Result<(), FilePilotError> {
+    let mut announced = false;
+    while ctrl.is_paused.load(Ordering::Relaxed) {
+        if ctrl.is_cancelled.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
+        if !announced {
+            on_pause();
+            announced = true;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    if ctrl.is_cancelled.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
+    Ok(())
+}
+
+/// Copy the current destination aside before a sync overwrites it.
+async fn backup_existing(dest: &dyn TransferProvider, dest_path: &str, job_id: &str) {
+    let backup_dir = crate::paths::backups_dir()
+        .join("sync")
+        .join(crate::paths::sanitize_for_filename(job_id));
+    if tokio::fs::create_dir_all(&backup_dir).await.is_err() {
+        return;
+    }
+    let backup_path = backup_dir.join(format!(
+        "{}_{}.bak",
+        crate::paths::sanitize_for_filename(dest_path),
+        chrono::Utc::now().timestamp()
+    ));
+    let Ok(mut reader) = dest.read_file(dest_path, 0).await else { return };
+    let Ok(mut file) = tokio::fs::File::create(&backup_path).await else { return };
+    match tokio::io::copy(&mut reader, &mut file).await {
+        Ok(_) => {
+            let _ = file.flush().await;
+            info!("Created pre-overwrite backup: {}", backup_path.display());
+        }
+        Err(e) => {
+            warn!("Backup of {} failed: {}", dest_path, e);
+            drop(file);
+            let _ = tokio::fs::remove_file(&backup_path).await;
+        }
+    }
+}
+
+/// How a folder transfer runs.
+#[derive(Debug, Clone)]
+pub struct DirOptions {
+    /// Files copied at the same time.
+    pub concurrency: usize,
+    /// Skip files the destination already has (same size, not older).
+    pub skip_unchanged: bool,
+    /// Extra attempts for a file after a temporary error.
+    pub retries: u32,
+    /// Files and folders left out (see [`crate::glob::ExcludeSet`]).
+    pub exclude: Vec<String>,
+}
+
+impl Default for DirOptions {
+    fn default() -> Self {
+        Self { concurrency: 4, skip_unchanged: false, retries: 3, exclude: Vec::new() }
+    }
+}
+
+/// What a folder transfer did.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct DirReport {
+    pub files_total: usize,
+    pub copied: usize,
+    /// Already present and unchanged at the destination.
+    pub skipped: usize,
+    /// Left out because they changed on both sides (folder sync).
+    pub conflicts: usize,
+    pub bytes_copied: u64,
+    /// `(source path, error)` of every file that could not be copied.
+    pub failed: Vec<(String, String)>,
+    /// Links to folders, which are not followed.
+    pub links_skipped: Vec<String>,
+    /// The server copied the files itself.
+    pub server_side_copy: bool,
+    /// Files and folders left out by the exclude patterns.
+    pub excluded: usize,
+}
+
+impl DirReport {
+    /// Error text when some files failed, `None` when all went well.
+    pub fn failure_summary(&self) -> Option<String> {
+        let (path, err) = self.failed.first()?;
+        let more = if self.failed.len() > 1 { format!(" (and {} more)", self.failed.len() - 1) } else { String::new() };
+        Some(format!(
+            "{} of {} file(s) could not be copied; {} copied. First error: {}: {}{}",
+            self.failed.len(),
+            self.files_total,
+            self.copied,
+            path,
+            err,
+            more
+        ))
+    }
+
+    /// Short note for a successful run (skipped files, conflicts, links).
+    pub fn note(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.skipped > 0 {
+            parts.push(format!("{} unchanged file(s) skipped", self.skipped));
+        }
+        if self.conflicts > 0 {
+            parts.push(format!("{} file(s) skipped because they changed on both sides (review them in the Scheduler tab)", self.conflicts));
+        }
+        if !self.links_skipped.is_empty() {
+            parts.push(format!("{} link(s) to folders not followed", self.links_skipped.len()));
+        }
+        if parts.is_empty() { None } else { Some(parts.join("; ")) }
+    }
+}
+
+/// Counts for a folder transfer that has not run yet.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct DirPreview {
+    pub files: usize,
+    pub bytes: u64,
+    pub to_copy: usize,
+    pub bytes_to_copy: u64,
+    pub unchanged: usize,
+    pub links_skipped: usize,
+    /// Files and folders left out by the exclude patterns.
+    pub excluded: usize,
+}
+
+/// One file found while scanning a folder.
+struct FileItem {
+    source: String,
+    dest: String,
+    size: u64,
+    modified: Option<DateTime<Utc>>,
+    /// Size and time of the file already at the destination, if any.
+    dest_existing: Option<(Option<u64>, Option<DateTime<Utc>>)>,
+}
+
+impl FileItem {
+    /// The destination already has this file: same size and not older (a
+    /// server that cannot keep file times shows the upload time, which is
+    /// newer). Without times on either side the size decides.
+    fn unchanged(&self) -> bool {
+        let Some((size, modified)) = &self.dest_existing else { return false };
+        if *size != Some(self.size) {
+            return false;
+        }
+        match (self.modified, modified) {
+            (Some(src), Some(dst)) => dst.timestamp() >= src.timestamp() - 2,
+            _ => true,
+        }
+    }
+}
+
+#[derive(Default)]
+struct TreeScan {
+    files: Vec<FileItem>,
+    links_skipped: Vec<String>,
+    /// Left out by the exclude patterns.
+    exclude: crate::glob::ExcludeSet,
+    /// Source folder the scan started from (for relative paths).
+    root: String,
+    excluded: usize,
+}
+
+fn is_cancelled(controller: Option<&TransferController>) -> bool {
+    controller.map(|c| c.is_cancelled.load(Ordering::Relaxed)).unwrap_or(false)
+}
+
+fn is_cancel_error(e: &FilePilotError) -> bool {
+    matches!(e, FilePilotError::Transfer(m) if m == CANCELLED_MESSAGE)
+}
+
+/// Whether trying again may help (network, timeouts, server hiccups) — not
+/// for missing files, permissions, logins or unsupported operations.
+fn is_retryable(e: &FilePilotError) -> bool {
+    use crate::provider::ProviderError as P;
+    match e {
+        FilePilotError::Provider(
+            P::NotFound(_) | P::PermissionDenied(_) | P::AuthenticationFailed(_) | P::Unsupported(_) | P::AlreadyExists(_),
+        ) => false,
+        FilePilotError::Transfer(m) => !(m == CANCELLED_MESSAGE || m.contains("is a folder")),
+        FilePilotError::Config(_) | FilePilotError::Credential(_) => false,
+        _ => true,
+    }
+}
+
 impl TransferEngine {
     pub fn new() -> Self {
         Self::default()
@@ -42,6 +303,13 @@ impl TransferEngine {
     ///
     /// Streams bytes from `source.read_file()` into `dest.write_file()` in chunks,
     /// sending `TransferProgress` updates through the provided channel.
+    ///
+    /// * Object stores (`atomic_upload`) are written in place: their uploads
+    ///   only become visible when complete, and a partial-file + rename would
+    ///   cost a full server-side copy (and fail above 5 GB on S3).
+    /// * Other destinations receive `<name>.filepilot-partial`, which is
+    ///   resumed on the next attempt when the destination supports appends,
+    ///   and renamed over the target once everything arrived.
     pub async fn transfer_file(
         &self,
         source: &dyn TransferProvider,
@@ -51,11 +319,24 @@ impl TransferEngine {
         transfer_id: &str,
         progress_tx: mpsc::UnboundedSender<TransferProgress>,
         controller: Option<&TransferController>,
-    ) -> Result<(), crate::error::FilePilotError> {
+    ) -> Result<(), FilePilotError> {
         // Get source file metadata for total size
         let stat = source.stat(source_path).await?;
+        if stat.entry_type == EntryType::Directory {
+            return Err(FilePilotError::Transfer(format!("{} is a folder, not a file", source_path)));
+        }
         let total_bytes = stat.size;
-        let is_upload = source.protocol() == crate::provider::Protocol::Local;
+        let is_upload = source.protocol() == Protocol::Local;
+        let report = Reporter {
+            tx: &progress_tx,
+            id: transfer_id,
+            source_path,
+            dest_path,
+            is_upload,
+            total_bytes,
+        };
+        let dest_caps = dest.capabilities();
+        let source_caps = source.capabilities();
 
         // DB / Sync flags setup
         let mut db_pool: Option<sqlx::SqlitePool> = None;
@@ -63,6 +344,10 @@ impl TransferEngine {
         let mut is_sync = false;
 
         if let Some(ctrl) = controller {
+            if ctrl.is_cancelled.load(Ordering::Relaxed) {
+                report.send(TransferStatus::Cancelled, 0, 0, Some(CANCELLED_MESSAGE.to_string()));
+                return Err(cancelled());
+            }
             is_sync = ctrl.is_sync_operation.load(Ordering::Relaxed);
             if is_sync {
                 db_pool = ctrl.sqlite_pool.lock().unwrap().clone();
@@ -71,12 +356,12 @@ impl TransferEngine {
         }
 
         // Check destination file existence and handle sync conflicts
-        let mut dest_exists = false;
-        let mut dest_stat = None;
-        if let Ok(st) = dest.stat(dest_path).await {
-            dest_exists = true;
-            dest_stat = Some(st);
-        }
+        let dest_stat = dest
+            .stat(dest_path)
+            .await
+            .ok()
+            .filter(|st| st.entry_type != EntryType::Directory);
+        let dest_exists = dest_stat.is_some();
 
         let mut file_path = dest_path.to_string();
         if let Some(ctrl) = controller {
@@ -88,108 +373,116 @@ impl TransferEngine {
         }
 
         if is_sync {
-            if let (Some(ref pool), Some(ref jid)) = (&db_pool, &job_id) {
-                if dest_exists {
-                    // Fetch last synced state
-                    let last_state = sqlx::query_as::<_, (i64, String)>(
-                        "SELECT last_sync_size, last_sync_mtime FROM sync_file_states WHERE job_id = ? AND file_path = ?"
-                    )
-                    .bind(jid)
-                    .bind(&file_path)
-                    .fetch_optional(pool)
-                    .await;
+            if let (Some(ref pool), Some(ref jid), Some(ref dest_st)) = (&db_pool, &job_id, &dest_stat) {
+                // Fetch last synced state
+                let last_state = sqlx::query_as::<_, (i64, String, Option<String>, Option<i64>)>(
+                    "SELECT last_sync_size, last_sync_mtime, dest_mtime, dest_size FROM sync_file_states WHERE job_id = ? AND file_path = ?"
+                )
+                .bind(jid)
+                .bind(&file_path)
+                .fetch_optional(pool)
+                .await;
 
-                    if let Ok(Some((last_size, last_mtime_str))) = last_state {
-                        let dest_size = dest_stat.as_ref().unwrap().size.unwrap_or(0) as i64;
-                        let dest_mtime = dest_stat.as_ref().unwrap().modified.clone();
-                        
-                        let last_mtime = chrono::DateTime::parse_from_rfc3339(&last_mtime_str).ok();
+                if let Ok(Some((last_size, last_mtime_str, last_dest_mtime, last_dest_size))) = last_state {
+                    let dest_size = dest_st.size.unwrap_or(0) as i64;
+                    let last_mtime = chrono::DateTime::parse_from_rfc3339(&last_mtime_str).ok();
+                    // Compare the destination with its own time at the last
+                    // sync: where file times cannot be set it differs from
+                    // the source's, which would look like a change.
+                    let last_dest = last_dest_mtime
+                        .as_deref()
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                        .or(last_mtime);
 
-                        let mut dest_changed = dest_size != last_size;
-                        if let (Some(lm), Some(dm)) = (last_mtime, dest_mtime) {
-                            let diff = (lm.timestamp() - dm.timestamp()).abs();
-                            if diff > 2 {
-                                dest_changed = true;
-                            }
+                    let mut dest_changed = dest_size != last_dest_size.unwrap_or(last_size);
+                    if let (Some(lm), Some(dm)) = (last_dest, dest_st.modified) {
+                        if (lm.timestamp() - dm.timestamp()).abs() > 2 {
+                            dest_changed = true;
                         }
+                    }
 
-                        let src_size = stat.size.unwrap_or(0) as i64;
-                        let src_mtime = stat.modified.clone();
-
-                        let mut src_changed = src_size != last_size;
-                        if let (Some(lm), Some(sm)) = (last_mtime, src_mtime) {
-                            let diff = (lm.timestamp() - sm.timestamp()).abs();
-                            if diff > 2 {
-                                src_changed = true;
-                            }
+                    let src_size = stat.size.unwrap_or(0) as i64;
+                    let mut src_changed = src_size != last_size;
+                    if let (Some(lm), Some(sm)) = (last_mtime, stat.modified) {
+                        if (lm.timestamp() - sm.timestamp()).abs() > 2 {
+                            src_changed = true;
                         }
+                    }
 
-                        if dest_changed && src_changed {
-                            info!("Genuine conflict detected for: {}", dest_path);
-                            let conflict_id = uuid::Uuid::new_v4().to_string();
-                            let src_mtime_val = stat.modified.map(|dt| dt.to_rfc3339()).unwrap_or_default();
-                            let dest_mtime_val = dest_stat.as_ref().unwrap().modified.map(|dt| dt.to_rfc3339()).unwrap_or_default();
-                            let _ = sqlx::query(
-                                "INSERT OR REPLACE INTO sync_conflicts (id, job_id, file_path, local_path, remote_path, local_size, local_mtime, remote_size, remote_mtime, resolved) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)"
-                            )
-                            .bind(&conflict_id)
-                            .bind(jid)
-                            .bind(&file_path)
-                            .bind(source_path)
-                            .bind(dest_path)
-                            .bind(stat.size.unwrap_or(0) as i64)
-                            .bind(&src_mtime_val)
-                            .bind(dest_stat.as_ref().unwrap().size.unwrap_or(0) as i64)
-                            .bind(&dest_mtime_val)
-                            .execute(pool)
-                            .await;
+                    if dest_changed && src_changed {
+                        info!("Genuine conflict detected for: {}", dest_path);
+                        let conflict_id = uuid::Uuid::new_v4().to_string();
+                        let src_mtime_val = stat.modified.map(|dt| dt.to_rfc3339()).unwrap_or_default();
+                        let dest_mtime_val = dest_st.modified.map(|dt| dt.to_rfc3339()).unwrap_or_default();
+                        let _ = sqlx::query(
+                            "INSERT OR REPLACE INTO sync_conflicts (id, job_id, file_path, local_path, remote_path, local_size, local_mtime, remote_size, remote_mtime, resolved) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)"
+                        )
+                        .bind(&conflict_id)
+                        .bind(jid)
+                        .bind(&file_path)
+                        .bind(source_path)
+                        .bind(dest_path)
+                        .bind(src_size)
+                        .bind(&src_mtime_val)
+                        .bind(dest_size)
+                        .bind(&dest_mtime_val)
+                        .execute(pool)
+                        .await;
 
-                            let _ = progress_tx.send(TransferProgress {
-                                id: transfer_id.to_string(),
-                                source_path: source_path.to_string(),
-                                dest_path: dest_path.to_string(),
-                                is_upload,
-                                total_bytes,
-                                transferred_bytes: 0,
-                                speed_bps: 0,
-                                eta_seconds: None,
-                                status: TransferStatus::Failed,
-                                error: Some("Sync Conflict: modified on both sides".to_string()),
-                            });
-
-                            return Ok(()); // Skip the conflicting file
-                        }
+                        report.send(
+                            TransferStatus::Failed,
+                            0,
+                            0,
+                            Some("Sync Conflict: modified on both sides".to_string()),
+                        );
+                        return Ok(()); // Skip the conflicting file
+                    }
+                    if !dest_changed && !src_changed {
+                        // Neither copy changed since the last sync (e.g. the
+                        // destination's copy was chosen to resolve a conflict).
+                        report.send(TransferStatus::Completed, 0, 0, Some(UNCHANGED_MESSAGE.to_string()));
+                        return Ok(());
                     }
                 }
             }
         }
 
-        // Resumable uploads temporary file
+        // Overwrite safety for sync jobs: keep a copy of what we replace.
+        if is_sync && dest_exists {
+            backup_existing(dest, dest_path, job_id.as_deref().unwrap_or("default")).await;
+        }
+
+        let atomic = dest_caps.atomic_upload;
         let dest_partial_path = format!("{}.filepilot-partial", dest_path);
+        let write_target: &str = if atomic { dest_path } else { &dest_partial_path };
         let mut offset = 0u64;
 
-        if let Ok(partial_stat) = dest.stat(&dest_partial_path).await {
-            let partial_size = partial_stat.size.unwrap_or(0);
-            if partial_size > 0 {
+        if !atomic {
+            if let Ok(partial_stat) = dest.stat(&dest_partial_path).await {
+                let partial_size = partial_stat.size.unwrap_or(0);
                 let total_sz = total_bytes.unwrap_or(0);
-                if total_sz > 0 && partial_size <= total_sz {
+                let can_continue = dest_caps.can_append
+                    && source_caps.can_resume
+                    && partial_size > 0
+                    && total_sz > 0
+                    && partial_size <= total_sz;
+                if can_continue {
                     let mut integrity_ok = true;
-                    if source.protocol() == crate::provider::Protocol::Local && dest.protocol() == crate::provider::Protocol::Local {
-                        if let (Ok(src_partial_hash), Ok(dest_partial_hash)) = (
+                    if source.protocol() == Protocol::Local && dest.protocol() == Protocol::Local {
+                        match (
                             self.compute_provider_sha256_range(source, source_path, partial_size).await,
-                            self.compute_provider_sha256_range(dest, &dest_partial_path, partial_size).await
+                            self.compute_provider_sha256_range(dest, &dest_partial_path, partial_size).await,
                         ) {
-                            if src_partial_hash != dest_partial_hash {
+                            (Ok(a), Ok(b)) if a == b => {}
+                            _ => {
                                 integrity_ok = false;
                                 warn!("Partial file integrity mismatch. Discarding partial file.");
                             }
-                        } else {
-                            integrity_ok = false;
                         }
                     }
                     if integrity_ok {
                         offset = partial_size;
-                        info!("Resuming upload from offset: {}", offset);
+                        info!("Resuming transfer of {} from offset {}", dest_path, offset);
                     } else {
                         let _ = dest.delete_file(&dest_partial_path).await;
                     }
@@ -199,72 +492,46 @@ impl TransferEngine {
             }
         }
 
-        // Open streams (use partial path for destination writing)
+        // Open streams
         let mut reader = source.read_file(source_path, offset).await?;
-        let mut writer = dest.write_file(&dest_partial_path, offset, total_bytes).await?;
+        let mut writer = dest.write_file(write_target, offset, total_bytes).await?;
 
         let mut transferred: u64 = offset;
         let mut buffer = vec![0u8; self.buffer_size];
-        let start_time = std::time::Instant::now();
-        let mut last_tick = std::time::Instant::now();
+        let start_time = Instant::now();
+        let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
+        // Speed is measured over a sliding window so it reacts to changes.
+        let mut window_start = Instant::now();
+        let mut window_bytes: u64 = 0;
+        let mut speed_bps: u64 = 0;
 
-        // Send initial progress
-        let _ = progress_tx.send(TransferProgress {
-            id: transfer_id.to_string(),
-            source_path: source_path.to_string(),
-            dest_path: dest_path.to_string(),
-            is_upload,
-            total_bytes,
-            transferred_bytes: transferred,
-            speed_bps: 0,
-            eta_seconds: None,
-            status: TransferStatus::InProgress,
-            error: None,
-        });
+        report.send(TransferStatus::InProgress, transferred, 0, None);
 
         loop {
-            // Cancel check
             if let Some(ctrl) = controller {
                 if ctrl.is_cancelled.load(Ordering::Relaxed) {
-                    let _ = progress_tx.send(TransferProgress {
-                        id: transfer_id.to_string(),
-                        source_path: source_path.to_string(),
-                        dest_path: dest_path.to_string(),
-                        is_upload,
-                        total_bytes,
-                        transferred_bytes: transferred,
-                        speed_bps: 0,
-                        eta_seconds: None,
-                        status: TransferStatus::Cancelled,
-                        error: Some("Cancelled by user".to_string()),
-                    });
-                    return Err(crate::error::FilePilotError::Transfer("Cancelled by user".to_string()));
+                    report.send(TransferStatus::Cancelled, transferred, 0, Some(CANCELLED_MESSAGE.to_string()));
+                    return Err(cancelled());
                 }
-
-                // Pause check
-                while ctrl.is_paused.load(Ordering::Relaxed) {
-                    if ctrl.is_cancelled.load(Ordering::Relaxed) {
-                        return Err(crate::error::FilePilotError::Transfer("Cancelled by user".to_string()));
+                if ctrl.is_paused.load(Ordering::Relaxed) {
+                    let paused_at = transferred;
+                    if let Err(e) = wait_while_paused(ctrl, || {
+                        report.send(TransferStatus::Paused, paused_at, 0, None)
+                    })
+                    .await
+                    {
+                        report.send(TransferStatus::Cancelled, transferred, 0, Some(CANCELLED_MESSAGE.to_string()));
+                        return Err(e);
                     }
-                    let _ = progress_tx.send(TransferProgress {
-                        id: transfer_id.to_string(),
-                        source_path: source_path.to_string(),
-                        dest_path: dest_path.to_string(),
-                        is_upload,
-                        total_bytes,
-                        transferred_bytes: transferred,
-                        speed_bps: 0,
-                        eta_seconds: None,
-                        status: TransferStatus::Paused,
-                        error: None,
-                    });
-                    tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
+                    window_start = Instant::now();
+                    window_bytes = 0;
                 }
             }
 
-            let bytes_read = reader.read(&mut buffer).await.map_err(|e| {
-                crate::error::FilePilotError::Transfer(format!("Read error: {}", e))
-            })?;
+            let bytes_read = reader
+                .read(&mut buffer)
+                .await
+                .map_err(|e| FilePilotError::Transfer(format!("Read error: {}", e)))?;
 
             if bytes_read == 0 {
                 break; // EOF
@@ -273,190 +540,294 @@ impl TransferEngine {
             writer
                 .write_all(&buffer[..bytes_read])
                 .await
-                .map_err(|e| {
-                    crate::error::FilePilotError::Transfer(format!("Write error: {}", e))
-                })?;
+                .map_err(|e| FilePilotError::Transfer(format!("Write error: {}", e)))?;
 
             transferred += bytes_read as u64;
+            window_bytes += bytes_read as u64;
 
-            // Speed throttling
-            let mut limit = 0u64;
+            // Speed limit (shared with the other files of this transfer and
+            // with every other transfer for the global limit).
             if let Some(ctrl) = controller {
-                limit = ctrl.speed_limit_bps.load(Ordering::Relaxed);
-                if ctrl.bandwidth_scheduling_active.load(Ordering::Relaxed) {
-                    let hour = chrono::Local::now().time().hour();
-                    let start = ctrl.bandwidth_scheduled_start_hour.load(Ordering::Relaxed);
-                    let end = ctrl.bandwidth_scheduled_end_hour.load(Ordering::Relaxed);
-                    let active_limit = ctrl.bandwidth_scheduled_limit.load(Ordering::Relaxed);
-                    
-                    let is_in_hours = if start <= end {
-                        hour >= start && hour < end
-                    } else {
-                        hour >= start || hour < end
-                    };
-                    
-                    if is_in_hours {
-                        limit = active_limit;
-                    }
+                ctrl.throttle(bytes_read as u64).await;
+            }
+
+            let window = window_start.elapsed();
+            if window >= Duration::from_secs(1) {
+                let instant = (window_bytes as f64 / window.as_secs_f64()) as u64;
+                speed_bps = if speed_bps == 0 { instant } else { (speed_bps * 3 + instant) / 4 };
+                window_start = Instant::now();
+                window_bytes = 0;
+            } else if speed_bps == 0 {
+                let elapsed = start_time.elapsed().as_secs_f64();
+                if elapsed > 0.0 {
+                    speed_bps = ((transferred - offset) as f64 / elapsed) as u64;
                 }
             }
 
-            if limit > 0 {
-                let target_duration = std::time::Duration::from_secs_f64(bytes_read as f64 / limit as f64);
-                let elapsed = last_tick.elapsed();
-                if elapsed < target_duration {
-                    tokio::time::sleep(target_duration - elapsed).await;
-                }
-                last_tick = std::time::Instant::now();
+            if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                report.send(TransferStatus::InProgress, transferred, speed_bps, None);
+                last_emit = Instant::now();
             }
-
-            let elapsed = start_time.elapsed().as_secs_f64();
-            let speed_bps = if elapsed > 0.0 {
-                ((transferred - offset) as f64 / elapsed) as u64
-            } else {
-                0
-            };
-
-            let eta_seconds = if speed_bps > 0 {
-                total_bytes.map(|total| {
-                    let remaining = total.saturating_sub(transferred);
-                    remaining / speed_bps
-                })
-            } else {
-                None
-            };
-
-            let _ = progress_tx.send(TransferProgress {
-                id: transfer_id.to_string(),
-                source_path: source_path.to_string(),
-                dest_path: dest_path.to_string(),
-                is_upload,
-                total_bytes,
-                transferred_bytes: transferred,
-                speed_bps,
-                eta_seconds,
-                status: TransferStatus::InProgress,
-                error: None,
-            });
         }
 
-        // Flush and shutdown writer to finalize transfer (especially important for cloud/S3 providers)
-        writer.flush().await.map_err(|e| {
-            crate::error::FilePilotError::Transfer(format!("Flush error: {}", e))
-        })?;
-        tokio::io::AsyncWriteExt::shutdown(&mut writer).await.map_err(|e| {
-            crate::error::FilePilotError::Transfer(format!("Shutdown error: {}", e))
-        })?;
-
-        // Drop writer to release file lock before backup or rename
+        // Flush and shutdown writer to finalize transfer (completes multipart
+        // uploads on object stores and the STOR on FTP).
+        writer
+            .flush()
+            .await
+            .map_err(|e| FilePilotError::Transfer(format!("Flush error: {}", e)))?;
+        writer
+            .shutdown()
+            .await
+            .map_err(|e| FilePilotError::Transfer(format!("Finalize error: {}", e)))?;
         drop(writer);
+        drop(reader);
+
+        // A connection that drops mid-stream can look like a clean EOF.
+        if let Some(total) = total_bytes {
+            if transferred < total {
+                return Err(FilePilotError::Transfer(format!(
+                    "Transfer incomplete: received {} of {} bytes (the connection was probably interrupted; retry to resume)",
+                    transferred, total
+                )));
+            }
+        }
 
         // Integrity Checksum Verification
         if let Some(ctrl) = controller {
             if ctrl.integrity_check_active.load(Ordering::Relaxed) {
-                let _ = progress_tx.send(TransferProgress {
-                    id: transfer_id.to_string(),
-                    source_path: source_path.to_string(),
-                    dest_path: dest_path.to_string(),
-                    is_upload,
-                    total_bytes,
-                    transferred_bytes: transferred,
-                    speed_bps: 0,
-                    eta_seconds: None,
-                    status: TransferStatus::InProgress,
-                    error: Some("Verifying checksum integrity (SHA-256)...".to_string()),
-                });
-
+                report.send(
+                    TransferStatus::InProgress,
+                    transferred,
+                    0,
+                    Some("Verifying checksum integrity (SHA-256)...".to_string()),
+                );
                 let src_hash = self.compute_provider_sha256(source, source_path).await?;
-                let dest_hash = self.compute_provider_sha256(dest, &dest_partial_path).await?;
+                let dest_hash = self.compute_provider_sha256(dest, write_target).await?;
                 if src_hash != dest_hash {
-                    let _ = dest.delete_file(&dest_partial_path).await;
-                    return Err(crate::error::FilePilotError::Transfer(format!(
-                        "Integrity check failed: checksum mismatch"
-                    )));
+                    let _ = dest.delete_file(write_target).await;
+                    return Err(FilePilotError::Transfer(
+                        "Integrity check failed: checksum mismatch".to_string(),
+                    ));
                 }
                 info!("Integrity check passed! Hash matches: {}", src_hash);
             }
         }
 
-        // Overwrite safety: Create pre-overwrite backup
-        if is_sync && dest_exists {
-            info!("Creating pre-overwrite backup for: {}", dest_path);
-            let backup_dir = format!(".filepilot-sync-backups/{}", job_id.as_deref().unwrap_or("default"));
-            let _ = tokio::fs::create_dir_all(&backup_dir).await;
-            
-            let timestamp = chrono::Utc::now().timestamp();
-            let sanitized_filename = dest_path.replace(['/', '\\', ':', '*'], "_");
-            let backup_path = format!("{}/{}_{}.bak", backup_dir, sanitized_filename, timestamp);
-            
-            if let Ok(mut backup_reader) = dest.read_file(dest_path, 0).await {
-                if let Ok(mut backup_file) = tokio::fs::File::create(&backup_path).await {
-                    let mut b_buffer = vec![0u8; 64 * 1024];
-                    loop {
-                        if let Ok(bytes_read) = tokio::io::AsyncReadExt::read(&mut backup_reader, &mut b_buffer).await {
-                            if bytes_read == 0 {
-                                break;
-                            }
-                            if backup_file.write_all(&b_buffer[..bytes_read]).await.is_err() {
-                                break;
-                            }
-                        } else {
-                            break;
-                        }
-                    }
-                    let _ = backup_file.flush().await;
-                    info!("Successfully created backup: {}", backup_path);
-                }
+        if !atomic {
+            if dest_exists {
+                // Some servers refuse to rename over an existing file.
+                let _ = dest.delete_file(dest_path).await;
             }
-            // Remove existing destination file before renaming partial
-            let _ = dest.delete_file(dest_path).await;
-        } else if dest_exists {
-            // Remove existing destination file before renaming partial
-            let _ = dest.delete_file(dest_path).await;
+            dest.rename(&dest_partial_path, dest_path).await.map_err(|e| {
+                FilePilotError::Transfer(format!("Rename completed file failed: {}", e))
+            })?;
         }
 
-        // Rename the partial file to final path
-        dest.rename(&dest_partial_path, dest_path).await.map_err(|e| {
-            crate::error::FilePilotError::Transfer(format!("Rename completed file failed: {}", e))
-        })?;
+        preserve_mtime(dest, dest_path, stat.modified).await;
 
         // Update sync history state
         if is_sync {
             if let (Some(ref pool), Some(ref jid)) = (&db_pool, &job_id) {
                 let new_mtime = stat.modified.map(|dt| dt.to_rfc3339()).unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
                 let new_size = stat.size.unwrap_or(0) as i64;
+                let dest_now = dest.stat(dest_path).await.ok();
+                let dest_mtime = dest_now.as_ref().and_then(|st| st.modified).map(|dt| dt.to_rfc3339());
+                let dest_size = dest_now.as_ref().and_then(|st| st.size).map(|s| s as i64);
                 let _ = sqlx::query(
-                    "INSERT OR REPLACE INTO sync_file_states (job_id, file_path, last_sync_size, last_sync_mtime) VALUES (?, ?, ?, ?)"
+                    "INSERT OR REPLACE INTO sync_file_states (job_id, file_path, last_sync_size, last_sync_mtime, dest_mtime, dest_size) VALUES (?, ?, ?, ?, ?, ?)"
                 )
                 .bind(jid)
                 .bind(&file_path)
                 .bind(new_size)
                 .bind(&new_mtime)
+                .bind(&dest_mtime)
+                .bind(dest_size)
                 .execute(pool)
                 .await;
                 info!("Updated sync state for {}: size={}, mtime={}", dest_path, new_size, new_mtime);
             }
         }
 
-        // Send completion
-        let _elapsed = start_time.elapsed();
-        let _ = progress_tx.send(TransferProgress {
-            id: transfer_id.to_string(),
-            source_path: source_path.to_string(),
-            dest_path: dest_path.to_string(),
-            is_upload,
-            total_bytes,
-            transferred_bytes: transferred,
-            speed_bps: 0,
-            eta_seconds: Some(0),
-            status: TransferStatus::Completed,
-            error: None,
-        });
-
+        report.send(TransferStatus::Completed, transferred, 0, None);
         Ok(())
     }
 
-    /// Recursively transfer a directory from source provider to destination provider.
+    /// Walk `source_path` recursively and collect every file to copy. Creates
+    /// the destination folders unless `dry_run`. With `with_dest` the
+    /// destination folders are listed too, so unchanged files can be skipped
+    /// without a request per file.
+    #[allow(clippy::too_many_arguments)]
+    fn collect_tree<'a>(
+        &'a self,
+        source: &'a dyn TransferProvider,
+        dest: &'a dyn TransferProvider,
+        source_path: String,
+        dest_path: String,
+        with_dest: bool,
+        dry_run: bool,
+        out: &'a mut TreeScan,
+        controller: Option<&'a TransferController>,
+        depth: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), FilePilotError>> + Send + 'a>> {
+        Box::pin(async move {
+            if let Some(ctrl) = controller {
+                if ctrl.is_cancelled.load(Ordering::Relaxed) {
+                    return Err(cancelled());
+                }
+            }
+            if depth > 128 {
+                return Err(FilePilotError::Transfer(format!("{}: folder nesting too deep", source_path)));
+            }
+            if !dry_run {
+                dest.mkdir(&dest_path, true).await?;
+            }
+            let existing: HashMap<String, (Option<u64>, Option<DateTime<Utc>>)> = if with_dest {
+                dest.list_dir(&dest_path)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|e| e.entry_type != EntryType::Directory)
+                    .map(|e| (e.name.trim_end_matches('/').to_string(), (e.size, e.modified)))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+
+            let entries = source.list_dir(&source_path).await?;
+            for entry in entries {
+                // Never copy our own temporary files.
+                if entry.name.ends_with(".filepilot-partial") || entry.name.ends_with(".filepilot-parallel") {
+                    continue;
+                }
+                let name = entry.name.trim_end_matches('/').to_string();
+                if name.is_empty() || name == "." || name == ".." {
+                    continue;
+                }
+                let mut relative_name = name.clone();
+                if dest.protocol() == Protocol::Local && cfg!(target_os = "windows") {
+                    relative_name = sanitize_filename_for_windows(&relative_name);
+                }
+
+                let next_source = format!("{}/{}", source_path.trim_end_matches(['/', '\\']), name);
+                let next_dest = format!("{}/{}", dest_path.trim_end_matches(['/', '\\']), relative_name);
+
+                if !out.exclude.is_empty() {
+                    let rel = next_source.strip_prefix(out.root.as_str()).unwrap_or(&next_source);
+                    if out.exclude.is_excluded(rel) {
+                        out.excluded += 1;
+                        continue;
+                    }
+                }
+
+                let (kind, size, modified) = match entry.entry_type {
+                    EntryType::Symlink => match source.stat(&next_source).await {
+                        // A link to a file is copied as that file; a link to
+                        // a folder is skipped (it could loop back on itself).
+                        Ok(target) if target.entry_type == EntryType::File => (EntryType::File, target.size, target.modified),
+                        Ok(_) => {
+                            out.links_skipped.push(next_source);
+                            continue;
+                        }
+                        Err(_) => {
+                            out.links_skipped.push(next_source);
+                            continue;
+                        }
+                    },
+                    EntryType::Other => continue,
+                    t => (t, entry.size, entry.modified),
+                };
+
+                if kind == EntryType::Directory {
+                    self.collect_tree(source, dest, next_source, next_dest, with_dest, dry_run, out, controller, depth + 1)
+                        .await?;
+                } else {
+                    out.files.push(FileItem {
+                        source: next_source,
+                        dest: next_dest,
+                        size: size.unwrap_or(0),
+                        modified,
+                        dest_existing: existing.get(&relative_name).cloned(),
+                    });
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// [`Self::transfer_file`], tried again (resuming where possible) after a
+    /// temporary error, waiting 1 s, 2 s, 4 s… between attempts.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn transfer_file_retrying(
+        &self,
+        source: &dyn TransferProvider,
+        dest: &dyn TransferProvider,
+        source_path: &str,
+        dest_path: &str,
+        transfer_id: &str,
+        progress_tx: mpsc::UnboundedSender<TransferProgress>,
+        controller: Option<&TransferController>,
+        retries: u32,
+    ) -> Result<(), FilePilotError> {
+        let mut attempt = 0u32;
+        loop {
+            match self
+                .transfer_file(source, dest, source_path, dest_path, transfer_id, progress_tx.clone(), controller)
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    if is_cancelled(controller) || is_cancel_error(&e) || attempt >= retries || !is_retryable(&e) {
+                        return Err(e);
+                    }
+                    attempt += 1;
+                    let wait = Duration::from_secs(1 << (attempt - 1));
+                    warn!("{} failed ({}); retry {} of {} in {:?}", source_path, e, attempt, retries, wait);
+                    let deadline = Instant::now() + wait;
+                    while Instant::now() < deadline {
+                        if is_cancelled(controller) {
+                            return Err(cancelled());
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Count what a folder copy would do, without changing anything.
+    pub async fn preview_dir(
+        &self,
+        source: &dyn TransferProvider,
+        dest: &dyn TransferProvider,
+        source_path: &str,
+        dest_path: &str,
+        skip_unchanged: bool,
+        exclude: &[String],
+    ) -> Result<DirPreview, FilePilotError> {
+        let mut scan = TreeScan {
+            exclude: crate::glob::ExcludeSet::new(exclude),
+            root: source_path.trim_end_matches(['/', '\\']).to_string(),
+            ..Default::default()
+        };
+        self.collect_tree(source, dest, source_path.to_string(), dest_path.to_string(), skip_unchanged, true, &mut scan, None, 0)
+            .await?;
+        let mut p = DirPreview { links_skipped: scan.links_skipped.len(), excluded: scan.excluded, ..Default::default() };
+        for f in &scan.files {
+            p.files += 1;
+            p.bytes += f.size;
+            if skip_unchanged && f.unchanged() {
+                p.unchanged += 1;
+            } else {
+                p.to_copy += 1;
+                p.bytes_to_copy += f.size;
+            }
+        }
+        Ok(p)
+    }
+
+    /// Recursively transfer a directory (see [`Self::transfer_dir_with_report`]).
+    /// Fails if any file could not be copied, after trying all of them.
     pub fn transfer_dir<'a>(
         &'a self,
         source: &'a dyn TransferProvider,
@@ -466,55 +837,268 @@ impl TransferEngine {
         transfer_id: &'a str,
         progress_tx: mpsc::UnboundedSender<TransferProgress>,
         controller: Option<&'a TransferController>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), crate::error::FilePilotError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), FilePilotError>> + Send + 'a>> {
         Box::pin(async move {
-            // Create destination directory
-            dest.mkdir(dest_path, true).await?;
-
-            // List directory entries
-            let entries = source.list_dir(source_path).await?;
-            for entry in entries {
-                let mut relative_name = entry.name.clone();
-                if dest.protocol() == crate::provider::Protocol::Local && cfg!(target_os = "windows") {
-                    relative_name = sanitize_filename_for_windows(&relative_name);
-                }
-
-                let next_source = format!("{}/{}", source_path.trim_end_matches('/'), entry.name);
-                let next_dest = format!("{}/{}", dest_path.trim_end_matches('/'), relative_name);
-
-                match entry.entry_type {
-                    crate::provider::EntryType::Directory => {
-                        self.transfer_dir(source, dest, &next_source, &next_dest, transfer_id, progress_tx.clone(), controller).await?;
-                    }
-                    _ => {
-                        self.transfer_file(source, dest, &next_source, &next_dest, transfer_id, progress_tx.clone(), controller).await?;
-                    }
-                }
+            let report = self
+                .transfer_dir_with_report(source, dest, source_path, dest_path, transfer_id, progress_tx, controller, DirOptions::default())
+                .await?;
+            match report.failure_summary() {
+                Some(summary) => Err(FilePilotError::Transfer(summary)),
+                None => Ok(()),
             }
-            Ok(())
         })
+    }
+
+    /// Recursively transfer a directory from source provider to destination
+    /// provider, several files at a time.
+    ///
+    /// Progress is reported as one aggregated transfer (bytes of the whole
+    /// tree) under `transfer_id`. A file that fails is retried, then recorded
+    /// in the report while the others continue; only cancelling, or failing
+    /// to list the source, stops the whole transfer.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn transfer_dir_with_report(
+        &self,
+        source: &dyn TransferProvider,
+        dest: &dyn TransferProvider,
+        source_path: &str,
+        dest_path: &str,
+        transfer_id: &str,
+        progress_tx: mpsc::UnboundedSender<TransferProgress>,
+        controller: Option<&TransferController>,
+        options: DirOptions,
+    ) -> Result<DirReport, FilePilotError> {
+        let is_upload = source.protocol() == Protocol::Local;
+        let mut report_tx = Reporter {
+            tx: &progress_tx,
+            id: transfer_id,
+            source_path,
+            dest_path,
+            is_upload,
+            total_bytes: None,
+        };
+        report_tx.send(TransferStatus::InProgress, 0, 0, Some("Scanning folder…".to_string()));
+
+        let mut scan = TreeScan {
+            exclude: crate::glob::ExcludeSet::new(&options.exclude),
+            root: source_path.trim_end_matches(['/', '\\']).to_string(),
+            ..Default::default()
+        };
+        if let Err(e) = self
+            .collect_tree(
+                source,
+                dest,
+                source_path.to_string(),
+                dest_path.to_string(),
+                options.skip_unchanged,
+                false,
+                &mut scan,
+                controller,
+                0,
+            )
+            .await
+        {
+            if is_cancelled(controller) {
+                report_tx.send(TransferStatus::Cancelled, 0, 0, Some(CANCELLED_MESSAGE.to_string()));
+            }
+            return Err(e);
+        }
+
+        let mut report = DirReport {
+            files_total: scan.files.len(),
+            excluded: scan.excluded,
+            links_skipped: scan.links_skipped.clone(),
+            ..Default::default()
+        };
+
+        // Unchanged files are not copied again (resuming an interrupted job).
+        let mut to_copy = Vec::new();
+        for f in scan.files {
+            if options.skip_unchanged && f.unchanged() {
+                report.skipped += 1;
+            } else {
+                to_copy.push(f);
+            }
+        }
+        let grand_total: u64 = to_copy.iter().map(|f| f.size).sum();
+        report_tx.total_bytes = Some(grand_total);
+        let report_tx = report_tx;
+        report_tx.send(TransferStatus::InProgress, 0, 0, None);
+
+        // Within one connection (or one computer) the server copies the data
+        // itself instead of sending it through this app.
+        let same_endpoint = std::ptr::eq(
+            source as *const dyn TransferProvider as *const u8,
+            dest as *const dyn TransferProvider as *const u8,
+        ) || (source.protocol() == Protocol::Local && dest.protocol() == Protocol::Local);
+        // Folder syncs keep the streaming path: it checks for conflicts and
+        // backs up what it overwrites.
+        let is_sync = controller.map(|c| c.is_sync_operation.load(Ordering::Relaxed)).unwrap_or(false);
+        let server_side = same_endpoint && !is_sync && source.capabilities().can_server_side_copy;
+        report.server_side_copy = server_side;
+
+        let limit = [source.capabilities().max_parallel, dest.capabilities().max_parallel]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|m| m.max(1) as usize)
+            .unwrap_or(usize::MAX);
+        let concurrency = options.concurrency.clamp(1, 16).min(limit);
+
+        let start = Instant::now();
+        let done_bytes = AtomicU64::new(0);
+        let in_flight: std::sync::Mutex<HashMap<usize, u64>> = std::sync::Mutex::new(HashMap::new());
+        let copied = AtomicUsize::new(0);
+        let conflicts = AtomicUsize::new(0);
+        // Files the sync check found unchanged after all.
+        let skipped_later = AtomicUsize::new(0);
+        let failures: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+        let paused = AtomicBool::new(false);
+
+        let emit = |status: TransferStatus| {
+            let flying: u64 = in_flight.lock().unwrap_or_else(|e| e.into_inner()).values().sum();
+            let so_far = done_bytes.load(Ordering::Relaxed) + flying;
+            let elapsed = start.elapsed().as_secs_f64();
+            let speed = if elapsed > 0.0 && status == TransferStatus::InProgress { (so_far as f64 / elapsed) as u64 } else { 0 };
+            report_tx.send(status, so_far, speed, None);
+        };
+
+        futures::stream::iter(to_copy.into_iter().enumerate())
+            .for_each_concurrent(concurrency, |(idx, item)| {
+                let emit = &emit;
+                let in_flight = &in_flight;
+                let done_bytes = &done_bytes;
+                let copied = &copied;
+                let conflicts = &conflicts;
+                let skipped_later = &skipped_later;
+                let failures = &failures;
+                let paused = &paused;
+                async move {
+                    if is_cancelled(controller) {
+                        return;
+                    }
+                    let mut attempt = 0u32;
+                    loop {
+                        let saw_conflict = AtomicBool::new(false);
+                        let saw_unchanged = AtomicBool::new(false);
+                        let result = if server_side {
+                            let r = source.copy(&item.source, &item.dest).await.map_err(FilePilotError::from);
+                            if r.is_ok() {
+                                preserve_mtime(dest, &item.dest, item.modified).await;
+                            }
+                            r
+                        } else {
+                            let (inner_tx, mut inner_rx) = mpsc::unbounded_channel::<TransferProgress>();
+                            let file_fut =
+                                self.transfer_file(source, dest, &item.source, &item.dest, transfer_id, inner_tx, controller);
+                            let forward = async {
+                                while let Some(p) = inner_rx.recv().await {
+                                    match p.status {
+                                        TransferStatus::InProgress | TransferStatus::Queued => {
+                                            in_flight.lock().unwrap_or_else(|e| e.into_inner()).insert(idx, p.transferred_bytes);
+                                            paused.store(false, Ordering::Relaxed);
+                                            emit(TransferStatus::InProgress);
+                                        }
+                                        TransferStatus::Paused => {
+                                            paused.store(true, Ordering::Relaxed);
+                                            emit(TransferStatus::Paused);
+                                        }
+                                        // A file reported failed inside a folder sync
+                                        // is a conflict (real errors are returned).
+                                        TransferStatus::Failed => saw_conflict.store(true, Ordering::Relaxed),
+                                        TransferStatus::Completed if p.error.as_deref() == Some(UNCHANGED_MESSAGE) => {
+                                            saw_unchanged.store(true, Ordering::Relaxed)
+                                        }
+                                        TransferStatus::Cancelled | TransferStatus::Completed => {}
+                                    }
+                                }
+                            };
+                            let (r, ()) = tokio::join!(file_fut, forward);
+                            r
+                        };
+                        in_flight.lock().unwrap_or_else(|e| e.into_inner()).remove(&idx);
+
+                        match result {
+                            Ok(()) => {
+                                if saw_conflict.load(Ordering::Relaxed) {
+                                    conflicts.fetch_add(1, Ordering::Relaxed);
+                                } else if saw_unchanged.load(Ordering::Relaxed) {
+                                    skipped_later.fetch_add(1, Ordering::Relaxed);
+                                } else {
+                                    copied.fetch_add(1, Ordering::Relaxed);
+                                    done_bytes.fetch_add(item.size, Ordering::Relaxed);
+                                }
+                                emit(TransferStatus::InProgress);
+                                return;
+                            }
+                            Err(e) => {
+                                if is_cancelled(controller) || is_cancel_error(&e) {
+                                    return;
+                                }
+                                if attempt < options.retries && is_retryable(&e) {
+                                    attempt += 1;
+                                    let wait = Duration::from_secs(1 << (attempt - 1));
+                                    warn!("{} failed ({}); retry {} of {} in {:?}", item.source, e, attempt, options.retries, wait);
+                                    let deadline = Instant::now() + wait;
+                                    while Instant::now() < deadline {
+                                        if is_cancelled(controller) {
+                                            return;
+                                        }
+                                        tokio::time::sleep(Duration::from_millis(100)).await;
+                                    }
+                                    continue;
+                                }
+                                failures.lock().unwrap_or_else(|e| e.into_inner()).push((item.source.clone(), e.to_string()));
+                                return;
+                            }
+                        }
+                    }
+                }
+            })
+            .await;
+
+        if is_cancelled(controller) {
+            report_tx.send(TransferStatus::Cancelled, done_bytes.load(Ordering::Relaxed), 0, Some(CANCELLED_MESSAGE.to_string()));
+            return Err(cancelled());
+        }
+
+        report.copied = copied.into_inner();
+        report.conflicts = conflicts.into_inner();
+        report.skipped += skipped_later.into_inner();
+        report.failed = failures.into_inner().unwrap_or_else(|e| e.into_inner());
+        report.bytes_copied = done_bytes.into_inner();
+
+        match report.failure_summary() {
+            Some(summary) => report_tx.send(TransferStatus::Failed, report.bytes_copied, 0, Some(summary)),
+            None => report_tx.send(TransferStatus::Completed, grand_total, 0, report.note()),
+        }
+        Ok(report)
     }
 
     async fn compute_provider_sha256(
         &self,
         provider: &dyn TransferProvider,
         path: &str,
-    ) -> Result<String, crate::error::FilePilotError> {
-        let mut reader = provider.read_file(path, 0).await
-            .map_err(|e| crate::error::FilePilotError::Transfer(format!("Hash read failed: {}", e)))?;
-        
+    ) -> Result<String, FilePilotError> {
+        let mut reader = provider
+            .read_file(path, 0)
+            .await
+            .map_err(|e| FilePilotError::Transfer(format!("Hash read failed: {}", e)))?;
+
         let mut hasher = sha2::Sha256::new();
         let mut buffer = vec![0u8; 64 * 1024];
-        
+
         loop {
-            let bytes_read = tokio::io::AsyncReadExt::read(&mut reader, &mut buffer).await
-                .map_err(|e| crate::error::FilePilotError::Transfer(format!("Hash I/O error: {}", e)))?;
+            let bytes_read = reader
+                .read(&mut buffer)
+                .await
+                .map_err(|e| FilePilotError::Transfer(format!("Hash I/O error: {}", e)))?;
             if bytes_read == 0 {
                 break;
             }
             hasher.update(&buffer[..bytes_read]);
         }
-        
+
         Ok(format!("{:x}", hasher.finalize()))
     }
 
@@ -523,28 +1107,44 @@ impl TransferEngine {
         provider: &dyn TransferProvider,
         path: &str,
         range_limit: u64,
-    ) -> Result<String, crate::error::FilePilotError> {
-        let mut reader = provider.read_file(path, 0).await
-            .map_err(|e| crate::error::FilePilotError::Transfer(format!("Hash read failed: {}", e)))?;
-        
+    ) -> Result<String, FilePilotError> {
+        let mut reader = provider
+            .read_file(path, 0)
+            .await
+            .map_err(|e| FilePilotError::Transfer(format!("Hash read failed: {}", e)))?;
+
         let mut hasher = sha2::Sha256::new();
         let mut buffer = vec![0u8; 64 * 1024];
         let mut remaining = range_limit;
-        
+
         while remaining > 0 {
             let chunk_size = std::cmp::min(buffer.len() as u64, remaining) as usize;
-            let bytes_read = tokio::io::AsyncReadExt::read(&mut reader, &mut buffer[..chunk_size]).await
-                .map_err(|e| crate::error::FilePilotError::Transfer(format!("Hash I/O error: {}", e)))?;
+            let bytes_read = reader
+                .read(&mut buffer[..chunk_size])
+                .await
+                .map_err(|e| FilePilotError::Transfer(format!("Hash I/O error: {}", e)))?;
             if bytes_read == 0 {
                 break;
             }
             hasher.update(&buffer[..bytes_read]);
             remaining -= bytes_read as u64;
         }
-        
+
         Ok(format!("{:x}", hasher.finalize()))
     }
 
+    /// True when a segmented (multi-stream) transfer is possible between the
+    /// two providers: ranged reads on the source, concurrent ranged writes on
+    /// the destination.
+    pub fn supports_parallel(source: &dyn TransferProvider, dest: &dyn TransferProvider) -> bool {
+        source.capabilities().can_resume && dest.capabilities().can_random_write
+    }
+
+    /// Segmented transfer: `num_chunks` streams copy disjoint byte ranges of
+    /// one file concurrently into `<dest>.filepilot-parallel`, which is renamed
+    /// over the target once every segment finished. Falls back to
+    /// [`TransferEngine::transfer_file`] when the providers can't do it.
+    #[allow(clippy::too_many_arguments)]
     pub async fn transfer_file_parallel(
         &self,
         source: &dyn TransferProvider,
@@ -556,149 +1156,200 @@ impl TransferEngine {
         transfer_id: &str,
         progress_tx: mpsc::UnboundedSender<TransferProgress>,
         controller: Option<&TransferController>,
-    ) -> Result<(), crate::error::FilePilotError> {
-        // If a partial file exists, fallback to standard resumable transfer_file
+    ) -> Result<(), FilePilotError> {
+        if !Self::supports_parallel(source, dest) || total_bytes == 0 {
+            return self
+                .transfer_file(source, dest, source_path, dest_path, transfer_id, progress_tx, controller)
+                .await;
+        }
+
+        // An interrupted sequential transfer can be resumed: prefer that.
         let dest_partial_path = format!("{}.filepilot-partial", dest_path);
         if dest.stat(&dest_partial_path).await.is_ok() {
             info!("Partial transfer file exists. Falling back to sequential resumable engine.");
-            return self.transfer_file(source, dest, source_path, dest_path, transfer_id, progress_tx, controller).await;
+            return self
+                .transfer_file(source, dest, source_path, dest_path, transfer_id, progress_tx, controller)
+                .await;
         }
 
-        let is_upload = source.protocol() == crate::provider::Protocol::Local;
-        let num_chunks = if num_chunks == 0 { 4 } else { num_chunks as u64 };
+        let temp_path = format!("{}.filepilot-parallel", dest_path);
+        // A segmented temp file has holes, so it can never be resumed safely.
+        let _ = dest.delete_file(&temp_path).await;
 
-        // Pre-create and pre-allocate if destination is local
-        if dest.protocol() == crate::provider::Protocol::Local {
-            if let Ok(file) = tokio::fs::File::create(dest_path).await {
-                let _ = file.set_len(total_bytes).await;
-            }
+        let result = self
+            .parallel_inner(
+                source,
+                dest,
+                source_path,
+                dest_path,
+                &temp_path,
+                total_bytes,
+                num_chunks,
+                transfer_id,
+                &progress_tx,
+                controller,
+            )
+            .await;
+
+        if result.is_err() {
+            let _ = dest.delete_file(&temp_path).await;
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn parallel_inner(
+        &self,
+        source: &dyn TransferProvider,
+        dest: &dyn TransferProvider,
+        source_path: &str,
+        dest_path: &str,
+        temp_path: &str,
+        total_bytes: u64,
+        num_chunks: u32,
+        transfer_id: &str,
+        progress_tx: &mpsc::UnboundedSender<TransferProgress>,
+        controller: Option<&TransferController>,
+    ) -> Result<(), FilePilotError> {
+        use futures::StreamExt;
+
+        let report = Reporter {
+            tx: progress_tx,
+            id: transfer_id,
+            source_path,
+            dest_path,
+            is_upload: source.protocol() == Protocol::Local,
+            total_bytes: Some(total_bytes),
+        };
+
+        let num_chunks = u64::from(num_chunks.clamp(1, 16));
+        let chunk_size = total_bytes.div_ceil(num_chunks);
+
+        // Open every writer before any data flows: the first one (offset 0)
+        // creates/truncates the file, the others then write at their offsets.
+        let mut segments = Vec::new();
+        let mut seg_start = 0u64;
+        while seg_start < total_bytes {
+            let seg_end = (seg_start + chunk_size).min(total_bytes);
+            let writer = dest
+                .write_file(temp_path, seg_start, Some(total_bytes))
+                .await
+                .map_err(|e| FilePilotError::Transfer(format!("Open segment at {}: {}", seg_start, e)))?;
+            segments.push((seg_start, seg_end, writer));
+            seg_start = seg_end;
         }
 
-        let chunk_size = total_bytes / num_chunks;
-        let mut futures = futures::stream::FuturesUnordered::new();
+
         let shared_transferred = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut futures = futures::stream::FuturesUnordered::new();
 
-        for i in 0..num_chunks {
-            let start = i * chunk_size;
-            let end = if i == num_chunks - 1 { total_bytes } else { (i + 1) * chunk_size };
-            let chunk_len = end - start;
-
+        for (i, (start, end, mut writer)) in segments.into_iter().enumerate() {
             let shared_transferred = shared_transferred.clone();
-            let progress_tx = progress_tx.clone();
-            let transfer_id = transfer_id.to_string();
-            let source_path = source_path.to_string();
-            let dest_path = dest_path.to_string();
-
             futures.push(async move {
-                let mut reader = source.read_file(&source_path, start).await
-                    .map_err(|e| crate::error::FilePilotError::Transfer(format!("Parallel read failed at chunk {}: {}", i, e)))?;
-                let mut writer = dest.write_file(&dest_path, start, Some(total_bytes)).await
-                    .map_err(|e| crate::error::FilePilotError::Transfer(format!("Parallel write failed at chunk {}: {}", i, e)))?;
-
+                let mut reader = source
+                    .read_file(source_path, start)
+                    .await
+                    .map_err(|e| FilePilotError::Transfer(format!("Parallel read failed at chunk {}: {}", i, e)))?;
+                let chunk_len = end - start;
                 let mut chunk_transferred = 0u64;
-                let mut buffer = vec![0u8; 64 * 1024];
+                let mut buffer = vec![0u8; 128 * 1024];
 
                 while chunk_transferred < chunk_len {
                     if let Some(ctrl) = controller {
                         if ctrl.is_cancelled.load(Ordering::Relaxed) {
-                            return Err(crate::error::FilePilotError::Transfer("Cancelled by user".to_string()));
+                            return Err(cancelled());
                         }
-                        while ctrl.is_paused.load(Ordering::Relaxed) {
-                            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-                        }
+                        wait_while_paused(ctrl, || {}).await?;
                     }
 
                     let max_to_read = std::cmp::min(buffer.len() as u64, chunk_len - chunk_transferred) as usize;
-                    let bytes_read = tokio::io::AsyncReadExt::read(&mut reader, &mut buffer[..max_to_read]).await
-                        .map_err(|e| crate::error::FilePilotError::Transfer(format!("Parallel read chunk {} error: {}", i, e)))?;
-
+                    let bytes_read = reader
+                        .read(&mut buffer[..max_to_read])
+                        .await
+                        .map_err(|e| FilePilotError::Transfer(format!("Parallel read chunk {} error: {}", i, e)))?;
                     if bytes_read == 0 {
                         break;
                     }
 
-                    tokio::io::AsyncWriteExt::write_all(&mut writer, &buffer[..bytes_read]).await
-                        .map_err(|e| crate::error::FilePilotError::Transfer(format!("Parallel write chunk {} error: {}", i, e)))?;
+                    writer
+                        .write_all(&buffer[..bytes_read])
+                        .await
+                        .map_err(|e| FilePilotError::Transfer(format!("Parallel write chunk {} error: {}", i, e)))?;
 
                     chunk_transferred += bytes_read as u64;
-                    let total_now = shared_transferred.fetch_add(bytes_read as u64, Ordering::Relaxed) + bytes_read as u64;
+                    shared_transferred.fetch_add(bytes_read as u64, Ordering::Relaxed);
 
                     if let Some(ctrl) = controller {
-                        let mut limit = ctrl.speed_limit_bps.load(Ordering::Relaxed);
-                        if ctrl.bandwidth_scheduling_active.load(Ordering::Relaxed) {
-                            let hour = chrono::Local::now().time().hour();
-                            let start_hour = ctrl.bandwidth_scheduled_start_hour.load(Ordering::Relaxed);
-                            let end_hour = ctrl.bandwidth_scheduled_end_hour.load(Ordering::Relaxed);
-                            let active_limit = ctrl.bandwidth_scheduled_limit.load(Ordering::Relaxed);
-
-                            let is_in_hours = if start_hour <= end_hour {
-                                hour >= start_hour && hour < end_hour
-                            } else {
-                                hour >= start_hour || hour < end_hour
-                            };
-
-                            if is_in_hours {
-                                limit = active_limit;
-                            }
-                        }
-
-                        if limit > 0 {
-                            // Split limit equally across chunks
-                            let chunk_limit = limit / num_chunks;
-                            if chunk_limit > 0 {
-                                let target_duration = std::time::Duration::from_secs_f64(bytes_read as f64 / chunk_limit as f64);
-                                tokio::time::sleep(target_duration).await;
-                            }
-                        }
+                        // The segments share the transfer's limiter.
+                        ctrl.throttle(bytes_read as u64).await;
                     }
-
-                    let _ = progress_tx.send(TransferProgress {
-                        id: transfer_id.clone(),
-                        source_path: source_path.clone(),
-                        dest_path: dest_path.clone(),
-                        is_upload,
-                        total_bytes: Some(total_bytes),
-                        transferred_bytes: total_now,
-                        speed_bps: 0,
-                        eta_seconds: None,
-                        status: TransferStatus::InProgress,
-                        error: None,
-                    });
                 }
 
-                tokio::io::AsyncWriteExt::flush(&mut writer).await
-                    .map_err(|e| crate::error::FilePilotError::Transfer(format!("Parallel flush chunk {} error: {}", i, e)))?;
-                tokio::io::AsyncWriteExt::shutdown(&mut writer).await
-                    .map_err(|e| crate::error::FilePilotError::Transfer(format!("Parallel shutdown chunk {} error: {}", i, e)))?;
+                if chunk_transferred < chunk_len {
+                    return Err(FilePilotError::Transfer(format!(
+                        "Segment {} ended early ({} of {} bytes)",
+                        i, chunk_transferred, chunk_len
+                    )));
+                }
 
-                Ok::<(), crate::error::FilePilotError>(())
+                writer
+                    .flush()
+                    .await
+                    .map_err(|e| FilePilotError::Transfer(format!("Parallel flush chunk {} error: {}", i, e)))?;
+                writer
+                    .shutdown()
+                    .await
+                    .map_err(|e| FilePilotError::Transfer(format!("Parallel shutdown chunk {} error: {}", i, e)))?;
+
+                Ok::<(), FilePilotError>(())
             });
         }
 
-        use futures::StreamExt;
-        while let Some(res) = futures.next().await {
-            res?;
+        let started = Instant::now();
+        let mut ticker = tokio::time::interval(PROGRESS_INTERVAL);
+        report.send(TransferStatus::InProgress, 0, 0, None);
+        loop {
+            tokio::select! {
+                next = futures.next() => match next {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => {
+                        if controller.map(|c| c.is_cancelled.load(Ordering::Relaxed)).unwrap_or(false) {
+                            report.send(
+                                TransferStatus::Cancelled,
+                                shared_transferred.load(Ordering::Relaxed),
+                                0,
+                                Some(CANCELLED_MESSAGE.to_string()),
+                            );
+                        }
+                        return Err(e);
+                    }
+                    None => break,
+                },
+                _ = ticker.tick() => {
+                    let done = shared_transferred.load(Ordering::Relaxed);
+                    let paused = controller.map(|c| c.is_paused.load(Ordering::Relaxed)).unwrap_or(false);
+                    let elapsed = started.elapsed().as_secs_f64();
+                    let speed = if elapsed > 0.0 && !paused { (done as f64 / elapsed) as u64 } else { 0 };
+                    let status = if paused { TransferStatus::Paused } else { TransferStatus::InProgress };
+                    report.send(status, done, speed, None);
+                }
+            }
         }
+        drop(futures);
 
         // Integrity Checksum Verification
         if let Some(ctrl) = controller {
             if ctrl.integrity_check_active.load(Ordering::Relaxed) {
-                let _ = progress_tx.send(TransferProgress {
-                    id: transfer_id.to_string(),
-                    source_path: source_path.to_string(),
-                    dest_path: dest_path.to_string(),
-                    is_upload,
-                    total_bytes: Some(total_bytes),
-                    transferred_bytes: total_bytes,
-                    speed_bps: 0,
-                    eta_seconds: None,
-                    status: TransferStatus::InProgress,
-                    error: Some("Verifying checksum integrity (SHA-256)...".to_string()),
-                });
-
+                report.send(
+                    TransferStatus::InProgress,
+                    total_bytes,
+                    0,
+                    Some("Verifying checksum integrity (SHA-256)...".to_string()),
+                );
                 let src_hash = self.compute_provider_sha256(source, source_path).await?;
-                let dest_hash = self.compute_provider_sha256(dest, dest_path).await?;
+                let dest_hash = self.compute_provider_sha256(dest, temp_path).await?;
                 if src_hash != dest_hash {
-                    return Err(crate::error::FilePilotError::Transfer(format!(
+                    return Err(FilePilotError::Transfer(format!(
                         "Integrity check failed: checksum mismatch (source: {}, dest: {})",
                         src_hash, dest_hash
                     )));
@@ -707,6 +1358,18 @@ impl TransferEngine {
             }
         }
 
+        if dest.stat(dest_path).await.is_ok() {
+            let _ = dest.delete_file(dest_path).await;
+        }
+        dest.rename(temp_path, dest_path).await.map_err(|e| {
+            FilePilotError::Transfer(format!("Rename completed file failed: {}", e))
+        })?;
+
+        if let Ok(src) = source.stat(source_path).await {
+            preserve_mtime(dest, dest_path, src.modified).await;
+        }
+
+        report.send(TransferStatus::Completed, total_bytes, 0, None);
         Ok(())
     }
 }
@@ -770,6 +1433,70 @@ mod tests {
     use super::*;
     use crate::provider::local::LocalProvider;
     use tokio::sync::mpsc;
+
+    fn write_tree(root: &std::path::Path) {
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        std::fs::write(root.join("top.txt"), "top").unwrap();
+        std::fs::write(root.join("a/one.txt"), "one-one").unwrap();
+        std::fs::write(root.join("a/b/two.bin"), vec![7u8; 300_000]).unwrap();
+        for i in 0..20 {
+            std::fs::write(root.join(format!("a/many_{i}.txt")), format!("file {i}")).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn folder_copy_is_complete_and_reruns_skip_unchanged() {
+        let temp = std::env::temp_dir().join(format!("filepilot_dir_{}", uuid::Uuid::new_v4()));
+        let src = temp.join("src");
+        let dst = temp.join("dst");
+        write_tree(&src);
+        let (s, d) = (src.to_string_lossy().to_string(), dst.to_string_lossy().to_string());
+        let source = LocalProvider::new();
+        let dest = LocalProvider::new();
+        let engine = TransferEngine::default();
+
+        // Dry run counts without creating anything.
+        let preview = engine.preview_dir(&source, &dest, &s, &d, true, &[]).await.unwrap();
+        assert_eq!(preview.files, 23);
+        assert_eq!(preview.to_copy, 23);
+        assert!(!dst.exists());
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let options = DirOptions { concurrency: 4, skip_unchanged: true, retries: 0, exclude: Vec::new() };
+        let report = engine
+            .transfer_dir_with_report(&source, &dest, &s, &d, "t1", tx, None, options.clone())
+            .await
+            .unwrap();
+        assert_eq!(report.copied, 23);
+        assert!(report.failed.is_empty());
+        assert!(dst.join("empty").is_dir());
+        assert_eq!(std::fs::read(dst.join("a/b/two.bin")).unwrap().len(), 300_000);
+        assert_eq!(std::fs::read_to_string(dst.join("a/many_13.txt")).unwrap(), "file 13");
+
+        // A second run only copies what changed.
+        std::fs::write(src.join("a/one.txt"), "one-one-changed").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let report = engine
+            .transfer_dir_with_report(&source, &dest, &s, &d, "t2", tx, None, options)
+            .await
+            .unwrap();
+        assert_eq!(report.copied, 1);
+        assert_eq!(report.skipped, 22);
+        assert_eq!(std::fs::read_to_string(dst.join("a/one.txt")).unwrap(), "one-one-changed");
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn retry_policy() {
+        use crate::provider::ProviderError;
+        assert!(!is_retryable(&FilePilotError::Provider(ProviderError::NotFound("x".into()))));
+        assert!(!is_retryable(&FilePilotError::Provider(ProviderError::PermissionDenied("x".into()))));
+        assert!(!is_retryable(&cancelled()));
+        assert!(is_retryable(&FilePilotError::Provider(ProviderError::Timeout)));
+        assert!(is_retryable(&FilePilotError::Provider(ProviderError::ConnectionFailed("reset".into()))));
+    }
 
     #[tokio::test]
     async fn test_conflict_safety_and_resume() {

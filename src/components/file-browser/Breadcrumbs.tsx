@@ -15,7 +15,15 @@ export function Breadcrumbs({ path, onNavigate, separator: _separator }: Breadcr
   const isWindows = path.includes('\\') || /^[A-Z]:/i.test(path);
   const crumbs: { label: string; path: string }[] = [];
 
-  if (isWindows && parts.length > 0 && /^[A-Z]:$/i.test(parts[0])) {
+  if (path.startsWith('\\\\') && parts.length >= 2) {
+    // Network share: "\\server\share" is the root.
+    let current = `\\\\${parts[0]}\\${parts[1]}`;
+    crumbs.push({ label: current, path: current });
+    for (let i = 2; i < parts.length; i++) {
+      current = `${current}\\${parts[i]}`;
+      crumbs.push({ label: parts[i], path: current });
+    }
+  } else if (isWindows && parts.length > 0 && /^[A-Z]:$/i.test(parts[0])) {
     // Windows drive root
     crumbs.push({ label: parts[0], path: parts[0] + '\\' });
     let current = parts[0] + '\\';
@@ -36,7 +44,7 @@ export function Breadcrumbs({ path, onNavigate, separator: _separator }: Breadcr
   return (
     <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto scrollbar-none">
       <button
-        onClick={() => onNavigate(isWindows ? 'C:\\' : '/')}
+        onClick={() => onNavigate(crumbs[0]?.path || (isWindows ? 'C:\\' : '/'))}
         className="p-1 rounded hover:bg-surface-3 text-text-muted hover:text-text-primary
                    transition-colors duration-100 shrink-0"
         title="Go to root"

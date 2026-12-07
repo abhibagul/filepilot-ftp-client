@@ -36,12 +36,91 @@ export async function testConnection(request: ConnectRequest): Promise<void> {
   return invoke('test_connection', { request });
 }
 
+// ── Cloud drive sign-in (Google Drive, Dropbox, OneDrive) ──
+
+export type DriveService = 'googledrive' | 'dropbox' | 'onedrive';
+
+export interface OAuthSignInResult {
+  /** Long-lived token; save it as the connection's password. */
+  refresh_token: string;
+  /** E-mail / name of the signed-in account, when available. */
+  account?: string | null;
+}
+
+export interface OAuthClientInfo {
+  service: DriveService;
+  client_id?: string | null;
+  has_client_secret: boolean;
+  tenant?: string | null;
+  /** This build ships its own client ID for the service. */
+  builtin: boolean;
+}
+
+/** Opens the provider's consent page in the browser and waits for the result. */
+export async function oauthSignIn(
+  service: DriveService,
+  client?: { clientId?: string; clientSecret?: string; tenant?: string }
+): Promise<OAuthSignInResult> {
+  return invoke('oauth_sign_in', {
+    service,
+    clientId: client?.clientId || null,
+    clientSecret: client?.clientSecret || null,
+    tenant: client?.tenant || null,
+  });
+}
+
+export async function oauthCancelSignIn(): Promise<void> {
+  return invoke('oauth_cancel_sign_in');
+}
+
+export async function getOAuthClients(): Promise<OAuthClientInfo[]> {
+  return invoke('get_oauth_clients');
+}
+
+/** Save the app-wide OAuth app for a service (empty client ID clears it). */
+export async function saveOAuthClient(
+  service: DriveService,
+  clientId: string,
+  clientSecret?: string,
+  tenant?: string
+): Promise<void> {
+  return invoke('save_oauth_client', {
+    service,
+    clientId,
+    clientSecret: clientSecret === undefined ? null : clientSecret,
+    tenant: tenant || null,
+  });
+}
+
 export async function disconnectFromServer(connectionId: string): Promise<void> {
   return invoke('disconnect_from_server', { connectionId });
 }
 
 export async function getConnectionStatus(): Promise<ConnectionInfo[]> {
   return invoke('get_connection_status');
+}
+
+/** Marker in connect errors when a server's SSH host key changed. */
+export const HOST_KEY_CHANGED_MARKER = 'REMOTE HOST IDENTIFICATION HAS CHANGED';
+
+/** Forget a trusted SSH host key so the next connect accepts the new one. */
+export async function forgetHostKey(host: string, port?: number): Promise<boolean> {
+  return invoke('forget_host_key', { host, port });
+}
+
+export interface KnownHost {
+  algorithm: string;
+  fingerprint: string;
+  added_at: string;
+}
+
+export async function listKnownHosts(): Promise<Record<string, KnownHost>> {
+  return invoke('list_known_hosts');
+}
+
+/** Time-limited public link for a file on a cloud storage connection. */
+export async function generateShareLink(connectionId: string, path: string, expiresSecs?: number): Promise<string> {
+  return invoke('generate_share_link', { connectionId, path, expiresSecs });
 }
 
 export interface ListingResult {
@@ -129,6 +208,15 @@ export async function setGlobalSpeedLimit(limit: number): Promise<void> {
   return invoke('set_global_speed_limit', { limit });
 }
 
+export async function getGlobalSpeedLimit(): Promise<number> {
+  return invoke('get_global_speed_limit');
+}
+
+/** Apply bandwidth settings saved in Settings to transfers right away. */
+export async function reloadBandwidthSettings(): Promise<void> {
+  return invoke('reload_bandwidth_settings');
+}
+
 export async function exportTransferAuditLog(history: any[]): Promise<boolean> {
   return invoke('export_transfer_audit_log', { history });
 }
@@ -138,7 +226,8 @@ export async function migrateFolders(
   srcPath: string,
   destConnId: string | null,
   destPath: string,
-  deleteSource: boolean
+  deleteSource: boolean,
+  options: { skipUnchanged?: boolean; concurrency?: number; exclude?: string[] } = {}
 ): Promise<string> {
   checkWriteLock(destConnId);
   if (deleteSource) {
@@ -149,8 +238,47 @@ export async function migrateFolders(
     srcPath,
     destConnId,
     destPath,
-    deleteSource
+    deleteSource,
+    skipUnchanged: options.skipUnchanged ?? false,
+    concurrency: options.concurrency ?? 4,
+    exclude: options.exclude ?? [],
   });
+}
+
+/** What a folder copy would do (counts only; nothing is changed). */
+export interface MigrationPreview {
+  files: number;
+  bytes: number;
+  to_copy: number;
+  bytes_to_copy: number;
+  unchanged: number;
+  links_skipped: number;
+  /** Files and folders left out by the exclude patterns. */
+  excluded?: number;
+}
+
+export async function previewMigration(
+  srcConnId: string | null,
+  srcPath: string,
+  destConnId: string | null,
+  destPath: string,
+  skipUnchanged: boolean,
+  exclude: string[] = []
+): Promise<MigrationPreview> {
+  return invoke('preview_migration', { srcConnId, srcPath, destConnId, destPath, skipUnchanged, exclude });
+}
+
+/** Result of a folder transfer (sent as a "transfer-report" event). */
+export interface FolderTransferReport {
+  files_total: number;
+  copied: number;
+  skipped: number;
+  conflicts: number;
+  bytes_copied: number;
+  failed: [string, string][];
+  links_skipped: string[];
+  server_side_copy: boolean;
+  excluded?: number;
 }
 
 // ── Profiles ──────────────────────────────────────────────────────
@@ -225,6 +353,11 @@ export async function fetchVaultProfiles(vaultId: string, url: string, token: st
   return invoke('fetch_vault_profiles', { vaultId, url, token });
 }
 
+/** Check a vault URL/token without saving anything. */
+export async function testVaultConnection(url: string, token: string): Promise<{ vault_name: string; count: number }> {
+  return invoke('test_vault_connection', { url, token });
+}
+
 export async function getFileMetadata(connectionId: string, path: string): Promise<any> {
   return invoke('get_file_metadata', { connectionId, path });
 }
@@ -253,42 +386,74 @@ export async function importQueueFromXml(): Promise<string | null> {
 
 // ── Scheduler ─────────────────────────────────────────────────────
 
+export interface SyncJobOptions {
+  /** Leave files alone the destination already has (same size, not older). */
+  skip_unchanged: boolean;
+  concurrency: number;
+  /** Exclude patterns, e.g. "node_modules", "*.tmp", "/build". */
+  exclude: string[];
+}
+
 export interface SyncJob {
   id: string;
   name: string;
-  source_profile?: string;
+  /** null = this computer. */
+  source_profile?: string | null;
   source_path: string;
-  dest_profile?: string;
+  dest_profile?: string | null;
   dest_path: string;
   direction: string;
   schedule: string;
   enabled: number;
-  last_run?: string;
+  last_run?: string | null;
   created_at: string;
+  last_status?: 'success' | 'partial' | 'failed' | 'cancelled' | null;
+  last_message?: string | null;
+  last_duration_ms?: number | null;
+  /** SyncJobOptions as JSON. */
+  options?: string | null;
+}
+
+export interface SyncJobInput {
+  name: string;
+  source_profile: string | null;
+  source_path: string;
+  dest_profile: string | null;
+  dest_path: string;
+  schedule: string;
+  options: SyncJobOptions;
+}
+
+export const DEFAULT_JOB_OPTIONS: SyncJobOptions = { skip_unchanged: true, concurrency: 4, exclude: [] };
+
+export function jobOptions(job: SyncJob): SyncJobOptions {
+  try {
+    return { ...DEFAULT_JOB_OPTIONS, ...(job.options ? JSON.parse(job.options) : {}) };
+  } catch {
+    return DEFAULT_JOB_OPTIONS;
+  }
+}
+
+/** Sent when a scheduled job run ends. */
+export interface SyncJobFinished {
+  job_id: string;
+  name: string;
+  transfer_id: string;
+  status: 'success' | 'partial' | 'failed' | 'cancelled';
+  message: string;
+  conflicts: number;
 }
 
 export async function listSyncJobs(): Promise<SyncJob[]> {
   return invoke('list_sync_jobs');
 }
 
-export async function createSyncJob(
-  name: string,
-  sourceProfile: string | null,
-  sourcePath: string,
-  destProfile: string | null,
-  destPath: string,
-  direction: string,
-  schedule: string
-): Promise<string> {
-  return invoke('create_sync_job', {
-    name,
-    sourceProfile,
-    sourcePath,
-    destProfile,
-    destPath,
-    direction,
-    schedule,
-  });
+export async function createSyncJob(job: SyncJobInput): Promise<string> {
+  return invoke('create_sync_job', { job });
+}
+
+export async function updateSyncJob(id: string, job: SyncJobInput): Promise<void> {
+  return invoke('update_sync_job', { id, job });
 }
 
 export async function deleteSyncJob(id: string): Promise<void> {
@@ -297,6 +462,49 @@ export async function deleteSyncJob(id: string): Promise<void> {
 
 export async function toggleSyncJob(id: string, enabled: boolean): Promise<void> {
   return invoke('toggle_sync_job', { id, enabled });
+}
+
+/** Run a job now; returns its transfer id. */
+export async function runSyncJobNow(id: string): Promise<string> {
+  return invoke('run_sync_job_now', { id });
+}
+
+export async function cancelSyncJob(id: string): Promise<boolean> {
+  return invoke('cancel_sync_job', { id });
+}
+
+/** Jobs running now: job id → transfer id. */
+export async function runningSyncJobs(): Promise<Record<string, string>> {
+  return invoke('running_sync_jobs');
+}
+
+/** Next run times of a schedule (ISO strings). */
+export async function previewSchedule(schedule: string, count = 3): Promise<string[]> {
+  return invoke('preview_schedule', { schedule, count });
+}
+
+export interface SyncConflictRecord {
+  id: string;
+  job_id: string;
+  file_path: string;
+  /** The job's source copy. */
+  local_path: string;
+  /** The job's destination copy. */
+  remote_path: string;
+  local_size?: number | null;
+  local_mtime?: string | null;
+  remote_size?: number | null;
+  remote_mtime?: string | null;
+}
+
+export async function getUnresolvedConflicts(): Promise<SyncConflictRecord[]> {
+  return invoke('get_unresolved_conflicts');
+}
+
+/** "source": copy the source on the next run; "dest": keep the
+ *  destination's copy; "skip": decide later. */
+export async function resolveSyncConflict(conflictId: string, resolution: 'source' | 'dest' | 'skip'): Promise<void> {
+  return invoke('resolve_conflict', { conflictId, resolution });
 }
 
 // ── E2EE Profiles Sync ────────────────────────────────────────────

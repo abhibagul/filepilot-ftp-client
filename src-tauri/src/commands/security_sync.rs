@@ -25,39 +25,6 @@ pub struct SyncExportProfile {
     pub tags: Vec<String>,
 }
 
-async fn has_master_password(pool: &sqlx::SqlitePool) -> bool {
-    let row = sqlx::query("SELECT value FROM app_settings WHERE key = 'master_password_verify'")
-        .fetch_optional(pool)
-        .await;
-    matches!(row, Ok(Some(_)))
-}
-
-async fn decrypt_profile_password(
-    pool: &sqlx::SqlitePool,
-    master_password: &str,
-    profile: &ConnectionProfile,
-) -> Result<Option<String>, String> {
-    if let Some(credential_id) = &profile.credential_id {
-        if filepilot_core::credentials::credential_exists(credential_id) {
-            let raw = filepilot_core::credentials::get_credential(credential_id)
-                .map_err(|e| format!("Get credential: {}", e))?;
-            
-            let is_locked = has_master_password(pool).await;
-            if is_locked {
-                crypto::decrypt(&raw, master_password)
-                    .map_err(|e| format!("Decrypt credential: {}", e))
-                    .map(Some)
-            } else {
-                Ok(Some(raw))
-            }
-        } else {
-            Ok(Some(credential_id.clone()))
-        }
-    } else {
-        Ok(None)
-    }
-}
-
 #[tauri::command]
 pub async fn export_encrypted_profiles(
     state: State<'_, AppState>,
@@ -79,7 +46,12 @@ pub async fn export_encrypted_profiles(
 
     let mut export_items = Vec::new();
     for p in profiles {
-        let raw_pass = decrypt_profile_password(&pool, &master_password, &p).await?;
+        let raw_pass = match p.credential_id {
+            Some(ref id) => crate::secrets::read_stored_secret(&state, &pool, id).await?,
+            None => None,
+        };
+        let mut options = p.options.clone();
+        crate::commands::profiles::hydrate_secret_options(&state, &pool, &p.id, &mut options).await?;
         export_items.push(SyncExportProfile {
             name: p.name,
             protocol: p.protocol,
@@ -87,7 +59,7 @@ pub async fn export_encrypted_profiles(
             port: p.port,
             username: p.username,
             password: raw_pass,
-            options: p.options,
+            options,
             folder: p.folder,
             tags: p.tags,
         });
@@ -157,16 +129,22 @@ pub async fn import_encrypted_profiles(
     let imported_items: Vec<SyncExportProfile> = serde_json::from_str(&json_str)
         .map_err(|e| format!("Invalid backup file format: {}", e))?;
 
-    // 4. Save profiles to DB & Keyring
+    // 4. Save profiles to DB & Keyring. Importing the same backup twice must
+    // not duplicate every profile, so skip ones that already exist.
+    let existing = connection_profiles::list_profiles(&pool)
+        .await
+        .map_err(|e| format!("List profiles: {}", e))?;
+    let same = |p: &ConnectionProfile, i: &SyncExportProfile| {
+        p.name == i.name && p.protocol == i.protocol && p.host == i.host && p.port == i.port && p.username == i.username
+    };
     for item in imported_items {
+        if existing.iter().any(|p| same(p, &item)) {
+            continue;
+        }
         let profile_id = uuid::Uuid::new_v4().to_string();
-        
+
         if let Some(ref pass) = item.password {
-            // Save to keyring encrypted with master password
-            let encrypted = crypto::encrypt(pass, &master_password)
-                .map_err(|e| format!("Encrypt credential: {}", e))?;
-            filepilot_core::credentials::store_credential(&profile_id, &encrypted)
-                .map_err(|e| format!("Store credential: {}", e))?;
+            crate::secrets::store_secret(&state, &pool, &profile_id, pass).await?;
         }
 
         let new_profile = ConnectionProfile {
@@ -183,6 +161,10 @@ pub async fn import_encrypted_profiles(
             created_at: None,
             updated_at: None,
         };
+
+        let mut new_profile = new_profile;
+        // Keys and tokens go to the keychain, not the database.
+        crate::commands::profiles::extract_secret_options(&state, &pool, &mut new_profile).await?;
 
         connection_profiles::create_profile(&pool, &new_profile)
             .await

@@ -1,5 +1,6 @@
 use crate::AppState;
 use chrono::{DateTime, Utc};
+use filepilot_core::glob::ExcludeSet;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -8,12 +9,21 @@ use tauri::State;
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct SyncDifference {
     pub name: String,
-    pub path: String,       // Relative path from root
+    pub path: String,        // Relative path from root
     pub local_path: String,  // Full local path
     pub remote_path: String, // Full remote path
     pub size: Option<u64>,
-    pub action: String,     // "upload", "download", "delete_local", "delete_remote", "in_sync"
-    pub reason: String,     // "missing_remote", "missing_local", "newer_local", "newer_remote", "size_mismatch", "identical"
+    pub local_size: Option<u64>,
+    pub remote_size: Option<u64>,
+    pub local_mtime: Option<String>,
+    pub remote_mtime: Option<String>,
+    /// "upload", "download", "delete_local", "delete_remote", "conflict", "in_sync"
+    pub action: String,
+    /// "missing_remote", "missing_local", "newer_local", "newer_remote",
+    /// "size_mismatch", "identical", "conflict", "deleted_local" (deleted on
+    /// this computer since the last sync), "deleted_remote", "not_in_source"
+    /// (mirror: only on the destination)
+    pub reason: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -24,89 +34,114 @@ pub struct SyncOptions {
     pub direction: String, // "upload", "download", "two-way"
     pub ignore_patterns: Vec<String>,
     pub job_id: Option<String>,
+    /// One-way: also delete files that exist only on the destination.
+    /// Two-way: deletions since the last sync are always offered.
+    #[serde(default)]
+    pub mirror_deletes: bool,
 }
+
+type LocalItem = (PathBuf, u64, DateTime<Utc>);
+type RemoteItem = (String, u64, Option<DateTime<Utc>>);
 
 fn collect_local_recursive(
     dir: &Path,
     base_dir: &Path,
-    ignore_patterns: &[String],
-    entries: &mut Vec<(String, PathBuf, u64, DateTime<Utc>)>,
+    exclude: &ExcludeSet,
+    entries: &mut Vec<(String, LocalItem)>,
 ) {
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            let path = entry.path();
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-
-            if ignore_patterns.iter().any(|pat| name.contains(pat)) {
-                continue;
-            }
-
-            if path.is_dir() {
-                collect_local_recursive(&path, base_dir, ignore_patterns, entries);
-            } else if path.is_file() {
-                if let Ok(meta) = entry.metadata() {
-                    let rel_path = path.strip_prefix(base_dir)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .to_string()
-                        .replace('\\', "/");
-                    let modified = meta.modified()
-                        .ok()
-                        .map(DateTime::<Utc>::from)
-                        .unwrap_or_else(Utc::now);
-                    entries.push((rel_path, path, meta.len(), modified));
-                }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let rel_path = path
+            .strip_prefix(base_dir)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if exclude.is_excluded(&rel_path) {
+            continue;
+        }
+        if entry.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
+            continue;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if name.ends_with(".filepilot-partial") || name.ends_with(".filepilot-parallel") {
+            continue;
+        }
+        if path.is_dir() {
+            collect_local_recursive(&path, base_dir, exclude, entries);
+        } else if path.is_file() {
+            if let Ok(meta) = entry.metadata() {
+                let modified = meta.modified().ok().map(DateTime::<Utc>::from).unwrap_or_else(Utc::now);
+                entries.push((rel_path, (path, meta.len(), modified)));
             }
         }
     }
 }
 
-use std::pin::Pin;
 use std::future::Future;
+use std::pin::Pin;
 
+/// Walk a remote tree. Relative paths are built from the walk itself (not by
+/// cutting a prefix off `entry.path`), so they are right whatever form the
+/// provider uses for paths (`/dir/x`, `dir/x` on object stores, …).
 fn collect_remote_recursive<'a>(
     provider: &'a dyn filepilot_core::provider::TransferProvider,
     dir: String,
-    base_dir: &'a str,
-    ignore_patterns: &'a [String],
-    entries: &'a mut Vec<(String, String, u64, DateTime<Utc>)>,
+    rel_prefix: String,
+    exclude: &'a ExcludeSet,
+    entries: &'a mut Vec<(String, RemoteItem)>,
+    depth: u32,
 ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
-        if let Ok(remote_entries) = provider.list_dir(&dir).await {
-            for entry in remote_entries {
-                let name = &entry.name;
-                if name == ".." || name == "." {
-                    continue;
-                }
-
-                if ignore_patterns.iter().any(|pat| name.contains(pat)) {
-                    continue;
-                }
-
-                if entry.entry_type == filepilot_core::provider::EntryType::Directory {
+        if depth > 64 {
+            return Ok(()); // guard against link loops
+        }
+        let listing = match provider.list_dir(&dir).await {
+            Ok(l) => l,
+            // The root must be readable; a subfolder we cannot read is skipped.
+            Err(e) if depth == 0 => return Err(format!("Cannot list {}: {}", dir, e)),
+            Err(e) => {
+                tracing::warn!("Skipping unreadable folder {}: {}", dir, e);
+                return Ok(());
+            }
+        };
+        for entry in listing {
+            let name = entry.name.trim_end_matches('/').to_string();
+            if name.is_empty() || name == ".." || name == "." {
+                continue;
+            }
+            if name.ends_with(".filepilot-partial") || name.ends_with(".filepilot-parallel") {
+                continue;
+            }
+            let rel = if rel_prefix.is_empty() { name.clone() } else { format!("{}/{}", rel_prefix, name) };
+            if exclude.is_excluded(&rel) {
+                continue;
+            }
+            match entry.entry_type {
+                filepilot_core::provider::EntryType::Directory => {
                     if entry.path != dir && !entry.path.is_empty() {
-                        collect_remote_recursive(provider, entry.path.clone(), base_dir, ignore_patterns, entries).await?;
+                        collect_remote_recursive(provider, entry.path.clone(), rel, exclude, entries, depth + 1).await?;
                     }
-                } else if entry.entry_type == filepilot_core::provider::EntryType::File {
-                    let mut rel_path = if entry.path.starts_with(base_dir) {
-                        let mut r = entry.path[base_dir.len()..].to_string();
-                        if r.starts_with('/') || r.starts_with('\\') {
-                            r = r[1..].to_string();
-                        }
-                        r
-                    } else {
-                        entry.name.clone()
-                    };
-                    rel_path = rel_path.replace('\\', "/");
-
-                    let size = entry.size.unwrap_or(0);
-                    let modified = entry.modified.map(|dt| DateTime::<Utc>::from(dt)).unwrap_or_else(Utc::now);
-                    entries.push((rel_path, entry.path.clone(), size, modified));
                 }
+                filepilot_core::provider::EntryType::File => {
+                    entries.push((rel, (entry.path.clone(), entry.size.unwrap_or(0), entry.modified)));
+                }
+                _ => {}
             }
         }
         Ok(())
     })
+}
+
+/// Timestamps closer than this are treated as equal (FAT, FTP and some
+/// object stores only keep 1–2 s precision).
+const MTIME_TOLERANCE_SECS: i64 = 2;
+
+fn newer(a: &DateTime<Utc>, b: &Option<DateTime<Utc>>) -> bool {
+    match b {
+        Some(b) => a.timestamp() - b.timestamp() > MTIME_TOLERANCE_SECS,
+        None => false,
+    }
 }
 
 #[tauri::command]
@@ -114,179 +149,326 @@ pub async fn compare_directories(
     state: State<'_, AppState>,
     options: SyncOptions,
 ) -> Result<Vec<SyncDifference>, String> {
-    let local_base = Path::new(&options.local_dir);
-    let mut local_items = Vec::new();
-    collect_local_recursive(local_base, local_base, &options.ignore_patterns, &mut local_items);
+    if options.connection_id == "local" {
+        return Err("Connect to a server in the right-hand pane first.".to_string());
+    }
+    let exclude = ExcludeSet::new(&options.ignore_patterns);
+    let local_base = PathBuf::from(&options.local_dir);
+    if !local_base.is_dir() {
+        return Err(format!("The folder {} does not exist on this computer.", options.local_dir));
+    }
 
+    // Walking a large local tree is blocking work: keep it off the async
+    // runtime.
+    let local_items = {
+        let base = local_base.clone();
+        let exclude = exclude.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut items = Vec::new();
+            collect_local_recursive(&base, &base, &exclude, &mut items);
+            items
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
+
+    let active = state
+        .connections
+        .read()
+        .await
+        .get(&options.connection_id)
+        .cloned()
+        .ok_or_else(|| "The server connection was closed.".to_string())?;
+    let server_key = active.profile_id.clone().unwrap_or_else(|| active.host.clone());
     let mut remote_items = Vec::new();
-    if options.connection_id != "local" {
-        let connections = state.connections.read().await;
-        let active = connections.get(&options.connection_id)
-            .ok_or_else(|| "Connection not found".to_string())?;
+    {
         let provider = active.provider.read().await;
-        collect_remote_recursive(&**provider, options.remote_dir.clone(), &options.remote_dir, &options.ignore_patterns, &mut remote_items).await?;
+        collect_remote_recursive(&**provider, options.remote_dir.clone(), String::new(), &exclude, &mut remote_items, 0)
+            .await?;
     }
 
-    let mut local_map = HashMap::new();
-    for (rel, path, size, modified) in local_items {
-        local_map.insert(rel, (path, size, modified));
-    }
-
-    let mut remote_map = HashMap::new();
-    for (rel, path, size, modified) in remote_items {
-        remote_map.insert(rel, (path, size, modified));
-    }
+    let local_map: HashMap<String, LocalItem> = local_items.into_iter().collect();
+    let remote_map: HashMap<String, RemoteItem> = remote_items.into_iter().collect();
 
     // Determine job_id and fetch last synced states
-    use sha2::Digest;
-    let job_id = options.job_id.clone().unwrap_or_else(|| {
-        let combo = format!("adhoc:{}|{}", options.local_dir, options.remote_dir);
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(combo.as_bytes());
-        format!("{:x}", hasher.finalize())
-    });
+    let is_manual = options.job_id.is_none();
+    let job_id = options
+        .job_id
+        .clone()
+        .unwrap_or_else(|| manual_job_id(&options.local_dir, &options.remote_dir, &server_key));
 
     let pool = state.get_db().await.map_err(|e| e.to_string())?;
+    let manual_states = if is_manual { load_manual_states(&pool, &job_id).await } else { HashMap::new() };
+    // Files found identical here become the baseline for manual syncs.
+    let mut baseline: Vec<ManualState> = Vec::new();
     let states_list = sqlx::query_as::<_, (String, i64, String)>(
-        "SELECT file_path, last_sync_size, last_sync_mtime FROM sync_file_states WHERE job_id = ?"
+        "SELECT file_path, last_sync_size, last_sync_mtime FROM sync_file_states WHERE job_id = ?",
     )
     .bind(&job_id)
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
+    let state_map: HashMap<String, (i64, String)> =
+        states_list.into_iter().map(|(file_path, size, mtime)| (file_path, (size, mtime))).collect();
 
-    let mut state_map = HashMap::new();
-    for (file_path, size, mtime) in states_list {
-        state_map.insert(file_path, (size, mtime));
-    }
-
-    let mut differences = Vec::new();
-
-    // 1. Process local items
-    for (rel, (l_path, l_size, l_modified)) in &local_map {
-        let l_full = l_path.to_string_lossy().to_string();
-        let r_full = if options.remote_dir.ends_with('/') {
+    let direction = options.direction.as_str();
+    let mirror = options.mirror_deletes;
+    let remote_join = |rel: &str| {
+        if options.remote_dir.ends_with('/') {
             format!("{}{}", options.remote_dir, rel)
         } else {
             format!("{}/{}", options.remote_dir, rel)
-        };
+        }
+    };
+    let local_join = |rel: &str| {
+        rel.split('/')
+            .fold(local_base.clone(), |p, part| p.join(part))
+            .to_string_lossy()
+            .to_string()
+    };
 
-        if let Some((r_path, r_size, r_modified)) = remote_map.get(rel) {
-            // Exists on both sides. Check if there is a conflict.
-            let mut is_conflict = false;
-            if let Some((last_size, last_mtime_str)) = state_map.get(rel) {
-                let last_mtime = chrono::DateTime::parse_from_rfc3339(last_mtime_str).ok();
-                
-                let dest_changed = *r_size as i64 != *last_size || 
-                    last_mtime.map(|lm| (lm.timestamp() - r_modified.timestamp()).abs() > 2).unwrap_or(true);
-                    
-                let src_changed = *l_size as i64 != *last_size || 
-                    last_mtime.map(|lm| (lm.timestamp() - l_modified.timestamp()).abs() > 2).unwrap_or(true);
-                    
-                if dest_changed && src_changed {
-                    is_conflict = true;
-                }
-            }
+    let mut differences = Vec::new();
+    let mut diff = |rel: &str, local: Option<&LocalItem>, remote: Option<&RemoteItem>, action: &str, reason: &str| {
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        differences.push(SyncDifference {
+            name,
+            path: rel.to_string(),
+            local_path: local.map(|l| l.0.to_string_lossy().to_string()).unwrap_or_else(|| local_join(rel)),
+            remote_path: remote.map(|r| r.0.clone()).unwrap_or_else(|| remote_join(rel)),
+            size: local.map(|l| l.1).or(remote.map(|r| r.1)),
+            local_size: local.map(|l| l.1),
+            remote_size: remote.map(|r| r.1),
+            local_mtime: local.map(|l| l.2.to_rfc3339()),
+            remote_mtime: remote.and_then(|r| r.2.map(|m| m.to_rfc3339())),
+            action: action.to_string(),
+            reason: reason.to_string(),
+        });
+    };
 
-            if is_conflict {
-                differences.push(SyncDifference {
-                    name: l_path.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                    path: rel.clone(),
-                    local_path: l_full,
-                    remote_path: r_path.clone(),
-                    size: Some(*l_size),
-                    action: "conflict".to_string(),
-                    reason: "conflict".to_string(),
-                });
-            } else if l_size != r_size {
-                let action = if options.direction == "upload" {
-                    "upload".to_string()
-                } else if options.direction == "download" {
-                    "download".to_string()
-                } else {
-                    if l_modified > r_modified { "upload".to_string() } else { "download".to_string() }
-                };
-                differences.push(SyncDifference {
-                    name: l_path.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                    path: rel.clone(),
-                    local_path: l_full,
-                    remote_path: r_path.clone(),
-                    size: Some(*l_size),
-                    action,
-                    reason: "size_mismatch".to_string(),
-                });
-            } else if l_modified > r_modified {
-                differences.push(SyncDifference {
-                    name: l_path.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                    path: rel.clone(),
-                    local_path: l_full,
-                    remote_path: r_path.clone(),
-                    size: Some(*l_size),
-                    action: if options.direction == "download" { "in_sync".to_string() } else { "upload".to_string() },
-                    reason: "newer_local".to_string(),
-                });
-            } else if r_modified > l_modified {
-                differences.push(SyncDifference {
-                    name: l_path.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                    path: rel.clone(),
-                    local_path: l_full,
-                    remote_path: r_path.clone(),
-                    size: Some(*l_size),
-                    action: if options.direction == "upload" { "in_sync".to_string() } else { "download".to_string() },
-                    reason: "newer_remote".to_string(),
-                });
-            } else {
-                differences.push(SyncDifference {
-                    name: l_path.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                    path: rel.clone(),
-                    local_path: l_full,
-                    remote_path: r_path.clone(),
-                    size: Some(*l_size),
-                    action: "in_sync".to_string(),
-                    reason: "identical".to_string(),
-                });
-            }
-        } else {
-            // Missing on remote
-            let action = if options.direction == "download" {
-                "in_sync".to_string()
-            } else {
-                "upload".to_string()
+    // 1. Files on this computer.
+    for (rel, local) in &local_map {
+        let (l_path, l_size, l_modified) = local;
+        let Some(remote) = remote_map.get(rel) else {
+            // Only here. Synced before means it was deleted on the server.
+            let synced_before = manual_states.get(rel);
+            let local_changed = synced_before
+                .map(|last| side_changed(*l_size, Some(*l_modified), last.local_size, &last.local_mtime))
+                .unwrap_or(true);
+            let (action, reason) = match direction {
+                "download" if mirror => ("delete_local", "not_in_source"),
+                "download" => ("in_sync", "missing_remote"),
+                "two-way" if synced_before.is_some() && !local_changed => ("delete_local", "deleted_remote"),
+                _ => ("upload", "missing_remote"),
             };
-            differences.push(SyncDifference {
-                name: l_path.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                path: rel.clone(),
-                local_path: l_full,
-                remote_path: r_full,
-                size: Some(*l_size),
-                action,
-                reason: "missing_remote".to_string(),
-            });
+            diff(rel, Some(local), None, action, reason);
+            continue;
+        };
+        let (_r_path, r_size, r_modified) = remote;
+
+        // Manual sync with a recorded state: compare each copy with what
+        // it was at the last sync. That tells which side changed even
+        // when a server cannot keep file times (its copy just looks newer).
+        if let Some(last) = manual_states.get(rel) {
+            let local_changed = side_changed(*l_size, Some(*l_modified), last.local_size, &last.local_mtime);
+            let remote_changed = side_changed(*r_size, *r_modified, last.remote_size, &last.remote_mtime);
+            let (action, reason) = match (direction, local_changed, remote_changed) {
+                (_, false, false) => ("in_sync", "identical"),
+                // One-way syncs make the destination a copy of the source.
+                ("upload", lc, _) => ("upload", if lc { "newer_local" } else { "newer_remote" }),
+                ("download", _, rc) => ("download", if rc { "newer_remote" } else { "newer_local" }),
+                (_, true, true) => ("conflict", "conflict"),
+                (_, true, false) => ("upload", "newer_local"),
+                (_, false, true) => ("download", "newer_remote"),
+            };
+            diff(rel, Some(local), Some(remote), action, reason);
+            continue;
+        }
+
+        // A scheduled job's recorded state (one shared time).
+        let mut is_conflict = false;
+        if let Some((last_size, last_mtime_str)) = state_map.get(rel) {
+            let last_mtime = chrono::DateTime::parse_from_rfc3339(last_mtime_str).ok();
+            let dest_changed = *r_size as i64 != *last_size
+                || match (last_mtime, r_modified) {
+                    (Some(lm), Some(rm)) => (lm.timestamp() - rm.timestamp()).abs() > MTIME_TOLERANCE_SECS,
+                    _ => false,
+                };
+            let src_changed = *l_size as i64 != *last_size
+                || last_mtime.map(|lm| (lm.timestamp() - l_modified.timestamp()).abs() > MTIME_TOLERANCE_SECS).unwrap_or(true);
+            is_conflict = dest_changed && src_changed;
+        }
+
+        if is_conflict {
+            diff(rel, Some(local), Some(remote), "conflict", "conflict");
+        } else if l_size != r_size {
+            let action = match direction {
+                "upload" => "upload",
+                "download" => "download",
+                _ if r_modified.map(|r| *l_modified > r).unwrap_or(true) => "upload",
+                _ => "download",
+            };
+            diff(rel, Some(local), Some(remote), action, "size_mismatch");
+        } else if newer(l_modified, r_modified) {
+            let action = if direction == "download" { "in_sync" } else { "upload" };
+            diff(rel, Some(local), Some(remote), action, "newer_local");
+        } else if r_modified.map(|r| newer(&r, &Some(*l_modified))).unwrap_or(false) {
+            let action = if direction == "upload" { "in_sync" } else { "download" };
+            diff(rel, Some(local), Some(remote), action, "newer_remote");
+        } else {
+            if is_manual {
+                baseline.push(ManualState {
+                    file_path: rel.clone(),
+                    local_size: *l_size as i64,
+                    local_mtime: Some(l_modified.to_rfc3339()),
+                    remote_size: *r_size as i64,
+                    remote_mtime: r_modified.map(|m| m.to_rfc3339()),
+                });
+            }
+            let _ = l_path;
+            diff(rel, Some(local), Some(remote), "in_sync", "identical");
         }
     }
 
-    // 2. Process remote items missing from local
-    for (rel, (r_path, r_size, _r_modified)) in &remote_map {
-        if !local_map.contains_key(rel) {
-            let l_full = local_base.join(rel.replace('/', "\\")).to_string_lossy().to_string();
-            let action = if options.direction == "upload" {
-                "in_sync".to_string()
-            } else {
-                "download".to_string()
-            };
-            differences.push(SyncDifference {
-                name: r_path.split(|c| c == '/' || c == '\\').last().unwrap_or_default().to_string(),
-                path: rel.clone(),
-                local_path: l_full,
-                remote_path: r_path.clone(),
-                size: Some(*r_size),
-                action,
-                reason: "missing_local".to_string(),
-            });
+    // 2. Files only on the server.
+    for (rel, remote) in &remote_map {
+        if local_map.contains_key(rel) {
+            continue;
         }
+        let (_, r_size, r_modified) = remote;
+        // Synced before means it was deleted on this computer.
+        let synced_before = manual_states.get(rel);
+        let remote_changed = synced_before
+            .map(|last| side_changed(*r_size, *r_modified, last.remote_size, &last.remote_mtime))
+            .unwrap_or(true);
+        let (action, reason) = match direction {
+            "upload" if mirror => ("delete_remote", "not_in_source"),
+            "upload" => ("in_sync", "missing_local"),
+            "two-way" if synced_before.is_some() && !remote_changed => ("delete_remote", "deleted_local"),
+            _ => ("download", "missing_local"),
+        };
+        diff(rel, None, Some(remote), action, reason);
+    }
+
+    for s in &baseline {
+        save_manual_state(&pool, &job_id, s).await;
+    }
+    // Forget files that are gone from both sides: a new file with the same
+    // name later must not look like one deleted on the other side.
+    let gone: Vec<&String> = manual_states
+        .keys()
+        .filter(|rel| !local_map.contains_key(*rel) && !remote_map.contains_key(*rel))
+        .collect();
+    for rel in gone {
+        let _ = sqlx::query("DELETE FROM manual_sync_states WHERE job_id = ? AND file_path = ?")
+            .bind(&job_id)
+            .bind(rel)
+            .execute(&pool)
+            .await;
     }
 
     Ok(differences)
+}
+
+/// Key of a manual Folder Sync: the two folders and the server.
+fn manual_job_id(local_dir: &str, remote_dir: &str, server: &str) -> String {
+    use sha2::Digest;
+    let combo = format!("adhoc:{}|{}|{}", server, local_dir, remote_dir);
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(combo.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+struct ManualState {
+    file_path: String,
+    local_size: i64,
+    local_mtime: Option<String>,
+    remote_size: i64,
+    remote_mtime: Option<String>,
+}
+
+async fn load_manual_states(pool: &sqlx::SqlitePool, job_id: &str) -> HashMap<String, ManualState> {
+    let rows = sqlx::query_as::<_, (String, i64, Option<String>, i64, Option<String>)>(
+        "SELECT file_path, local_size, local_mtime, remote_size, remote_mtime FROM manual_sync_states WHERE job_id = ?",
+    )
+    .bind(job_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    rows.into_iter()
+        .map(|(file_path, local_size, local_mtime, remote_size, remote_mtime)| {
+            (file_path.clone(), ManualState { file_path, local_size, local_mtime, remote_size, remote_mtime })
+        })
+        .collect()
+}
+
+async fn save_manual_state(pool: &sqlx::SqlitePool, job_id: &str, s: &ManualState) {
+    let _ = sqlx::query(
+        "INSERT OR REPLACE INTO manual_sync_states (job_id, file_path, local_size, local_mtime, remote_size, remote_mtime) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(job_id)
+    .bind(&s.file_path)
+    .bind(s.local_size)
+    .bind(&s.local_mtime)
+    .bind(s.remote_size)
+    .bind(&s.remote_mtime)
+    .execute(pool)
+    .await;
+}
+
+/// Whether one copy differs from its state at the last sync.
+fn side_changed(size: u64, mtime: Option<DateTime<Utc>>, last_size: i64, last_mtime: &Option<String>) -> bool {
+    if size as i64 != last_size {
+        return true;
+    }
+    let last = last_mtime.as_deref().and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+    match (mtime, last) {
+        (Some(m), Some(l)) => (m.timestamp() - l.timestamp()).abs() > MTIME_TOLERANCE_SECS,
+        _ => false,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SyncedFile {
+    /// Path relative to the synced folders.
+    pub path: String,
+    pub local_path: String,
+    pub remote_path: String,
+}
+
+/// Remember the state of files a manual Folder Sync just transferred: both
+/// copies are read back, so the next compare sees them as in sync.
+#[tauri::command]
+pub async fn record_synced_files(
+    state: State<'_, AppState>,
+    local_dir: String,
+    remote_dir: String,
+    connection_id: String,
+    files: Vec<SyncedFile>,
+) -> Result<(), String> {
+    let active = state
+        .connections
+        .read()
+        .await
+        .get(&connection_id)
+        .cloned()
+        .ok_or_else(|| "Connection not found".to_string())?;
+    let server_key = active.profile_id.clone().unwrap_or_else(|| active.host.clone());
+    let job_id = manual_job_id(&local_dir, &remote_dir, &server_key);
+    let pool = state.get_db().await?;
+    let provider = active.provider.read().await;
+    for f in files {
+        let Ok(local) = tokio::fs::metadata(&f.local_path).await else { continue };
+        let Ok(remote) = provider.stat(&f.remote_path).await else { continue };
+        let s = ManualState {
+            file_path: f.path,
+            local_size: local.len() as i64,
+            local_mtime: local.modified().ok().map(|t| DateTime::<Utc>::from(t).to_rfc3339()),
+            remote_size: remote.size.unwrap_or(0) as i64,
+            remote_mtime: remote.modified.map(|m| m.to_rfc3339()),
+        };
+        save_manual_state(&pool, &job_id, &s).await;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -333,10 +515,15 @@ pub async fn get_unresolved_conflicts(
 pub async fn resolve_conflict(
     state: State<'_, AppState>,
     conflict_id: String,
-    resolution: String, // "keep_local", "keep_remote", "keep_both", "skip"
+    // "source": the job's source copy wins and is copied on the next run.
+    // "dest": the destination's copy is kept; the file is left alone until
+    //         one of the copies changes again.
+    // "skip": decide later (the conflict comes back on the next run).
+    // "keep_local" / "keep_remote" are accepted for older callers.
+    resolution: String,
 ) -> Result<(), String> {
     let pool = state.get_db().await.map_err(|e| e.to_string())?;
-    
+
     let conflict = sqlx::query_as::<_, (String, String, String, String, String, Option<i64>, Option<String>, Option<i64>, Option<String>)>(
         "SELECT id, job_id, file_path, local_path, remote_path, local_size, local_mtime, remote_size, remote_mtime FROM sync_conflicts WHERE id = ?"
     )
@@ -347,60 +534,60 @@ pub async fn resolve_conflict(
 
     let job_id = conflict.1;
     let file_path = conflict.2;
+    // A conflict stores the job's source side in local_* and its destination
+    // in remote_*.
+    let (src_size, src_mtime, dest_size, dest_mtime) = (conflict.5, conflict.6, conflict.7, conflict.8);
 
-    match resolution.as_str() {
-        "keep_local" => {
-            sqlx::query("UPDATE sync_conflicts SET resolved = 1 WHERE id = ?")
-                .bind(&conflict_id)
-                .execute(&pool)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        "keep_remote" => {
-            sqlx::query("UPDATE sync_conflicts SET resolved = 1 WHERE id = ?")
-                .bind(&conflict_id)
-                .execute(&pool)
-                .await
-                .map_err(|e| e.to_string())?;
-                
-            let size = conflict.7.unwrap_or(0);
-            let mtime = conflict.8.unwrap_or_default();
-            sqlx::query("INSERT OR REPLACE INTO sync_file_states (job_id, file_path, last_sync_size, last_sync_mtime) VALUES (?, ?, ?, ?)")
+    let winner = match resolution.as_str() {
+        "source" | "dest" | "skip" => resolution.clone(),
+        "keep_local" | "keep_remote" => {
+            // Translate "local"/"remote" into the job's sides.
+            let direction: Option<(String,)> = sqlx::query_as("SELECT direction FROM sync_jobs WHERE id = ?")
                 .bind(&job_id)
-                .bind(&file_path)
-                .bind(size)
-                .bind(&mtime)
-                .execute(&pool)
+                .fetch_optional(&pool)
                 .await
-                .map_err(|e| e.to_string())?;
-        }
-        "keep_both" => {
-            sqlx::query("UPDATE sync_conflicts SET resolved = 1 WHERE id = ?")
-                .bind(&conflict_id)
-                .execute(&pool)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        "skip" => {
-            sqlx::query("UPDATE sync_conflicts SET resolved = 1 WHERE id = ?")
-                .bind(&conflict_id)
-                .execute(&pool)
-                .await
-                .map_err(|e| e.to_string())?;
-                
-            let size = conflict.7.unwrap_or(0);
-            let mtime = conflict.8.unwrap_or_default();
-            sqlx::query("INSERT OR REPLACE INTO sync_file_states (job_id, file_path, last_sync_size, last_sync_mtime) VALUES (?, ?, ?, ?)")
-                .bind(&job_id)
-                .bind(&file_path)
-                .bind(size)
-                .bind(&mtime)
-                .execute(&pool)
-                .await
-                .map_err(|e| e.to_string())?;
+                .unwrap_or(None);
+            let local_is_source = !direction.map(|(d,)| d == "download").unwrap_or(false);
+            let wants_local = resolution == "keep_local";
+            if wants_local == local_is_source { "source".into() } else { "dest".into() }
         }
         _ => return Err("Invalid resolution".to_string()),
-    }
+    };
 
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE sync_conflicts SET resolved = 1 WHERE id = ?")
+        .bind(&conflict_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    match winner.as_str() {
+        // No recorded state: the next run copies the source as usual.
+        "source" => {
+            sqlx::query("DELETE FROM sync_file_states WHERE job_id = ? AND file_path = ?")
+                .bind(&job_id)
+                .bind(&file_path)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // Both copies as they are now become the synced state, so neither
+        // looks changed on the next run.
+        "dest" => {
+            sqlx::query(
+                "INSERT OR REPLACE INTO sync_file_states (job_id, file_path, last_sync_size, last_sync_mtime, dest_mtime, dest_size) VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&job_id)
+            .bind(&file_path)
+            .bind(src_size.unwrap_or(0))
+            .bind(src_mtime.unwrap_or_default())
+            .bind(dest_mtime)
+            .bind(dest_size)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        _ => {}
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
 }

@@ -1,45 +1,116 @@
-import { useState } from 'react';
-import { X, Loader2, AlertCircle, Server } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { X, Loader2, AlertCircle, Server, Cloud, ChevronDown, ChevronRight, CheckCircle2, LogIn } from 'lucide-react';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { useConnectionStore } from '../../stores/connectionStore';
+import { useToastStore } from '../../stores/toastStore';
 import { useSecurityStore } from '../../stores/securityStore';
 import { MasterPasswordModal } from './MasterPasswordModal';
-import type { Protocol } from '../../types/connection';
+import type { ConnectionProfile, Protocol } from '../../types/connection';
+import { openProfile } from '../../lib/openProfile';
 import * as api from '../../lib/tauri-api';
+import {
+  CLOUD_PROVIDERS,
+  findCloudProvider,
+  resolveEndpoint,
+  type CloudProviderPreset,
+} from '../../lib/cloudProviders';
 
 interface ConnectionModalProps {
   onClose: () => void;
+  /** Edit this saved connection instead of making a new one. */
+  editProfile?: ConnectionProfile | null;
 }
 
-const PROTOCOLS: { value: Protocol; label: string; port: number }[] = [
+type Mode = 'sftp' | 'ftp' | 'ftps' | 'webdav' | 'cloud';
+
+const MODES: { value: Mode; label: string; port: number }[] = [
   { value: 'sftp', label: 'SFTP', port: 22 },
   { value: 'ftp', label: 'FTP', port: 21 },
-  { value: 'ftps', label: 'FTPS', port: 990 },
+  // Explicit FTPS (AUTH TLS) on port 21 is the common setup; implicit uses 990.
+  { value: 'ftps', label: 'FTPS', port: 21 },
   { value: 'webdav', label: 'WebDAV', port: 443 },
-  { value: 's3', label: 'S3', port: 443 },
+  { value: 'cloud', label: 'Cloud', port: 443 },
 ];
 
-export function ConnectionModal({ onClose }: ConnectionModalProps) {
+const inputClass =
+  'w-full px-3 py-2 bg-surface-3 border border-border hover:border-border-hover rounded-lg text-xs text-text-primary ' +
+  'placeholder:text-text-muted focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500/20 transition-all duration-150';
+const labelClass = 'block text-[11px] font-bold text-text-secondary uppercase tracking-wider mb-1.5';
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="text-left">
+      <label className={labelClass}>{label}</label>
+      {children}
+      {hint && <p className="mt-1 text-[11px] text-text-muted leading-snug">{hint}</p>}
+    </div>
+  );
+}
+
+/** Group the cloud catalog for the provider <select>. */
+const NATIVE_IDS = ['aws', 'aliyun', 'tencent', 'huawei', 'gcs', 'azure'];
+
+export function ConnectionModal({ onClose, editProfile = null }: ConnectionModalProps) {
   const connect = useConnectionStore((s) => s.connect);
   const saveProfile = useConnectionStore((s) => s.saveProfile);
+  const updateProfile = useConnectionStore((s) => s.updateProfile);
+  const isEdit = !!editProfile;
+  /** Secrets this profile already has in the keychain. */
+  const savedSecrets = (editProfile?.options?.secret_options ?? '').split(',').filter(Boolean);
+  const [saving, setSaving] = useState(false);
   const isConnecting = useConnectionStore((s) => s.isConnecting);
   const connectionError = useConnectionStore((s) => s.connectionError);
   const clearError = useConnectionStore((s) => s.clearError);
 
   const isMasterSet = useSecurityStore((s) => s.isMasterSet);
 
-  const [protocol, setProtocol] = useState<Protocol>('sftp');
+  const [mode, setMode] = useState<Mode>('sftp');
   const [host, setHost] = useState('');
   const [port, setPort] = useState('22');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [s3Region, setS3Region] = useState('us-east-1');
-  const [s3Endpoint, setS3Endpoint] = useState('');
   const [profileName, setProfileName] = useState('');
   const [saveAsProfile, setSaveAsProfile] = useState(false);
   const [showSetupMaster, setShowSetupMaster] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [testSuccess, setTestSuccess] = useState<string | null>(null);
 
+  // FTPS
+  const [ftpsMode, setFtpsMode] = useState<'explicit' | 'implicit'>('explicit');
+  const [ftpsAcceptInvalid, setFtpsAcceptInvalid] = useState(false);
+
+  // WebDAV
+  const [webdavToken, setWebdavToken] = useState('');
+
+  // Cloud storage
+  const [providerId, setProviderId] = useState('aws');
+  const preset = useMemo<CloudProviderPreset>(() => findCloudProvider(providerId) ?? CLOUD_PROVIDERS[0], [providerId]);
+  const [region, setRegion] = useState(preset.defaultRegion ?? '');
+  const [accountId, setAccountId] = useState('');
+  const [endpoint, setEndpoint] = useState('');
+  const [rootPrefix, setRootPrefix] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [addressing, setAddressing] = useState<'auto' | 'path' | 'virtual'>('auto');
+  const [sessionToken, setSessionToken] = useState('');
+  const [storageClass, setStorageClass] = useState('');
+  const [sse, setSse] = useState('');
+  const [kmsKeyId, setKmsKeyId] = useState('');
+  const [ossNetwork, setOssNetwork] = useState<'public' | 'internal' | 'accelerate' | 'accelerate-overseas'>('public');
+  const [concurrency, setConcurrency] = useState('4');
+  const [gcsKeyPath, setGcsKeyPath] = useState('');
+  const [azureSas, setAzureSas] = useState('');
+
+  // Personal drives (OAuth)
+  const [driveAccount, setDriveAccount] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [useAccessToken, setUseAccessToken] = useState(false);
+  const [oauthClientId, setOauthClientId] = useState('');
+  const [oauthClientSecret, setOauthClientSecret] = useState('');
+  const [msTenant, setMsTenant] = useState('');
+  const [rememberClient, setRememberClient] = useState(true);
+  const [oauthClients, setOauthClients] = useState<api.OAuthClientInfo[] | null>(null);
+
+  // SFTP
   const [authMode, setAuthMode] = useState<'password' | 'keypair'>('password');
   const [privateKey, setPrivateKey] = useState('');
   const [privateKeyPassphrase, setPrivateKeyPassphrase] = useState('');
@@ -56,37 +127,190 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
   const [jumpPrivateKeyFilename, setJumpPrivateKeyFilename] = useState('');
   const [jumpKeyInputType, setJumpKeyInputType] = useState<'file' | 'text'>('file');
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setPrivateKeyFilename(file.name);
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      const text = evt.target?.result as string;
-      setPrivateKey(text);
+  // Editing: fill the form from the saved profile once. Secrets stay in the
+  // keychain; an empty secret field keeps the saved one.
+  useEffect(() => {
+    const p = editProfile;
+    if (!p) return;
+    const o = p.options ?? {};
+    const simple = ['sftp', 'ftp', 'ftps', 'webdav'] as const;
+    if ((simple as readonly string[]).includes(p.protocol)) {
+      setMode(p.protocol as Mode);
+    } else {
+      setMode('cloud');
+      const presetId = o.provider_preset || CLOUD_PROVIDERS.find((c) => c.protocol === p.protocol)?.id || 'aws';
+      setProviderId(presetId);
+      if (o.region) setRegion(o.region);
+      if (o.endpoint) setEndpoint(o.endpoint);
+      if (o.root) setRootPrefix(o.root);
+      if (o.addressing_style === 'path' || o.addressing_style === 'virtual') setAddressing(o.addressing_style);
+      if (o.storage_class) setStorageClass(o.storage_class);
+      if (o.sse) setSse(o.sse);
+      if (o.sse_kms_key_id) setKmsKeyId(o.sse_kms_key_id);
+      if (o.oss_network) setOssNetwork(o.oss_network as typeof ossNetwork);
+      if (o.multipart_concurrency) setConcurrency(o.multipart_concurrency);
+      if (o.credential_path) setGcsKeyPath(o.credential_path);
+      if (o.oauth_token_type === 'access') setUseAccessToken(true);
+      if (o.client_id) setOauthClientId(o.client_id);
+      if (o.ms_tenant) setMsTenant(o.ms_tenant);
+      if (p.username) setDriveAccount(p.username);
+    }
+    setHost(p.host ?? '');
+    setPort(p.port ? String(p.port) : String(MODES.find((m) => m.value === p.protocol)?.port ?? ''));
+    setUsername(p.username ?? '');
+    if (o.ftps_mode === 'implicit' || o.ftps_mode === 'explicit') setFtpsMode(o.ftps_mode);
+    if (o.ftps_accept_invalid_certs === 'true') setFtpsAcceptInvalid(true);
+    const secrets = (o.secret_options ?? '').split(',');
+    if (secrets.includes('private_key') || o.private_key) setAuthMode('keypair');
+    if (o.jump_host) {
+      setJumpEnabled(true);
+      setJumpHost(o.jump_host);
+      setJumpPort(o.jump_port || '22');
+      setJumpUsername(o.jump_username || '');
+      if (o.jump_auth_mode === 'keypair' || o.jump_auth_mode === 'password') setJumpAuthMode(o.jump_auth_mode);
+    }
+    setProfileName(p.name);
+    setSaveAsProfile(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editProfile?.id]);
+
+  const isCloud = mode === 'cloud';
+  const protocol: Protocol = isCloud ? preset.protocol : mode;
+  const isDrive = isCloud && !!preset.oauth;
+  const driveService = preset.protocol as api.DriveService;
+  const driveClient = oauthClients?.find((c) => c.service === driveService);
+  /** No built-in or saved OAuth app: the user has to supply a client ID. */
+  const needsClientId = isDrive && oauthClients !== null && !driveClient?.builtin && !driveClient?.client_id;
+
+  useEffect(() => {
+    if (!isDrive || oauthClients !== null) return;
+    api.getOAuthClients().then(setOauthClients).catch(() => setOauthClients([]));
+  }, [isDrive, oauthClients]);
+
+  useEffect(() => {
+    if (needsClientId) setShowAdvanced(true);
+  }, [needsClientId]);
+
+  const readFileInto = (setText: (t: string) => void, setName: (n: string) => void) =>
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      setName(file.name);
+      const reader = new FileReader();
+      reader.onload = (evt) => setText((evt.target?.result as string) ?? '');
+      reader.readAsText(file);
     };
-    reader.readAsText(file);
+
+  const handleModeChange = (m: Mode) => {
+    setMode(m);
+    const def = MODES.find((x) => x.value === m);
+    if (def) setPort(def.port.toString());
+    if (m === 'ftps') setFtpsMode('explicit');
+    clearError();
   };
 
-  const handleJumpFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setJumpPrivateKeyFilename(file.name);
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      const text = evt.target?.result as string;
-      setJumpPrivateKey(text);
-    };
-    reader.readAsText(file);
+  const handleProviderChange = (id: string) => {
+    setProviderId(id);
+    const p = findCloudProvider(id);
+    setRegion(p?.defaultRegion ?? '');
+    setEndpoint('');
+    setAccountId('');
+    setStorageClass('');
+    setSse('');
+    setAddressing('auto');
+    if (p?.oauth || preset.oauth) {
+      setPassword('');
+      setDriveAccount(null);
+      setUseAccessToken(false);
+      setOauthClientId('');
+      setOauthClientSecret('');
+      setMsTenant('');
+    }
+    clearError();
+  };
+
+  const handleSignIn = async () => {
+    clearError();
+    setSigningIn(true);
+    try {
+      const clientId = oauthClientId.trim();
+      const res = await api.oauthSignIn(driveService, {
+        clientId: clientId || undefined,
+        clientSecret: clientId ? oauthClientSecret.trim() || undefined : undefined,
+        tenant: msTenant.trim() || undefined,
+      });
+      setPassword(res.refresh_token);
+      setDriveAccount(res.account ?? null);
+      if (res.account) {
+        setUsername(res.account);
+        if (!profileName.trim()) setProfileName(`${preset.label} (${res.account})`);
+      }
+      if (clientId && rememberClient) {
+        await api.saveOAuthClient(driveService, clientId, oauthClientSecret.trim(), msTenant.trim() || undefined);
+        setOauthClients(null);
+      }
+    } catch (err: unknown) {
+      useConnectionStore.setState({ connectionError: String(err) });
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  /** Endpoint actually used for the selected cloud preset. */
+  const effectiveEndpoint = (): string | undefined => {
+    if (!isCloud) return undefined;
+    if (endpoint.trim()) return endpoint.trim();
+    if (preset.endpoint) {
+      if (preset.endpoint.includes('{region}') && !region.trim()) return undefined;
+      if (preset.endpoint.includes('{account}') && !accountId.trim()) return undefined;
+      return resolveEndpoint(preset.endpoint, region, accountId);
+    }
+    return undefined;
   };
 
   const buildOptions = () => {
     const options: Record<string, string> = {};
-    if (protocol === 's3') {
-      if (s3Region) options.region = s3Region;
-      if (s3Endpoint) options.endpoint = s3Endpoint;
+    if (isCloud) {
+      options.provider_preset = preset.id;
+      options.provider_label = preset.label;
+      Object.assign(options, preset.options ?? {});
+      const ep = effectiveEndpoint();
+      if (ep) options.endpoint = ep;
+      // Presets that fix a signing region (R2 "auto", Spaces) keep it.
+      if (!preset.options?.region && !preset.noRegion && region.trim()) options.region = region.trim();
+      if (rootPrefix.trim()) options.root = rootPrefix.trim().replace(/^\/+|\/+$/g, '');
+      const style = addressing === 'auto' ? preset.addressing : addressing;
+      if (preset.protocol === 's3' && style) options.addressing_style = style;
+      if (sessionToken.trim()) options.session_token = sessionToken.trim();
+      if (storageClass) options.storage_class = storageClass;
+      if (sse) {
+        options.sse = sse;
+        if (kmsKeyId.trim()) options.sse_kms_key_id = kmsKeyId.trim();
+      }
+      if (preset.protocol === 'oss') options.oss_network = ossNetwork;
+      if (concurrency && concurrency !== '4') options.multipart_concurrency = concurrency;
+      if (preset.protocol === 'gcs' && gcsKeyPath.trim()) options.credential_path = gcsKeyPath.trim();
+      if (preset.protocol === 'azureblob' && azureSas.trim()) options.sas_token = azureSas.trim();
+      if (isDrive) {
+        delete options.multipart_concurrency;
+        if (useAccessToken) options.oauth_token_type = 'access';
+        // A refresh token only works with the OAuth app that issued it, so
+        // a connection signed in with its own app keeps that app.
+        if (oauthClientId.trim()) {
+          options.client_id = oauthClientId.trim();
+          if (oauthClientSecret.trim()) options.client_secret = oauthClientSecret.trim();
+        }
+        if (preset.protocol === 'onedrive' && msTenant.trim()) options.ms_tenant = msTenant.trim();
+      }
     }
-    if (protocol === 'sftp') {
+    if (mode === 'ftps') {
+      options.ftps_mode = ftpsMode;
+      if (ftpsAcceptInvalid) options.ftps_accept_invalid_certs = 'true';
+    }
+    if (mode === 'webdav' && webdavToken.trim()) {
+      options.bearer_token = webdavToken.trim();
+    }
+    if (mode === 'sftp') {
       if (authMode === 'keypair') {
         if (privateKey) options.private_key = privateKey;
         if (privateKeyPassphrase) options.private_key_passphrase = privateKeyPassphrase;
@@ -106,26 +330,138 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
     return options;
   };
 
+  /** Secret options the current form settings use. */
+  const secretsInUse = (): string[] => {
+    const used: string[] = [];
+    if (mode === 'sftp' && authMode === 'keypair') used.push('private_key', 'private_key_passphrase');
+    if (mode === 'sftp' && jumpEnabled && jumpHost) used.push(jumpAuthMode === 'keypair' ? 'jump_private_key' : 'jump_password');
+    if (isCloud) used.push('session_token');
+    if (isCloud && preset.protocol === 'azureblob') used.push('sas_token');
+    if (isDrive && oauthClientId.trim()) used.push('client_secret');
+    if (mode === 'webdav') used.push('bearer_token');
+    return used;
+  };
+
+  /** Options to save for an edited profile: saved secrets the form no
+   *  longer uses are removed (empty value); blank ones are kept. */
+  const optionsForUpdate = () => {
+    const options = buildOptions();
+    const used = secretsInUse();
+    for (const key of savedSecrets) {
+      if (!used.includes(key) && !(key in options)) options[key] = '';
+    }
+    return options;
+  };
+
+  /** Options for testing or connecting an edited profile: the saved secrets
+   *  still in use are read from the keychain. */
+  const optionsForEditedConnect = () => {
+    const options = buildOptions();
+    const used = secretsInUse();
+    const keep = savedSecrets.filter((k) => used.includes(k) && !(k in options));
+    if (keep.length) options.secret_options = keep.join(',');
+    return options;
+  };
+
+  const validate = (): string | null => {
+    if (isDrive) {
+      if (!password.trim() && !editProfile?.credential_id) {
+        return useAccessToken ? 'Paste an access token.' : `Sign in to ${preset.label} first.`;
+      }
+      return null;
+    }
+    if (!host.trim()) return isCloud ? `${preset.labels.bucket} is required.` : 'Host is required.';
+    if (isCloud) {
+      if (preset.needsEndpoint && !endpoint.trim()) return 'Enter the service endpoint URL.';
+      if (preset.needsAccountId && !accountId.trim() && !endpoint.trim()) {
+        return preset.id === 'oracle' ? 'Enter your Object Storage namespace.' : 'Enter your account ID.';
+      }
+      if ((preset.protocol === 'oss' || preset.protocol === 'cos' || preset.protocol === 'obs') && !region.trim() && !endpoint.trim()) {
+        return 'Choose a region.';
+      }
+      if (preset.protocol === 'azureblob' && !username.trim()) return 'Enter the storage account name.';
+    }
+    if (!isCloud && mode !== 'webdav') {
+      const n = parseInt(port, 10);
+      if (!Number.isInteger(n) || n < 1 || n > 65535) return 'Port must be between 1 and 65535.';
+    }
+    return null;
+  };
+
+  const buildRequest = () => {
+    // Editing: an empty password field means "use the saved one" (the
+    // backend reads a credential id from the keychain).
+    const typed = password || (isEdit ? editProfile?.credential_id : undefined) || undefined;
+    const reqPassword = mode === 'sftp' && authMode === 'keypair' ? undefined : typed;
+    return {
+      protocol,
+      // Drives have no host; show the account instead.
+      host: isDrive ? driveAccount || preset.label : host.trim(),
+      port: isCloud || mode === 'webdav' ? undefined : parseInt(port, 10) || undefined,
+      username: username.trim() || undefined,
+      password: reqPassword,
+      options: isEdit ? optionsForEditedConnect() : buildOptions(),
+      profile_id: isEdit ? editProfile?.id : undefined,
+    };
+  };
+
+  /** Save the edited profile (and optionally connect to it). */
+  const handleSaveEdit = async (andConnect: boolean) => {
+    if (!editProfile) return;
+    clearError();
+    const invalid = validate();
+    if (invalid) {
+      useConnectionStore.setState({ connectionError: invalid });
+      return;
+    }
+    if (!profileName.trim()) {
+      useConnectionStore.setState({ connectionError: 'Give the connection a name.' });
+      return;
+    }
+    const request = buildRequest();
+    const updated: ConnectionProfile = {
+      ...editProfile,
+      name: profileName.trim(),
+      protocol: request.protocol,
+      host: request.host,
+      port: request.port,
+      username: request.username,
+      options: optionsForUpdate(),
+    };
+    setSaving(true);
+    try {
+      // Only a newly typed password replaces the saved one.
+      const newPassword = mode === 'sftp' && authMode === 'keypair' ? undefined : password || undefined;
+      await updateProfile(updated, newPassword);
+      useToastStore.getState().addToast(`Saved “${updated.name}”.`, 'success', 2500);
+      onClose();
+      if (andConnect) {
+        const fresh = useConnectionStore.getState().profiles.find((p) => p.id === updated.id) ?? updated;
+        await openProfile(fresh).catch((e) =>
+          useToastStore.getState().addToast(`Could not connect to ${updated.name}: ${e}`, 'error', 10000)
+        );
+      }
+    } catch (err) {
+      useConnectionStore.setState({ connectionError: `Could not save: ${err}` });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleTestConnection = async () => {
     clearError();
     setTestSuccess(null);
+    const invalid = validate();
+    if (invalid) {
+      useConnectionStore.setState({ connectionError: invalid });
+      return;
+    }
     setIsTesting(true);
     try {
-      const options = buildOptions();
-      const reqPassword = (protocol === 'sftp' && authMode === 'keypair') ? undefined : (password || undefined);
-
-      await api.testConnection({
-        protocol,
-        host,
-        port: protocol === 's3' || protocol === 'webdav' ? undefined : (parseInt(port) || undefined),
-        username: username || undefined,
-        password: reqPassword,
-        options,
-      });
-
+      await api.testConnection(buildRequest());
       setTestSuccess('Connection test successful! Valid host and credentials.');
       setTimeout(() => setTestSuccess(null), 4000);
-    } catch (err: any) {
+    } catch (err: unknown) {
       useConnectionStore.setState({ connectionError: String(err) });
     } finally {
       setIsTesting(false);
@@ -134,241 +470,656 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
 
   const handleConnect = async () => {
     clearError();
-    try {
-      const options = buildOptions();
-      const reqPassword = (protocol === 'sftp' && authMode === 'keypair') ? undefined : (password || undefined);
-
-      await connect({
-        protocol,
-        host,
-        port: protocol === 's3' || protocol === 'webdav' ? undefined : (parseInt(port) || undefined),
-        username: username || undefined,
-        password: reqPassword,
-        options,
-      });
-
-      // Save profile if checkbox is checked
-      if (saveAsProfile && profileName) {
-        await saveProfile({
-          id: crypto.randomUUID(),
-          name: profileName,
-          protocol,
-          host,
-          port: protocol === 's3' || protocol === 'webdav' ? undefined : (parseInt(port) || undefined),
-          username: username || undefined,
-          credential_id: reqPassword,
-          options,
-          tags: [],
-        }, reqPassword);
-      }
-
-      onClose();
-    } catch {
-      // Error is set in the store
+    const invalid = validate();
+    if (invalid) {
+      useConnectionStore.setState({ connectionError: invalid });
+      return;
     }
+    const request = buildRequest();
+    try {
+      await connect(request);
+    } catch {
+      return; // the error is shown from the store
+    }
+
+    if (saveAsProfile && profileName.trim()) {
+      const id = crypto.randomUUID();
+      try {
+        // The password goes to the OS keychain (separate argument); never
+        // into the profile record itself.
+        await saveProfile(
+          {
+            id,
+            name: profileName.trim(),
+            protocol: request.protocol,
+            host: request.host,
+            port: request.port,
+            username: request.username,
+            options: request.options,
+            tags: [],
+          },
+          request.password
+        );
+        // Link the new session to its profile (bookmarks, sidebar, vault rules).
+        useConnectionStore.setState((st) => {
+          const connId = st.activeConnection?.connection_id;
+          if (!connId || !st.sessions[connId]) return {};
+          return {
+            activeProfileId: id,
+            sessions: { ...st.sessions, [connId]: { ...st.sessions[connId], profileId: id } },
+          };
+        });
+      } catch (err) {
+        useToastStore.getState().addToast(`Connected, but the profile could not be saved: ${err}`, 'error', 10000);
+      }
+    }
+
+    onClose();
   };
 
-  const handleProtocolChange = (p: Protocol) => {
-    setProtocol(p);
-    const proto = PROTOCOLS.find((pr) => pr.value === p);
-    if (proto) setPort(proto.port.toString());
-  };
+  const hostLabel = isCloud
+    ? preset.labels.bucket
+    : mode === 'webdav'
+      ? 'WebDAV URL'
+      : 'Host';
+  const hostPlaceholder = isCloud
+    ? preset.protocol === 'cos'
+      ? 'examplebucket-1250000000'
+      : 'my-bucket'
+    : mode === 'webdav'
+      ? 'https://cloud.example.com/remote.php/dav/files/me'
+      : 'example.com';
+
+  const usernameLabel = isCloud ? preset.labels.accessKey : 'Username';
+  const passwordLabel = isCloud ? preset.labels.secretKey : 'Password';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      {/* Backdrop */}
-      <div
-        className="absolute inset-0 bg-black/60 backdrop-blur-sm"
-        onClick={onClose}
-      />
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
 
-      {/* Modal Box */}
-      <div className="relative w-full max-w-md bg-surface-1 text-text-primary border border-border rounded-xl shadow-2xl overflow-hidden animate-fade-in flex flex-col text-xs max-h-[90vh]">
+      <div className="relative w-full max-w-lg bg-surface-1 text-text-primary border border-border rounded-xl shadow-2xl overflow-hidden animate-fade-in flex flex-col text-xs max-h-[90vh]">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-surface-2 shrink-0">
           <div className="flex items-center gap-2">
             <div className="p-1.5 rounded-lg bg-[#00b857]/10 text-[#00b857]">
-              <Server size={15} />
+              {isCloud ? <Cloud size={15} /> : <Server size={15} />}
             </div>
-            <h2 className="text-sm font-bold text-text-primary">Quick Connect</h2>
+            <h2 className="text-sm font-bold text-text-primary">{isEdit ? `Edit “${editProfile?.name}”` : 'New connection'}</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="p-1 rounded-lg hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
           >
             <X size={16} />
           </button>
         </div>
 
-        {/* Body (Scrollable) */}
         <div className="p-5 space-y-4 overflow-y-auto">
           {/* Protocol selector */}
           <div>
-            <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1.5 animate-fade-in text-left">
-              Protocol
-            </label>
+            <label className={labelClass + ' text-left'}>Protocol</label>
             <div className="flex gap-1 bg-surface-2 p-0.5 rounded-lg border border-border">
-              {PROTOCOLS.map((p) => (
+              {MODES.map((m) => (
                 <button
-                  key={p.value}
+                  key={m.value}
                   type="button"
-                  onClick={() => handleProtocolChange(p.value)}
+                  onClick={() => handleModeChange(m.value)}
                   className={`flex-1 px-3 py-1.5 rounded-md text-xs font-semibold transition-all duration-100 border-none cursor-pointer
-                              ${protocol === p.value
+                              ${mode === m.value
                                 ? 'bg-brand-500 text-white shadow-sm'
-                                : 'bg-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                              }`}
+                                : 'bg-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary'}`}
                 >
-                  {p.label}
+                  {m.label}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Host + Port */}
+          {/* Cloud provider picker */}
+          {isCloud && (
+            <Field label="Storage provider" hint={preset.description}>
+              <select value={providerId} onChange={(e) => handleProviderChange(e.target.value)} className={inputClass}>
+                <optgroup label="Native APIs">
+                  {CLOUD_PROVIDERS.filter((p) => NATIVE_IDS.includes(p.id)).map((p) => (
+                    <option key={p.id} value={p.id}>{p.label}</option>
+                  ))}
+                </optgroup>
+                <optgroup label="S3-compatible">
+                  {CLOUD_PROVIDERS.filter((p) => !NATIVE_IDS.includes(p.id) && !p.oauth).map((p) => (
+                    <option key={p.id} value={p.id}>{p.label}</option>
+                  ))}
+                </optgroup>
+                <optgroup label="Personal drives">
+                  {CLOUD_PROVIDERS.filter((p) => p.oauth).map((p) => (
+                    <option key={p.id} value={p.id}>{p.label}</option>
+                  ))}
+                </optgroup>
+              </select>
+            </Field>
+          )}
+
+          {/* Drive sign-in */}
+          {isDrive && !useAccessToken && (
+            <div className="rounded-lg border border-border bg-surface-2/50 p-3 space-y-2 text-left animate-fade-in">
+              {password ? (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CheckCircle2 size={14} className="text-[#00b857] shrink-0" />
+                    <span className="text-[11px] text-text-primary truncate">
+                      Signed in{driveAccount ? ` as ${driveAccount}` : ''}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSignIn}
+                    disabled={signingIn}
+                    className="shrink-0 px-2.5 py-1 rounded-md text-[11px] font-semibold border border-border bg-surface-3 hover:bg-surface-hover text-text-secondary cursor-pointer disabled:opacity-50"
+                  >
+                    {signingIn ? 'Waiting…' : 'Switch account'}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSignIn}
+                      disabled={signingIn || (needsClientId && !oauthClientId.trim())}
+                      className="flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold border-none cursor-pointer bg-brand-500 hover:bg-brand-600 text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {signingIn ? (
+                        <>
+                          <Loader2 size={13} className="animate-spin" /> Waiting for the browser…
+                        </>
+                      ) : (
+                        <>
+                          <LogIn size={13} /> Sign in with {preset.label}
+                        </>
+                      )}
+                    </button>
+                    {signingIn && (
+                      <button
+                        type="button"
+                        onClick={() => api.oauthCancelSignIn()}
+                        className="px-3 py-2 rounded-lg text-xs font-semibold border border-border bg-surface-3 hover:bg-surface-hover text-text-secondary cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-text-muted leading-snug">
+                    {needsClientId
+                      ? `This build has no ${preset.label} app registered. Enter your own OAuth client ID under Advanced, or use an access token.`
+                      : 'Your browser opens to sign in. FilePilot never sees your password; it keeps a revocable token in the system keychain.'}
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Host / bucket + port */}
+          {!isDrive && (
           <div className="flex gap-3">
             <div className="flex-1">
-              <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
-                {protocol === 's3' ? 'S3 Bucket Name' : protocol === 'webdav' ? 'WebDAV Endpoint URL' : 'Host'}
-              </label>
-              <input
-                type="text"
-                value={host}
-                onChange={(e) => setHost(e.target.value)}
-                placeholder={protocol === 'webdav' ? 'https://example.com/dav' : 'example.com'}
-                className="w-full px-3 py-2 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-slate-350 dark:hover:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-100
-                           placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20
-                           transition-all duration-150"
-              />
-            </div>
-            {protocol !== 's3' && protocol !== 'webdav' && (
-              <div className="w-20 animate-fade-in">
-                <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
-                  Port
-                </label>
+              <Field label={hostLabel}>
                 <input
                   type="text"
-                  value={port}
-                  onChange={(e) => setPort(e.target.value)}
-                  className="w-full px-3 py-2 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-slate-350 dark:hover:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-100
-                             focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20
-                             transition-all duration-150"
+                  value={host}
+                  onChange={(e) => setHost(e.target.value)}
+                  placeholder={hostPlaceholder}
+                  autoFocus
+                  spellCheck={false}
+                  className={inputClass}
                 />
+              </Field>
+            </div>
+            {!isCloud && mode !== 'webdav' && (
+              <div className="w-20 animate-fade-in">
+                <Field label="Port">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={port}
+                    onChange={(e) => setPort(e.target.value.replace(/[^0-9]/g, ''))}
+                    className={inputClass}
+                  />
+                </Field>
               </div>
             )}
           </div>
+          )}
 
-          {/* S3 Options */}
-          {protocol === 's3' && (
-            <div className="grid grid-cols-2 gap-3 animate-fade-in text-left">
-              <div>
-                <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1.5">
-                  Region
-                </label>
+          {/* FTPS options */}
+          {mode === 'ftps' && (
+            <div className="space-y-3 animate-fade-in">
+              <Field
+                label="TLS mode"
+                hint="Explicit: plain connect, then AUTH TLS (port 21). Implicit: TLS from the first byte (port 990)."
+              >
+                <select
+                  value={ftpsMode}
+                  onChange={(e) => {
+                    const v = e.target.value as 'explicit' | 'implicit';
+                    setFtpsMode(v);
+                    setPort(v === 'implicit' ? '990' : '21');
+                  }}
+                  className={inputClass}
+                >
+                  <option value="explicit">Explicit (AUTH TLS)</option>
+                  <option value="implicit">Implicit</option>
+                </select>
+              </Field>
+              <label className="flex items-center gap-2 cursor-pointer select-none text-left">
                 <input
-                  type="text"
-                  value={s3Region}
-                  onChange={(e) => setS3Region(e.target.value)}
-                  placeholder="us-east-1"
-                  className="w-full px-3 py-2 bg-surface-3 border border-border hover:border-border-hover rounded-lg text-xs text-text-primary
-                             focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500/20
-                             transition-all duration-150"
+                  type="checkbox"
+                  checked={ftpsAcceptInvalid}
+                  onChange={(e) => setFtpsAcceptInvalid(e.target.checked)}
+                  className="rounded border-border text-brand-500 focus:ring-brand-500/30"
                 />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1.5">
-                  Custom Endpoint (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={s3Endpoint}
-                  onChange={(e) => setS3Endpoint(e.target.value)}
-                  placeholder="https://r2.cloudflare.com"
-                  className="w-full px-3 py-2 bg-surface-3 border border-border hover:border-border-hover rounded-lg text-xs text-text-primary
-                             focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500/20
-                             transition-all duration-150"
-                />
-              </div>
+                <span className="text-[11px] text-text-secondary">
+                  Accept self-signed / invalid certificates <span className="text-amber-500">(insecure)</span>
+                </span>
+              </label>
             </div>
           )}
 
-          {/* Username */}
-          <div className="text-left">
-            <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1.5">
-              {protocol === 's3' ? 'Access Key ID' : 'Username'}
-            </label>
-            <input
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder={protocol === 's3' ? 'AKIA...' : 'root'}
-              className="w-full px-3 py-2 bg-surface-3 border border-border hover:border-border-hover rounded-lg text-xs text-text-primary
-                         placeholder:text-text-muted focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500/20
-                         transition-all duration-150"
-            />
-          </div>
+          {/* Cloud region / endpoint */}
+          {isCloud && !isDrive && (
+            <div className="grid grid-cols-2 gap-3 animate-fade-in">
+              {!preset.noRegion && (
+                <Field
+                  label="Region"
+                  hint={preset.id === 'aws' && !region ? 'Empty = detect automatically' : undefined}
+                >
+                  {preset.regions && !preset.freeRegion ? (
+                    <select value={region} onChange={(e) => setRegion(e.target.value)} className={inputClass}>
+                      {preset.id === 'aws' && <option value="">Auto-detect</option>}
+                      {preset.regions.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.label} — {r.id}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={region}
+                      onChange={(e) => setRegion(e.target.value)}
+                      placeholder={preset.defaultRegion || 'us-east-1'}
+                      className={inputClass}
+                    />
+                  )}
+                </Field>
+              )}
+              {preset.needsAccountId && (
+                <Field label={preset.id === 'oracle' ? 'Namespace' : 'Account ID'}>
+                  <input
+                    type="text"
+                    value={accountId}
+                    onChange={(e) => setAccountId(e.target.value)}
+                    placeholder={preset.id === 'oracle' ? 'axaxnpcrorw5' : '32-char account id'}
+                    spellCheck={false}
+                    className={inputClass}
+                  />
+                </Field>
+              )}
+              {preset.protocol === 'oss' && (
+                <Field label="Network">
+                  <select
+                    value={ossNetwork}
+                    onChange={(e) => setOssNetwork(e.target.value as typeof ossNetwork)}
+                    className={inputClass}
+                  >
+                    <option value="public">Public internet</option>
+                    <option value="internal">Internal (ECS / VPC, free traffic)</option>
+                    <option value="accelerate">Transfer Acceleration (global)</option>
+                    <option value="accelerate-overseas">Acceleration (outside mainland China)</option>
+                  </select>
+                </Field>
+              )}
+              {(preset.needsEndpoint || showAdvanced) && (
+                <div className="col-span-2">
+                  <Field
+                    label={preset.needsEndpoint ? 'Endpoint URL' : 'Custom endpoint (optional)'}
+                    hint={
+                      !preset.needsEndpoint
+                        ? `Leave empty to use ${effectiveEndpoint() ?? 'the default endpoint'}`
+                        : undefined
+                    }
+                  >
+                    <input
+                      type="text"
+                      value={endpoint}
+                      onChange={(e) => setEndpoint(e.target.value)}
+                      placeholder={preset.id === 'minio' ? 'https://minio.example.com:9000' : 'https://…'}
+                      spellCheck={false}
+                      className={inputClass}
+                    />
+                  </Field>
+                </div>
+              )}
+            </div>
+          )}
 
-          {/* Authentication Mode (SFTP only) */}
-          {protocol === 'sftp' && (
-            <div className="text-left">
-              <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1.5">
-                Authentication Mode
-              </label>
+          {/* Username / access key */}
+          {!(isCloud && preset.protocol === 'gcs') && !isDrive && (
+            <Field label={usernameLabel}>
+              <input
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder={isCloud ? (preset.protocol === 'azureblob' ? 'mystorageaccount' : 'AKIA… / LTAI…') : 'root'}
+                spellCheck={false}
+                autoComplete="off"
+                className={inputClass}
+              />
+            </Field>
+          )}
+
+          {/* SFTP auth mode */}
+          {mode === 'sftp' && (
+            <Field label="Authentication Mode">
               <div className="flex gap-1 bg-surface-2 p-0.5 rounded-lg border border-border">
-                <button
-                  type="button"
-                  onClick={() => setAuthMode('password')}
-                  className={`flex-1 py-1 rounded-md text-[11px] font-semibold transition-all duration-100 border-none cursor-pointer
-                              ${authMode === 'password'
-                                ? 'bg-brand-500 text-white shadow-sm'
-                                : 'bg-transparent text-text-secondary hover:bg-surface-hover'
-                              }`}
-                >
-                  Password
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAuthMode('keypair')}
-                  className={`flex-1 py-1 rounded-md text-[11px] font-semibold transition-all duration-100 border-none cursor-pointer
-                              ${authMode === 'keypair'
-                                ? 'bg-brand-500 text-white shadow-sm'
-                                : 'bg-transparent text-text-secondary hover:bg-surface-hover'
-                              }`}
-                >
-                  SSH Private Key
-                </button>
+                {(['password', 'keypair'] as const).map((am) => (
+                  <button
+                    key={am}
+                    type="button"
+                    onClick={() => setAuthMode(am)}
+                    className={`flex-1 py-1 rounded-md text-[11px] font-semibold transition-all duration-100 border-none cursor-pointer
+                                ${authMode === am ? 'bg-brand-500 text-white shadow-sm' : 'bg-transparent text-text-secondary hover:bg-surface-hover'}`}
+                  >
+                    {am === 'password' ? 'Password' : 'SSH Private Key'}
+                  </button>
+                ))}
               </div>
-            </div>
+            </Field>
           )}
 
-          {/* Password Auth */}
-          {(protocol !== 'sftp' || authMode === 'password') && (
-            <div className="text-left">
-              <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1.5">
-                {protocol === 's3' ? 'Secret Access Key' : 'Password'}
-              </label>
+          {/* Password / secret */}
+          {(mode !== 'sftp' || authMode === 'password') &&
+            !(isCloud && preset.protocol === 'gcs') &&
+            !(isDrive && !useAccessToken) && (
+            <Field
+              label={passwordLabel}
+              hint={
+                isDrive
+                  ? 'Access tokens expire (usually after an hour); signing in is recommended.'
+                  : isCloud && preset.protocol === 'azureblob'
+                  ? 'Or leave empty and use a SAS token under Advanced.'
+                  : isCloud && preset.id === 'aws'
+                    ? 'Leave both keys empty for public (anonymous) buckets.'
+                    : undefined
+              }
+            >
               <input
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full px-3 py-2 bg-surface-3 border border-border hover:border-border-hover rounded-lg text-xs text-text-primary
-                           placeholder:text-text-muted focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500/20
-                           transition-all duration-150"
+                autoComplete="new-password"
+                className={inputClass}
               />
+            </Field>
+          )}
+
+          {/* GCS service account */}
+          {isCloud && preset.protocol === 'gcs' && (
+            <div className="space-y-3 animate-fade-in">
+              <Field label="Service account key file" hint="Path to the JSON key downloaded from IAM → Service accounts → Keys.">
+                <input
+                  type="text"
+                  value={gcsKeyPath}
+                  onChange={(e) => setGcsKeyPath(e.target.value)}
+                  placeholder="C:\keys\my-project-1234.json"
+                  spellCheck={false}
+                  className={inputClass}
+                />
+              </Field>
+              <Field label="…or paste the key JSON">
+                <textarea
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder='{"type": "service_account", ...}'
+                  className={inputClass + ' h-20 font-mono text-[11px] resize-y'}
+                />
+              </Field>
+            </div>
+          )}
+
+          {/* WebDAV token */}
+          {mode === 'webdav' && (
+            <Field label="Bearer token (optional)" hint="For servers that use token instead of password authentication.">
+              <input
+                type="password"
+                value={webdavToken}
+                onChange={(e) => setWebdavToken(e.target.value)}
+                className={inputClass}
+              />
+            </Field>
+          )}
+
+          {/* Advanced cloud options */}
+          {isCloud && (
+            <div className="border border-border rounded-lg bg-surface-2/50 text-left">
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="w-full flex items-center gap-1.5 px-3 py-2 bg-transparent border-none cursor-pointer text-[11px] font-extrabold text-text-secondary uppercase tracking-wider"
+              >
+                {showAdvanced ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                Advanced
+              </button>
+              {showAdvanced && (
+                <div className="grid grid-cols-2 gap-3 px-3 pb-3 pt-1 border-t border-border animate-fade-in">
+                  <div className="col-span-2">
+                    <Field
+                      label={isDrive ? 'Root folder (optional)' : 'Root prefix (optional)'}
+                      hint={
+                        isDrive
+                          ? 'Open a folder of the drive as the top level, e.g. Backups/2026.'
+                          : 'Open a sub-folder of the bucket as the top level, e.g. backups/2026.'
+                      }
+                    >
+                      <input
+                        type="text"
+                        value={rootPrefix}
+                        onChange={(e) => setRootPrefix(e.target.value)}
+                        placeholder="folder/sub-folder"
+                        spellCheck={false}
+                        className={inputClass}
+                      />
+                    </Field>
+                  </div>
+                  {preset.protocol === 's3' && (
+                    <Field label="Addressing style">
+                      <select
+                        value={addressing}
+                        onChange={(e) => setAddressing(e.target.value as typeof addressing)}
+                        className={inputClass}
+                      >
+                        <option value="auto">Default{preset.addressing ? ` (${preset.addressing})` : ''}</option>
+                        <option value="path">Path-style (endpoint/bucket)</option>
+                        <option value="virtual">Virtual-hosted (bucket.endpoint)</option>
+                      </select>
+                    </Field>
+                  )}
+                  {!isDrive && (
+                  <Field label="Parallel parts" hint="Concurrent multipart upload parts (1–16).">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={concurrency}
+                      onChange={(e) => setConcurrency(e.target.value.replace(/[^0-9]/g, ''))}
+                      className={inputClass}
+                    />
+                  </Field>
+                  )}
+                  {isDrive && (
+                    <>
+                      <div className="col-span-2">
+                        <Field
+                          label={needsClientId ? 'OAuth client ID' : 'OAuth client ID (optional)'}
+                          hint={
+                            driveClient?.client_id
+                              ? 'Empty = the app saved in FilePilot.'
+                              : driveClient?.builtin
+                                ? 'Empty = FilePilot’s built-in app.'
+                                : 'Register an app for FilePilot with the provider (see the README), then paste its client ID.'
+                          }
+                        >
+                          <input
+                            type="text"
+                            value={oauthClientId}
+                            onChange={(e) => setOauthClientId(e.target.value)}
+                            placeholder={driveClient?.client_id ?? (preset.protocol === 'googledrive' ? '….apps.googleusercontent.com' : '')}
+                            spellCheck={false}
+                            className={inputClass}
+                          />
+                        </Field>
+                        {preset.docsUrl && (
+                          <button
+                            type="button"
+                            onClick={() => openUrl(preset.docsUrl!).catch(() => {})}
+                            className="mt-1 p-0 bg-transparent border-none cursor-pointer text-[11px] text-brand-500 hover:underline"
+                          >
+                            Open the {preset.label} developer console
+                          </button>
+                        )}
+                      </div>
+                      {preset.protocol !== 'onedrive' && (
+                        <div className="col-span-2">
+                          <Field
+                            label="Client secret"
+                            hint={
+                              preset.protocol === 'googledrive'
+                                ? 'Google issues one for desktop apps too; it is required.'
+                                : 'Optional: sign-in uses PKCE.'
+                            }
+                          >
+                            <input
+                              type="password"
+                              value={oauthClientSecret}
+                              onChange={(e) => setOauthClientSecret(e.target.value)}
+                              disabled={!oauthClientId.trim()}
+                              className={inputClass + ' disabled:opacity-50'}
+                            />
+                          </Field>
+                        </div>
+                      )}
+                      {preset.protocol === 'onedrive' && (
+                        <div className="col-span-2">
+                          <Field label="Tenant" hint="common (default), organizations, consumers, or your directory ID.">
+                            <input
+                              type="text"
+                              value={msTenant}
+                              onChange={(e) => setMsTenant(e.target.value)}
+                              placeholder={driveClient?.tenant || 'common'}
+                              spellCheck={false}
+                              className={inputClass}
+                            />
+                          </Field>
+                        </div>
+                      )}
+                      {oauthClientId.trim() && (
+                        <label className="col-span-2 flex items-center gap-2 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={rememberClient}
+                            onChange={(e) => setRememberClient(e.target.checked)}
+                            className="rounded border-border text-brand-500 focus:ring-brand-500/30"
+                          />
+                          <span className="text-[11px] text-text-secondary">Use this app for all {preset.label} connections</span>
+                        </label>
+                      )}
+                      <label className="col-span-2 flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={useAccessToken}
+                          onChange={(e) => {
+                            setUseAccessToken(e.target.checked);
+                            setPassword('');
+                            setDriveAccount(null);
+                          }}
+                          className="rounded border-border text-brand-500 focus:ring-brand-500/30"
+                        />
+                        <span className="text-[11px] text-text-secondary">Use an access token instead of signing in</span>
+                      </label>
+                    </>
+                  )}
+                  {preset.storageClasses && (
+                    <Field label="Storage class for uploads">
+                      <select value={storageClass} onChange={(e) => setStorageClass(e.target.value)} className={inputClass}>
+                        <option value="">Bucket default</option>
+                        {preset.storageClasses.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </Field>
+                  )}
+                  {preset.sse && (
+                    <Field label="Server-side encryption">
+                      <select value={sse} onChange={(e) => setSse(e.target.value)} className={inputClass}>
+                        <option value="">Bucket default</option>
+                        {preset.sse.map((o) => (
+                          <option key={o.value} value={o.value}>{o.label}</option>
+                        ))}
+                      </select>
+                    </Field>
+                  )}
+                  {(sse === 'aws:kms' || sse === 'KMS') && (
+                    <div className="col-span-2">
+                      <Field label="KMS key ID (optional)" hint="Empty = the provider-managed key.">
+                        <input
+                          type="text"
+                          value={kmsKeyId}
+                          onChange={(e) => setKmsKeyId(e.target.value)}
+                          spellCheck={false}
+                          className={inputClass}
+                        />
+                      </Field>
+                    </div>
+                  )}
+                  {preset.protocol === 's3' && (
+                    <div className="col-span-2">
+                      <Field label="Session token (optional)" hint="For temporary STS / SSO credentials.">
+                        <input
+                          type="password"
+                          value={sessionToken}
+                          onChange={(e) => setSessionToken(e.target.value)}
+                          className={inputClass}
+                        />
+                      </Field>
+                    </div>
+                  )}
+                  {preset.protocol === 'azureblob' && (
+                    <div className="col-span-2">
+                      <Field label="SAS token (optional)" hint="Used instead of the account key.">
+                        <input
+                          type="password"
+                          value={azureSas}
+                          onChange={(e) => setAzureSas(e.target.value)}
+                          placeholder="sv=2024-…&sig=…"
+                          className={inputClass}
+                        />
+                      </Field>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
           {/* SSH Private Key Auth */}
-          {protocol === 'sftp' && authMode === 'keypair' && (
+          {mode === 'sftp' && authMode === 'keypair' && (
             <div className="space-y-3.5 animate-fade-in text-left">
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider">
+                  <label className="block text-[11px] font-bold text-text-secondary uppercase tracking-wider">
                     SSH Private Key
                   </label>
-                  <div className="flex gap-2 text-[9px] font-bold">
+                  <div className="flex gap-2 text-[11px] font-bold">
                     <button
                       type="button"
                       onClick={() => setKeyInputType('file')}
@@ -389,13 +1140,13 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
                 {keyInputType === 'file' ? (
                   <div className="flex items-center gap-2">
                     <label className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 border border-dashed border-border hover:border-brand-500 hover:bg-surface-hover rounded-lg cursor-pointer transition-colors text-text-secondary hover:text-text-primary">
-                      <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                      <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4"/></svg>
                       <span className="font-semibold text-xs truncate max-w-[200px]">
                         {privateKeyFilename || "Choose PEM/PPK Key File"}
                       </span>
                       <input
                         type="file"
-                        onChange={handleFileChange}
+                        onChange={readFileInto(setPrivateKey, setPrivateKeyFilename)}
                         className="hidden"
                       />
                     </label>
@@ -405,7 +1156,7 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
                     value={privateKey}
                     onChange={(e) => setPrivateKey(e.target.value)}
                     placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."
-                    className="w-full h-24 px-3 py-2 bg-surface-3 border border-border hover:border-border-hover rounded-lg text-[10.5px] font-mono text-text-primary
+                    className="w-full h-24 px-3 py-2 bg-surface-3 border border-border hover:border-border-hover rounded-lg text-[11px] font-mono text-text-primary
                                placeholder:text-text-muted focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500/20
                                transition-all duration-150 resize-y"
                   />
@@ -413,7 +1164,7 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1.5">
+                <label className="block text-[11px] font-bold text-text-secondary uppercase tracking-wider mb-1.5">
                   Private Key Passphrase (Optional)
                 </label>
                 <input
@@ -430,7 +1181,7 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
           )}
 
           {/* Bastion / Jump Server Collapsible Form */}
-          {protocol === 'sftp' && (
+          {mode === 'sftp' && (
             <div className="border border-border rounded-lg p-3 bg-surface-2/50 space-y-3 text-left">
               <label className="flex items-center gap-2 cursor-pointer select-none">
                 <input
@@ -439,14 +1190,14 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
                   onChange={(e) => setJumpEnabled(e.target.checked)}
                   className="rounded border-border text-brand-500 focus:ring-brand-500/30"
                 />
-                <span className="text-[10px] font-extrabold text-text-secondary uppercase tracking-wider">Use SSH Bastion / Jump Server</span>
+                <span className="text-[11px] font-extrabold text-text-secondary uppercase tracking-wider">Use SSH Bastion / Jump Server</span>
               </label>
 
               {jumpEnabled && (
                 <div className="space-y-3 pt-2.5 border-t border-border animate-fade-in">
                   <div className="flex gap-2">
                     <div className="flex-1">
-                      <label className="block text-[9px] font-bold text-text-secondary uppercase tracking-wider mb-1">
+                      <label className="block text-[11px] font-bold text-text-secondary uppercase tracking-wider mb-1">
                         Bastion Host
                       </label>
                       <input
@@ -458,7 +1209,7 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
                       />
                     </div>
                     <div className="w-16">
-                      <label className="block text-[9px] font-bold text-text-secondary uppercase tracking-wider mb-1">
+                      <label className="block text-[11px] font-bold text-text-secondary uppercase tracking-wider mb-1">
                         Port
                       </label>
                       <input
@@ -472,7 +1223,7 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
 
                   <div className="flex gap-2">
                     <div className="flex-1">
-                      <label className="block text-[9px] font-bold text-text-secondary uppercase tracking-wider mb-1">
+                      <label className="block text-[11px] font-bold text-text-secondary uppercase tracking-wider mb-1">
                         Bastion Username
                       </label>
                       <input
@@ -484,7 +1235,7 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
                       />
                     </div>
                     <div className="flex-1">
-                      <label className="block text-[9px] font-bold text-text-secondary uppercase tracking-wider mb-1">
+                      <label className="block text-[11px] font-bold text-text-secondary uppercase tracking-wider mb-1">
                         Auth Mode
                       </label>
                       <select
@@ -500,7 +1251,7 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
 
                   {jumpAuthMode === 'password' ? (
                     <div>
-                      <label className="block text-[9px] font-bold text-text-secondary uppercase tracking-wider mb-1">
+                      <label className="block text-[11px] font-bold text-text-secondary uppercase tracking-wider mb-1">
                         Bastion Password
                       </label>
                       <input
@@ -514,10 +1265,10 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
                   ) : (
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
-                        <label className="block text-[9px] font-bold text-text-secondary uppercase tracking-wider">
+                        <label className="block text-[11px] font-bold text-text-secondary uppercase tracking-wider">
                           Bastion Private Key
                         </label>
-                        <div className="flex gap-2 text-[8px] font-bold">
+                        <div className="flex gap-2 text-[11px] font-bold">
                           <button
                             type="button"
                             onClick={() => setJumpKeyInputType('file')}
@@ -537,13 +1288,13 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
 
                       {jumpKeyInputType === 'file' ? (
                         <label className="flex items-center justify-center gap-1.5 px-3 py-2 border border-dashed border-border hover:border-brand-500 hover:bg-surface-hover rounded-lg cursor-pointer transition-colors text-text-secondary hover:text-text-primary">
-                          <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                          <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4"/></svg>
                           <span className="font-semibold text-xs truncate max-w-[200px]">
                             {jumpPrivateKeyFilename || "Choose PEM/PPK Key"}
                           </span>
                           <input
                             type="file"
-                            onChange={handleJumpFileChange}
+                            onChange={readFileInto(setJumpPrivateKey, setJumpPrivateKeyFilename)}
                             className="hidden"
                           />
                         </label>
@@ -552,7 +1303,7 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
                           value={jumpPrivateKey}
                           onChange={(e) => setJumpPrivateKey(e.target.value)}
                           placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."
-                          className="w-full h-20 px-2.5 py-1.5 bg-surface-3 border border-border hover:border-border-hover rounded-lg text-[10.5px] font-mono text-text-primary resize-y focus:outline-none focus:border-brand-500"
+                          className="w-full h-20 px-2.5 py-1.5 bg-surface-3 border border-border hover:border-border-hover rounded-lg text-[11px] font-mono text-text-primary resize-y focus:outline-none focus:border-brand-500"
                         />
                       )}
                     </div>
@@ -563,6 +1314,20 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
           )}
 
           {/* Save as profile */}
+          {isEdit ? (
+            <div className="space-y-1 pt-1 text-left">
+              <label className={labelClass}>Connection name</label>
+              <input
+                type="text"
+                value={profileName}
+                onChange={(e) => setProfileName(e.target.value)}
+                className={inputClass}
+              />
+              <p className="text-[11px] text-text-muted">
+                Leave password and key fields empty to keep the saved ones.
+              </p>
+            </div>
+          ) : (
           <div className="space-y-2 pt-1 text-left">
             <label className="flex items-center gap-2 cursor-pointer select-none">
               <input
@@ -585,6 +1350,7 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
               />
             )}
           </div>
+          )}
 
           {/* Error */}
           {connectionError && (
@@ -609,7 +1375,7 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
             <button
               type="button"
               onClick={() => setShowSetupMaster(true)}
-              className="mr-auto text-[10px] text-brand-500 hover:text-brand-600 font-bold cursor-pointer border-none bg-transparent"
+              className="mr-auto text-[11px] text-brand-500 hover:text-brand-600 font-bold cursor-pointer border-none bg-transparent"
             >
               Enable Master Password
             </button>
@@ -617,7 +1383,7 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
           <button
             type="button"
             onClick={handleTestConnection}
-            disabled={!host || isConnecting || isTesting}
+            disabled={(!isDrive && !host) || isConnecting || isTesting}
             className="px-3 py-1.5 rounded-lg text-xs font-bold text-brand-500 hover:bg-brand-500/10 disabled:opacity-30 disabled:pointer-events-none transition-colors duration-100 border-none bg-transparent cursor-pointer flex items-center gap-1.5"
           >
             {isTesting ? (
@@ -636,10 +1402,20 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
           >
             Cancel
           </button>
+          {isEdit && (
+            <button
+              type="button"
+              onClick={() => handleSaveEdit(false)}
+              disabled={saving || (!isDrive && !host)}
+              className="px-4 py-1.5 rounded-lg text-xs font-bold border border-border text-text-primary hover:bg-surface-hover disabled:opacity-50 transition-colors duration-100 bg-transparent cursor-pointer"
+            >
+              Save
+            </button>
+          )}
           <button
             type="button"
-            onClick={handleConnect}
-            disabled={!host || isConnecting}
+            onClick={isEdit ? () => handleSaveEdit(true) : handleConnect}
+            disabled={(!isDrive && !host) || isConnecting || saving}
             className="flex items-center gap-1.5 px-5 py-1.5 rounded-lg text-xs font-bold
                        bg-brand-500 hover:bg-brand-600 text-white
                        disabled:opacity-50 disabled:cursor-not-allowed
@@ -650,6 +1426,8 @@ export function ConnectionModal({ onClose }: ConnectionModalProps) {
                 <Loader2 size={12} className="animate-spin" />
                 Connecting…
               </>
+            ) : isEdit ? (
+              'Save & connect'
             ) : (
               'Connect'
             )}

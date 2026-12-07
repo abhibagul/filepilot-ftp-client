@@ -8,6 +8,19 @@ interface ImagePreviewModalProps {
   connectionId: string;
   filePath: string;
   fileName: string;
+  fileSize?: number | null;
+}
+
+/** Larger images are not loaded into memory for a preview. */
+const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
+
+function imageMime(ext: string): string {
+  switch (ext) {
+    case 'svg': return 'image/svg+xml';
+    case 'jpg': return 'image/jpeg';
+    case 'ico': return 'image/x-icon';
+    default: return `image/${ext}`;
+  }
 }
 
 export function ImagePreviewModal({
@@ -16,6 +29,7 @@ export function ImagePreviewModal({
   connectionId,
   filePath,
   fileName,
+  fileSize,
 }: ImagePreviewModalProps) {
   const [loading, setLoading] = useState(true);
   const [src, setSrc] = useState<string | null>(null);
@@ -26,24 +40,35 @@ export function ImagePreviewModal({
     setLoading(true);
     setError(null);
     setSrc(null);
+    if (fileSize != null && fileSize > MAX_IMAGE_BYTES) {
+      setError(`The image is too large to preview (${Math.round(fileSize / 1024 / 1024)} MB).`);
+      setLoading(false);
+      return;
+    }
 
+    // Ignore a result that arrives after the modal closed or switched file.
+    let cancelled = false;
     api.readFileBinary(connectionId, filePath)
       .then((base64Data) => {
+        if (cancelled) return;
         const ext = fileName.split('.').pop()?.toLowerCase() || 'png';
-        const mime = ext === 'svg' ? 'image/svg+xml' : `image/${ext}`;
-        setSrc(`data:${mime};base64,${base64Data}`);
+        setSrc(`data:${imageMime(ext)};base64,${base64Data}`);
         setLoading(false);
       })
       .catch((err) => {
+        if (cancelled) return;
         setError(String(err));
         setLoading(false);
       });
-  }, [isOpen, connectionId, filePath, fileName]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, connectionId, filePath, fileName, fileSize]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
       <div className="flex flex-col max-w-4xl w-full max-h-[90vh] bg-surface-1 border border-border rounded-xl overflow-hidden shadow-2xl animate-scale-in">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 bg-surface-2 border-b border-border shrink-0">
@@ -53,7 +78,7 @@ export function ImagePreviewModal({
               <span className="truncate">{fileName}</span>
             </h3>
           </div>
-          <button
+          <button aria-label="Close"
             onClick={onClose}
             className="p-1 rounded-md hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
           >
@@ -71,7 +96,7 @@ export function ImagePreviewModal({
           ) : error ? (
             <div className="text-center p-6">
               <span className="text-xs text-accent-red block font-semibold mb-1">Failed to load image</span>
-              <span className="text-[10px] text-text-muted block max-w-sm">{error}</span>
+              <span className="text-[11px] text-text-muted block max-w-sm">{error}</span>
             </div>
           ) : (
             <img

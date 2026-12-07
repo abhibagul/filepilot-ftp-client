@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { RefreshCw, HardDrive, Server, Eye, Search, X, ChevronDown } from 'lucide-react';
-import { Breadcrumbs } from './Breadcrumbs';
+import { PathBar } from './PathBar';
+import { NotConnected } from './NotConnected';
 import { FileList } from './FileList';
 import type { RemoteEntry } from '../../types/file';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
@@ -78,7 +79,6 @@ export function FileBrowser({
   const setShowPreview = icon === 'local' ? setShowLocalPreview : setShowRemotePreview;
 
   const [drives, setDrives] = useState<string[]>([]);
-  const [inputPath, setInputPath] = useState(path);
   const [filterText, setFilterText] = useState('');
 
   const selectedEntry = selectedPaths.size === 1
@@ -86,7 +86,6 @@ export function FileBrowser({
     : null;
 
   useEffect(() => {
-    setInputPath(path);
     // Clear filter on navigate
     setFilterText('');
   }, [path]);
@@ -115,11 +114,13 @@ export function FileBrowser({
   return (
     <div
       onClick={() => setActivePane(icon)}
+      data-pane={icon}
+      data-focused={isFocused ? 'true' : undefined}
       className="flex flex-col h-full bg-surface-1 overflow-hidden transition-colors duration-150"
     >
       {/* Header */}
-      <div className={`flex items-center gap-2 px-3 py-2 border-b shrink-0 relative transition-colors duration-150 ${
-        isFocused ? 'bg-brand-600/[0.02] border-brand-500/30' : 'bg-surface-2 border-border'
+      <div className={`flex items-center gap-1.5 px-2 py-1.5 border-b shrink-0 relative transition-colors duration-150 ${
+        isFocused ? 'bg-surface-2 border-brand-500/30' : 'bg-surface-2 border-border'
       }`}>
         {/* Glow top indicator stripe for focused pane */}
         {isFocused && <div className="absolute top-0 left-0 right-0 h-0.5 bg-[#00b857] shadow-[0_1px_4px_rgba(0,184,87,0.4)]" />}
@@ -131,35 +132,35 @@ export function FileBrowser({
                 loadActiveConns();
               }
             }}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#001721] hover:bg-[#002534] border border-[#113243] hover:border-[#00b857]/40 text-white text-[10px] font-bold cursor-pointer transition-all active:scale-98"
+            className="flex items-center gap-1.5 h-7 px-2 rounded-md bg-surface-1/60 hover:bg-surface-hover border border-border hover:border-brand-500/40 text-text-primary text-[11px] font-semibold cursor-pointer transition-all"
           >
             {currentConnId ? (
               <>
                 <Server size={11} className="text-brand-400" />
-                <span className="max-w-[100px] truncate text-slate-200">
+                <span className="max-w-[100px] truncate text-text-primary">
                   {activeConnections.find(c => c.connection_id === currentConnId)?.host || 'Remote Site'}
                 </span>
               </>
             ) : (
               <>
                 <HardDrive size={11} className={isFocused ? 'text-brand-400' : 'text-accent-cyan'} />
-                <span className="text-slate-200">Local Drive</span>
+                <span className="text-text-primary">{icon === 'remote' ? 'Not connected' : 'This computer'}</span>
               </>
             )}
-            <ChevronDown size={8} className="text-slate-400 shrink-0" />
+            <ChevronDown size={8} className="text-text-secondary shrink-0" />
           </button>
 
           {showConnDropdown && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setShowConnDropdown(false)} />
-              <div className="absolute left-0 top-full mt-1.5 w-48 bg-[#001e2b] border border-[#113243] rounded-lg shadow-xl p-1 z-50 text-left text-[10px] animate-fade-in">
-                <div className="px-2 py-1 text-[8px] uppercase tracking-wider text-slate-500 font-bold border-b border-[#113243]/50 mb-1">
+              <div className="absolute left-0 top-full mt-1.5 w-48 bg-surface-2 border border-border rounded-lg shadow-xl p-1 z-50 text-left text-[11px] animate-fade-in">
+                <div className="px-2 py-1 text-[11px] uppercase tracking-wider text-text-muted font-bold border-b border-border/50 mb-1">
                   Switch Connection
                 </div>
                 
                 <button
                   onClick={() => handleSelectConnection(null)}
-                  className="w-full text-left px-2 py-1.5 rounded hover:bg-[#002a3a] text-white font-semibold flex items-center gap-1.5 cursor-pointer border-none bg-transparent"
+                  className="w-full text-left px-2 py-1.5 rounded hover:bg-surface-hover text-text-primary font-semibold flex items-center gap-1.5 cursor-pointer border-none bg-transparent"
                 >
                   <HardDrive size={10} className="text-accent-cyan" />
                   <span>Local Drive</span>
@@ -170,29 +171,47 @@ export function FileBrowser({
                   const isSelected = currentConnId === c.connection_id;
 
                   return (
+                    <div key={c.connection_id} className="flex items-center gap-0.5 mt-0.5">
                     <button
-                      key={c.connection_id}
                       disabled={isOppositeActive && !isSelected}
                       onClick={() => handleSelectConnection(c.connection_id, c.host)}
-                      className={`w-full text-left px-2 py-1.5 rounded font-semibold flex items-center justify-between gap-1.5 border-none bg-transparent mt-0.5
+                      className={`flex-1 min-w-0 text-left px-2 py-1.5 rounded font-semibold flex items-center justify-between gap-1.5 border-none bg-transparent
                         ${isOppositeActive && !isSelected
-                          ? 'text-slate-650 cursor-not-allowed opacity-40'
-                          : 'hover:bg-[#002a3a] text-white cursor-pointer'
+                          ? 'text-text-muted cursor-not-allowed opacity-40'
+                          : 'hover:bg-surface-hover text-text-primary cursor-pointer'
                         }`}
                       title={isOppositeActive ? `${c.host} (Active on opposite pane)` : `Switch to ${c.host}`}
                     >
                       <div className="flex items-center gap-1.5 truncate">
-                        <Server size={10} className={isSelected ? 'text-brand-400' : 'text-slate-400'} />
+                        <Server size={10} className={isSelected ? 'text-brand-400' : 'text-text-secondary'} />
                         <span className="truncate">{c.host}</span>
                       </div>
                       {isOppositeActive && !isSelected ? (
-                        <span className="text-[7px] text-red-400 font-bold uppercase shrink-0">In Use</span>
+                        <span className="text-[11px] text-red-400 font-bold uppercase shrink-0">In Use</span>
                       ) : (
-                        <span className="text-[7px] bg-brand-500/10 text-brand-400 px-1 rounded uppercase font-mono shrink-0">
+                        <span className="text-[11px] bg-brand-500/10 text-brand-400 px-1 rounded uppercase font-mono shrink-0">
                           {c.protocol}
                         </span>
                       )}
                     </button>
+                    {/* Close a connection that is no longer needed (switching
+                        keeps the previous one open so you can switch back). */}
+                    {!isOppositeActive && (
+                      <button
+                        type="button"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await useConnectionStore.getState().disconnect(c.connection_id).catch(() => {});
+                          loadActiveConns();
+                        }}
+                        title={`Disconnect ${c.host}`}
+                        aria-label={`Disconnect ${c.host}`}
+                        className="p-1 rounded text-text-muted hover:text-accent-red hover:bg-surface-hover border-none bg-transparent cursor-pointer shrink-0"
+                      >
+                        <X size={10} />
+                      </button>
+                    )}
+                    </div>
                   );
                 })}
               </div>
@@ -201,9 +220,53 @@ export function FileBrowser({
           
         </div>
 
-        <div className="flex-1 min-w-0">
-          <Breadcrumbs path={path} onNavigate={onNavigate} />
-        </div>
+        {!(icon === 'remote' && !rightConnectionId) && (
+          <>
+        {/* Windows Drive Selector (Outside for local pane symmetry) */}
+          {icon === 'local' && !leftConnectionId && drives.length > 1 && (
+            <div className="relative shrink-0 flex items-center">
+              <select
+                value={currentDrive}
+                onChange={(e) => onNavigate(e.target.value)}
+                aria-label="Drive"
+                className="appearance-none h-7 bg-surface-1/60 hover:bg-surface-hover text-text-primary text-[11px] font-semibold rounded-md pl-2 pr-5 border border-border focus:outline-none cursor-pointer"
+              >
+                {drives.map((d) => (
+                  <option key={d} value={d}>
+                    {d.substring(0, 2)}
+                  </option>
+                ))}
+              </select>
+              <div className="absolute right-1.5 pointer-events-none text-text-muted">
+                <ChevronDown size={10} />
+              </div>
+            </div>
+          )}
+  
+            <PathBar path={path} onNavigate={onNavigate} placeholder={icon === 'local' ? 'Local path' : 'Remote path'} />
+        {/* Right: Search / Filter input */}
+          <div className="w-28 lg:w-40 h-7 flex items-center gap-1.5 bg-surface-1/60 border border-border rounded-md px-2 focus-within:border-brand-500/60 shrink min-w-[80px]">
+            <Search size={11} className="text-text-muted shrink-0" />
+            <input
+              type="text"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              placeholder="Filter"
+              aria-label="Filter files in this folder"
+              className="flex-1 bg-transparent border-none text-text-primary text-xs focus:outline-none"
+            />
+            {filterText && (
+              <button aria-label="Clear filter" title="Clear filter"
+                onClick={() => setFilterText('')}
+                className="text-[11px] text-text-muted hover:text-accent-red font-bold cursor-pointer border-none bg-transparent flex items-center"
+              >
+                <X size={10} />
+              </button>
+            )}
+          </div>
+          </>
+        )}
+        {icon === 'remote' && !rightConnectionId && <div className="flex-1" />}
 
         <button
           onClick={() => setShowPreview(!showPreview)}
@@ -251,73 +314,11 @@ export function FileBrowser({
         );
       })()}
 
-      {/* Sub-Header Row: Combined Path Address & Search Filter */}
-      <div className="flex items-center gap-3 px-3 py-2 bg-surface-2/40 border-b border-border text-xs shrink-0 flex-nowrap">
-        {/* Windows Drive Selector (Outside for local pane symmetry) */}
-        {icon === 'local' && !leftConnectionId && drives.length > 1 && (
-          <div className="relative shrink-0 flex items-center">
-            <select
-              value={currentDrive}
-              onChange={(e) => onNavigate(e.target.value)}
-              className="appearance-none bg-surface-3 hover:bg-surface-hover text-text-primary text-[10px] font-extrabold rounded-lg pl-2.5 pr-6 py-1 border border-border focus:outline-none cursor-pointer text-center"
-            >
-              {drives.map((d) => (
-                <option key={d} value={d}>
-                  {d.substring(0, 2)}
-                </option>
-              ))}
-            </select>
-            <div className="absolute right-2 pointer-events-none text-text-muted">
-              <ChevronDown size={10} />
-            </div>
-          </div>
-        )}
-
-        {/* Left: Editable Path Input */}
-        <div className="flex-1 flex items-center gap-2 bg-surface-3 border border-border rounded-lg px-2.5 py-1 focus-within:border-[#00b857]/50">
-          {icon === 'local' ? (
-            <HardDrive size={11} className="text-text-muted shrink-0" />
-          ) : (
-            <Server size={11} className="text-text-muted shrink-0" />
-          )}
-
-          <input
-            type="text"
-            value={inputPath}
-            onChange={(e) => setInputPath(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                onNavigate(inputPath);
-              }
-            }}
-            placeholder={icon === 'local' ? "Local path..." : "Remote path..."}
-            className="flex-1 bg-transparent border-none text-text-primary text-xs focus:outline-none font-mono"
-          />
-        </div>
-
-        {/* Right: Search / Filter input */}
-        <div className="w-[160px] sm:w-[200px] flex items-center gap-1.5 bg-surface-3 border border-border rounded-lg px-2.5 py-1 focus-within:border-[#00b857]/50 shrink-0">
-          <Search size={11} className="text-text-muted shrink-0" />
-          <input
-            type="text"
-            value={filterText}
-            onChange={(e) => setFilterText(e.target.value)}
-            placeholder="Filter files..."
-            className="flex-1 bg-transparent border-none text-text-primary text-xs focus:outline-none"
-          />
-          {filterText && (
-            <button
-              onClick={() => setFilterText('')}
-              className="text-[10px] text-text-muted hover:text-accent-red font-bold cursor-pointer border-none bg-transparent flex items-center"
-            >
-              <X size={10} />
-            </button>
-          )}
-        </div>
-      </div>
-
       {/* File list & Preview sidebar */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {icon === 'remote' && !rightConnectionId ? (
+          <NotConnected />
+        ) : (
         <div className="flex-1 flex flex-col min-h-0 min-w-0">
           <FileList
             pane={icon}
@@ -329,10 +330,11 @@ export function FileBrowser({
             filterText={filterText}
           />
         </div>
+        )}
         {showPreview && selectedEntry && (
           <PreviewSidebar
             entry={selectedEntry}
-            connectionId={icon === 'local' ? 'local' : (activeConnection?.connection_id || '')}
+            connectionId={icon === 'local' ? (leftConnectionId || 'local') : (activeConnection?.connection_id || '')}
             onClose={() => setShowPreview(false)}
           />
         )}

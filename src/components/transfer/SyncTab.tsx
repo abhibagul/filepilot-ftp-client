@@ -1,23 +1,33 @@
-import { useState, useEffect } from 'react';
-import { 
-  Play, 
-  RefreshCw, 
-  FolderSync, 
-  ArrowUpRight, 
-  ArrowDownLeft, 
-  FileCode, 
-  Folder, 
-  ArrowRight,
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowUpRight,
+  ArrowDownLeft,
+  ArrowLeftRight,
+  FolderOpen,
+  FolderSync,
+  Loader2,
+  Play,
+  RefreshCw,
   ShieldAlert,
-  Sliders,
-  AlertCircle,
-  X
+  Trash2,
+  AlertTriangle,
+  GitCompare,
 } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
+import { useModalStore } from '../../stores/modalStore';
+import { useToastStore } from '../../stores/toastStore';
+import { waitForTransfer } from '../../stores/transferStore';
 import { formatBytes } from '../../lib/formatters';
-import { invoke } from '@tauri-apps/api/core';
 import * as api from '../../lib/tauri-api';
+import { FolderPicker } from '../layout/FolderPicker';
+import { DiffViewerModal } from '../file-browser/DiffViewerModal';
+
+type Action = 'upload' | 'download' | 'delete_local' | 'delete_remote' | 'conflict' | 'in_sync';
+type Direction = 'two-way' | 'upload' | 'download';
+/** What to do with a conflicting file. */
+type Choice = 'upload' | 'download' | 'keep_both' | 'skip';
 
 interface SyncDifference {
   name: string;
@@ -25,566 +35,587 @@ interface SyncDifference {
   local_path: string;
   remote_path: string;
   size: number;
-  action: 'upload' | 'download' | 'in_sync' | 'conflict';
+  local_size?: number | null;
+  remote_size?: number | null;
+  local_mtime?: string | null;
+  remote_mtime?: string | null;
+  action: Action;
   reason: string;
 }
 
+const REASONS: Record<string, string> = {
+  missing_remote: 'Only on this computer',
+  missing_local: 'Only on the server',
+  newer_local: 'Changed on this computer',
+  newer_remote: 'Changed on the server',
+  size_mismatch: 'Different size',
+  conflict: 'Changed on both sides',
+  deleted_local: 'Deleted on this computer',
+  deleted_remote: 'Deleted on the server',
+  not_in_source: 'Not in the source',
+};
+
+const DEFAULT_EXCLUDE = 'node_modules, .git, .DS_Store, Thumbs.db, desktop.ini';
+
+const inputCls =
+  'h-8 px-2.5 bg-surface-1 border border-border rounded-md text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:border-brand-500';
+const btnCls =
+  'inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-border bg-surface-1 hover:bg-surface-hover text-xs text-text-primary cursor-pointer disabled:opacity-50';
+
+function when(iso?: string | null) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+}
+
 export function SyncTab() {
-  const { localPath, remotePath } = useFileSystemStore();
+  const { localPath, remotePath, leftConnectionId } = useFileSystemStore();
   const activeConnection = useConnectionStore((s) => s.activeConnection);
+  const sessions = useConnectionStore((s) => s.sessions);
+  const profiles = useConnectionStore((s) => s.profiles);
+  const confirm = useModalStore((s) => s.confirm);
+  const toast = useToastStore((s) => s.addToast);
 
-  const [localDir, setLocalDir] = useState(localPath);
+  const [localDir, setLocalDir] = useState(leftConnectionId ? '' : localPath);
   const [remoteDir, setRemoteDir] = useState(remotePath);
-  const [direction, setDirection] = useState<'upload' | 'download' | 'two-way'>('two-way');
-  const [ignorePatterns, setIgnorePatterns] = useState('node_modules, .git, .DS_Store, dist');
-  
-  const [differences, setDifferences] = useState<SyncDifference[]>([]);
-  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
+  const [direction, setDirection] = useState<Direction>('two-way');
+  const [mirror, setMirror] = useState(false);
+  const [exclude, setExclude] = useState(() => localStorage.getItem('filepilot_sync_exclude') ?? DEFAULT_EXCLUDE);
+
+  const [differences, setDifferences] = useState<SyncDifference[] | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [choices, setChoices] = useState<Record<string, Choice>>({});
+  const [filter, setFilter] = useState<Action | 'all'>('all');
   const [loading, setLoading] = useState(false);
+  const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [picker, setPicker] = useState<'local' | 'remote' | null>(null);
+  const [diffItem, setDiffItem] = useState<SyncDifference | null>(null);
 
-  const [currentConflictIndex, setCurrentConflictIndex] = useState(0);
-  const [conflictModalOpen, setConflictModalOpen] = useState(false);
-  const [conflictsList, setConflictsList] = useState<any[]>([]);
-  const [localSnippet, setLocalSnippet] = useState<string>('');
-  const [remoteSnippet, setRemoteSnippet] = useState<string>('');
+  const connId = activeConnection?.connection_id ?? null;
+  const serverName = useMemo(() => {
+    if (!activeConnection) return '';
+    const pid = sessions[activeConnection.connection_id]?.profileId;
+    return profiles.find((p) => p.id === pid)?.name || activeConnection.host;
+  }, [activeConnection, sessions, profiles]);
 
+  // Follow the panes until the user starts typing their own folders.
   useEffect(() => {
-    if (conflictModalOpen && conflictsList.length > 0) {
-      const fetchSnippets = async () => {
-        const item = conflictsList[currentConflictIndex];
-        setLocalSnippet('Loading local snippet...');
-        setRemoteSnippet('Loading remote snippet...');
-        
-        const isText = /\.(txt|json|js|ts|html|css|md|yaml|yml)$/i.test(item.name);
-        if (isText && item.size < 500 * 1024) {
-          try {
-            const localContent = await api.readFileContent('local', item.local_path);
-            setLocalSnippet(localContent.slice(0, 1000));
-          } catch (e) {
-            setLocalSnippet('Unable to load local snippet');
-          }
-          try {
-            const remoteContent = await api.readFileContent(activeConnection?.connection_id || '', item.remote_path);
-            setRemoteSnippet(remoteContent.slice(0, 1000));
-          } catch (e) {
-            setRemoteSnippet('Unable to load remote snippet');
-          }
-        } else {
-          setLocalSnippet('Binary file or too large to preview');
-          setRemoteSnippet('Binary file or too large to preview');
-        }
-      };
-      fetchSnippets();
-    }
-  }, [conflictModalOpen, currentConflictIndex, conflictsList]);
-
-  // Sync inputs on directory changes in active panels
+    if (!leftConnectionId && differences === null) setLocalDir(localPath);
+  }, [localPath, leftConnectionId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    setLocalDir(localPath);
-  }, [localPath]);
-
+    if (differences === null) setRemoteDir(remotePath);
+  }, [remotePath]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A comparison of other folders / another server is stale.
   useEffect(() => {
-    setRemoteDir(remotePath);
-  }, [remotePath]);
+    setDifferences(null);
+  }, [connId]);
 
-  const handleAnalyze = async () => {
-    if (!activeConnection) {
-      setError('Please connect to a remote server before running folder synchronization.');
-      return;
-    }
+  const patterns = () =>
+    exclude
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const analyze = async () => {
+    if (!connId) return setError('Connect to a server in the right-hand pane first.');
+    if (!localDir.trim() || !remoteDir.trim()) return setError('Choose both folders.');
     setLoading(true);
     setError(null);
-    setDifferences([]);
-    setSelectedPaths(new Set());
-
+    localStorage.setItem('filepilot_sync_exclude', exclude);
     try {
-      const options = {
-        local_dir: localDir,
-        remote_dir: remoteDir,
-        connection_id: activeConnection.connection_id,
-        direction,
-        ignore_patterns: ignorePatterns.split(',').map((s) => s.trim()).filter((s) => s.length > 0),
-      };
-
-      // Call Rust backend comparison
-      const results = await invoke<SyncDifference[]>('compare_directories', { options });
-      
-      // Filter out identical items to keep output clean and actionable
-      const diffOnly = results.filter((r) => r.action !== 'in_sync');
-      setDifferences(diffOnly);
-      
-      // Select all differences by default
-      setSelectedPaths(new Set(diffOnly.map((d) => d.path)));
-    } catch (err: any) {
-      setError(err.toString());
+      const results = await invoke<SyncDifference[]>('compare_directories', {
+        options: {
+          local_dir: localDir.trim(),
+          remote_dir: remoteDir.trim(),
+          connection_id: connId,
+          direction,
+          ignore_patterns: patterns(),
+          mirror_deletes: direction !== 'two-way' && mirror,
+        },
+      });
+      const diffs = results.filter((r) => r.action !== 'in_sync').sort((a, b) => a.path.localeCompare(b.path));
+      setDifferences(diffs);
+      setFilter('all');
+      setChoices({});
+      // Everything is selected except conflicts, which need a decision.
+      setSelected(new Set(diffs.filter((d) => d.action !== 'conflict').map((d) => d.path)));
+    } catch (err) {
+      setError(String(err));
+      setDifferences(null);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleToggleSelect = (path: string) => {
-    const next = new Set(selectedPaths);
-    if (next.has(path)) {
-      next.delete(path);
-    } else {
-      next.add(path);
+  const counts = useMemo(() => {
+    const c: Record<string, number> = {};
+    for (const d of differences ?? []) c[d.action] = (c[d.action] ?? 0) + 1;
+    return c;
+  }, [differences]);
+  const visible = (differences ?? []).filter((d) => filter === 'all' || d.action === filter);
+
+  const toggle = (path: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+
+  const chooseConflict = (path: string, choice: Choice) => {
+    setChoices((c) => ({ ...c, [path]: choice }));
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (choice === 'skip') next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
+
+  /** What a selected row will do. */
+  const effective = (d: SyncDifference): Choice | 'delete_local' | 'delete_remote' | null => {
+    if (d.action === 'conflict') return choices[d.path] ?? null;
+    if (d.action === 'upload' || d.action === 'download' || d.action === 'delete_local' || d.action === 'delete_remote') return d.action;
+    return null;
+  };
+
+  const run = async () => {
+    if (!differences || !connId) return;
+    const chosen = differences.filter((d) => selected.has(d.path));
+    const plan = chosen.map((d) => ({ d, op: effective(d) })).filter((x) => x.op && x.op !== 'skip');
+    const undecided = chosen.filter((d) => d.action === 'conflict' && !choices[d.path]).length;
+    if (undecided) return setError(`Choose what to do with ${undecided} conflicting file(s) first, or untick them.`);
+    if (plan.length === 0) return;
+
+    const delLocal = plan.filter((x) => x.op === 'delete_local');
+    const delRemote = plan.filter((x) => x.op === 'delete_remote');
+    if (delLocal.length || delRemote.length) {
+      const parts = [];
+      if (delLocal.length) parts.push(`${delLocal.length} file(s) on this computer`);
+      if (delRemote.length) parts.push(`${delRemote.length} file(s) on ${serverName}`);
+      const ok = await confirm(
+        'Delete files?',
+        `This sync deletes ${parts.join(' and ')}. Deleted files cannot be recovered from FilePilot. Continue?`
+      );
+      if (!ok) return;
     }
-    setSelectedPaths(next);
-  };
 
-  const handleSelectAll = () => {
-    setSelectedPaths(new Set(differences.map((d) => d.path)));
-  };
+    setRunning(true);
+    setError(null);
+    const failures: string[] = [];
+    const parentOf = (p: string) => {
+      const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+      return i > 0 ? p.slice(0, i) : '';
+    };
 
-  const handleSelectNone = () => {
-    setSelectedPaths(new Set());
-  };
-
-  const handleResolveConflict = async (resolution: 'keep_local' | 'keep_remote' | 'keep_both' | 'skip') => {
-    const item = conflictsList[currentConflictIndex];
-    
-    if (resolution === 'keep_local') {
-      item.action = 'upload';
-    } else if (resolution === 'keep_remote') {
-      item.action = 'download';
-    } else if (resolution === 'keep_both') {
+    // "Keep both": move the server copy aside, then upload ours.
+    for (const x of plan.filter((x) => x.op === 'keep_both')) {
+      const p = x.d.remote_path;
+      const dot = p.lastIndexOf('.');
+      const slash = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const renamed = dot > slash ? `${p.slice(0, dot)} (server ${stamp})${p.slice(dot)}` : `${p} (server ${stamp})`;
       try {
-        const timestamp = Date.now();
-        const extIndex = item.remote_path.lastIndexOf('.');
-        let renamedPath = `${item.remote_path}.conflict-${timestamp}`;
-        if (extIndex !== -1) {
-          renamedPath = `${item.remote_path.slice(0, extIndex)}.conflict-${timestamp}${item.remote_path.slice(extIndex)}`;
-        }
-        await api.renameEntry(activeConnection?.connection_id || '', item.remote_path, renamedPath);
-        item.action = 'upload';
+        await api.renameEntry(connId, p, renamed);
+        x.op = 'upload';
       } catch (e) {
-        console.error('Failed to rename remote file for keep_both:', e);
-        item.action = 'upload';
+        failures.push(`${x.d.path}: could not keep the server copy (${e}); skipped`);
+        x.op = 'skip';
       }
-    } else if (resolution === 'skip') {
-      item.action = 'in_sync';
     }
 
-    try {
-      const list = await invoke<any[]>('get_unresolved_conflicts');
-      const dbConflict = list.find((c) => c.file_path === item.path);
-      if (dbConflict) {
-        await invoke('resolve_conflict', { conflictId: dbConflict.id, resolution });
-      }
-    } catch (dbErr) {
-      console.warn('DB conflict resolve error:', dbErr);
+    const uploads = plan.filter((x) => x.op === 'upload').map((x) => x.d);
+    const downloads = plan.filter((x) => x.op === 'download').map((x) => x.d);
+
+    // The single-file transfers do not create missing parent folders.
+    const rootRemote = remoteDir.replace(/\/+$/, '');
+    const remoteDirs = new Set(uploads.map((d) => parentOf(d.remote_path)).filter((d) => d && d !== rootRemote));
+    for (const dir of Array.from(remoteDirs).sort((a, b) => a.length - b.length)) {
+      await api.createDirectory(connId, dir, true).catch(() => {});
+    }
+    const localDirs = new Set(downloads.map((d) => parentOf(d.local_path)).filter(Boolean));
+    for (const dir of Array.from(localDirs).sort((a, b) => a.length - b.length)) {
+      await api.createDirectory('local', dir, true).catch(() => {});
     }
 
-    if (currentConflictIndex < conflictsList.length - 1) {
-      setCurrentConflictIndex(currentConflictIndex + 1);
+    const started: { id: string; d: SyncDifference }[] = [];
+    for (const d of uploads) {
+      try {
+        started.push({ id: await api.uploadFile(connId, d.local_path, d.remote_path), d });
+      } catch (err) {
+        failures.push(`${d.path}: ${err}`);
+      }
+    }
+    for (const d of downloads) {
+      try {
+        started.push({ id: await api.downloadFile(connId, d.remote_path, d.local_path), d });
+      } catch (err) {
+        failures.push(`${d.path}: ${err}`);
+      }
+    }
+    let deleted = 0;
+    for (const x of [...delLocal, ...delRemote]) {
+      try {
+        if (x.op === 'delete_local') await api.deleteEntry('local', x.d.local_path, false);
+        else await api.deleteEntry(connId, x.d.remote_path, false);
+        deleted++;
+      } catch (err) {
+        failures.push(`${x.d.path}: could not delete (${err})`);
+      }
+    }
+
+    // Once the transfers finish, remember both copies' state so the next
+    // compare knows they are in sync (and which side changes later).
+    const syncedLocalDir = localDir.trim();
+    const syncedRemoteDir = remoteDir.trim();
+    void Promise.all(started.map(({ id, d }) => waitForTransfer(id).then((t) => (t.status === 'completed' ? d : null)))).then(
+      (done) => {
+        const files = done
+          .filter((d): d is SyncDifference => d !== null)
+          .map((d) => ({ path: d.path, local_path: d.local_path, remote_path: d.remote_path }));
+        if (files.length === 0) return;
+        invoke('record_synced_files', {
+          localDir: syncedLocalDir,
+          remoteDir: syncedRemoteDir,
+          connectionId: connId,
+          files,
+        }).catch((err) => console.warn('Could not record the sync state:', err));
+      }
+    );
+
+    setRunning(false);
+    setDifferences(null);
+    setSelected(new Set());
+    const summary = [
+      uploads.length && `${uploads.length} upload(s)`,
+      downloads.length && `${downloads.length} download(s)`,
+      deleted && `${deleted} deletion(s)`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    if (failures.length) {
+      setError(`${summary || 'Nothing'} started; ${failures.length} problem(s):\n${failures.join('\n')}`);
     } else {
-      setConflictModalOpen(false);
-      setTimeout(handleRunSync, 100);
+      toast(`Sync started: ${summary}. Follow the transfers under Queue.`, 'success');
     }
   };
 
-  const handleRunSync = async () => {
-    if (selectedPaths.size === 0 || !activeConnection) return;
-
-    const toSync = differences.filter((d) => selectedPaths.has(d.path));
-    
-    const conflicts = toSync.filter((d) => d.action === 'conflict');
-    if (conflicts.length > 0 && !conflictModalOpen) {
-      setConflictsList(conflicts);
-      setCurrentConflictIndex(0);
-      setConflictModalOpen(true);
-      return;
-    }
-
-    const uploads = toSync.filter((d) => d.action === 'upload').map((d) => ({
-      name: d.name,
-      path: d.local_path,
-      size: d.size,
-    }));
-    const downloads = toSync.filter((d) => d.action === 'download').map((d) => ({
-      name: d.name,
-      path: d.remote_path,
-      size: d.size,
-    }));
-
-    if (uploads.length > 0) {
-      window.dispatchEvent(new CustomEvent('trigger-transfer-queue', {
-        detail: { isUpload: true, files: uploads }
-      }));
-    }
-
-    if (downloads.length > 0) {
-      window.dispatchEvent(new CustomEvent('trigger-transfer-queue', {
-        detail: { isUpload: false, files: downloads }
-      }));
-    }
-
-    setDifferences([]);
-    setSelectedPaths(new Set());
-    alert(`Enqueued ${uploads.length} upload(s) and ${downloads.length} download(s) to the Transfer Queue.`);
+  const actionPill = (d: SyncDifference) => {
+    const map: Record<Action, [string, string, typeof ArrowUpRight]> = {
+      upload: ['Upload', 'text-emerald-400 bg-emerald-500/10 border-emerald-500/25', ArrowUpRight],
+      download: ['Download', 'text-cyan-400 bg-cyan-500/10 border-cyan-500/25', ArrowDownLeft],
+      delete_local: ['Delete here', 'text-red-400 bg-red-500/10 border-red-500/25', Trash2],
+      delete_remote: ['Delete on server', 'text-red-400 bg-red-500/10 border-red-500/25', Trash2],
+      conflict: ['Conflict', 'text-amber-400 bg-amber-500/10 border-amber-500/25', AlertTriangle],
+      in_sync: ['In sync', 'text-text-muted bg-surface-3 border-border', ArrowLeftRight],
+    };
+    const [label, cls, Icon] = map[d.action];
+    return (
+      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap ${cls}`}>
+        <Icon size={11} /> {label}
+      </span>
+    );
   };
 
-  const getReasonBadge = (reason: string) => {
-    switch (reason) {
-      case 'missing_remote':
-        return (
-          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-red-500/10 border border-red-500/20 text-red-400 text-[9px] font-bold">
-            Missing Remote
-          </span>
-        );
-      case 'missing_local':
-        return (
-          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-[9px] font-bold">
-            Missing Local
-          </span>
-        );
-      case 'newer_local':
-        return (
-          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] font-bold">
-            Newer Local
-          </span>
-        );
-      case 'newer_remote':
-        return (
-          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 text-[9px] font-bold">
-            Newer Remote
-          </span>
-        );
-      case 'size_mismatch':
-        return (
-          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-[9px] font-bold">
-            Size Mismatch
-          </span>
-        );
-      default:
-        return (
-          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-slate-500/10 border border-slate-500/20 text-slate-400 text-[9px] font-bold">
-            Unknown Difference
-          </span>
-        );
-    }
-  };
+  const sideInfo = (size?: number | null, mtime?: string | null) =>
+    size == null ? <span className="text-text-muted">—</span> : (
+      <span>
+        {formatBytes(size)}
+        <span className="text-text-muted"> · {when(mtime)}</span>
+      </span>
+    );
+
+  const isText = (name: string) => /\.(txt|md|json|ya?ml|toml|xml|html?|css|s?css|less|js|jsx|ts|tsx|py|rb|php|go|rs|java|c|h|cpp|sh|ini|conf|cfg|env|sql|csv)$/i.test(name);
+
+  const chip = (key: Action | 'all', label: string, n: number) =>
+    n > 0 || key === 'all' ? (
+      <button
+        key={key}
+        type="button"
+        onClick={() => setFilter(key)}
+        className={`h-6 px-2 rounded-full text-[11px] border cursor-pointer ${
+          filter === key ? 'bg-brand-500/15 border-brand-500 text-brand-400 font-semibold' : 'bg-surface-1 border-border text-text-secondary'
+        }`}
+      >
+        {label} {n}
+      </button>
+    ) : null;
+
+  const selectedCount = (differences ?? []).filter((d) => selected.has(d.path)).length;
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#050b14] overflow-hidden text-xs text-text-primary">
-      
-      {/* Configuration Header Card */}
-      <div className="bg-[#001e2b] border-b border-slate-800 px-4 py-3 shrink-0 flex flex-col gap-3">
-        
-        {/* Row 1: Source & Destination Paths */}
-        <div className="grid grid-cols-1 md:grid-cols-7 items-center gap-3">
-          {/* Local folder path card */}
-          <div className="md:col-span-3 flex flex-col gap-1">
-            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1 select-none">
-              <Folder size={11} className="text-brand-400" /> Local Directory (Source)
-            </span>
-            <input
-              type="text"
-              value={localDir}
-              onChange={(e) => setLocalDir(e.target.value)}
-              className="w-full px-3 py-1.5 bg-[#001721] border border-slate-800 hover:border-slate-700 focus:border-[#00b857] rounded-lg text-xs text-slate-200 focus:outline-none font-mono transition-all"
-              placeholder="e.g. C:\workspace\project"
-            />
-          </div>
-
-          {/* Sync indicator */}
-          <div className="md:col-span-1 flex items-center justify-center pt-4 select-none">
-            <div className="p-1.5 rounded-full bg-slate-800/40 text-slate-500 border border-slate-800">
-              <ArrowRight size={14} className="rotate-0 md:rotate-0" />
-            </div>
-          </div>
-
-          {/* Remote folder path card */}
-          <div className="md:col-span-3 flex flex-col gap-1">
-            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1 select-none">
-              <FolderSync size={11} className="text-[#00b857]" /> Remote Directory (Destination)
-            </span>
-            <input
-              type="text"
-              value={remoteDir}
-              onChange={(e) => setRemoteDir(e.target.value)}
-              className="w-full px-3 py-1.5 bg-[#001721] border border-slate-800 hover:border-slate-700 focus:border-[#00b857] rounded-lg text-xs text-slate-200 focus:outline-none font-mono transition-all"
-              placeholder="e.g. /var/www/html"
-            />
-          </div>
-        </div>
-
-        {/* Row 2: Sync Settings, Exclude & Action Buttons */}
-        <div className="flex items-center justify-between gap-4 flex-wrap border-t border-slate-800/60 pt-3 select-none">
-          <div className="flex items-center gap-4 flex-wrap">
-            {/* Direction */}
-            <div className="flex items-center gap-2">
-              <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
-                <Sliders size={11} /> Direction:
-              </span>
-              <select
-                value={direction}
-                onChange={(e: any) => setDirection(e.target.value)}
-                className="bg-[#001721] hover:bg-slate-800 text-slate-200 text-[11px] font-bold rounded-lg px-2.5 py-1 border border-slate-800 focus:outline-none cursor-pointer transition-colors"
-              >
-                <option value="two-way">Two-Way Sync (Newer Wins)</option>
-                <option value="upload">Upload Mirror (Overwrite Remote)</option>
-                <option value="download">Download Mirror (Overwrite Local)</option>
-              </select>
-            </div>
-
-            {/* Excludes */}
-            <div className="flex items-center gap-2">
-              <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Exclude Files:</span>
+    <div className="w-full h-full flex flex-col overflow-hidden text-xs text-text-primary text-left">
+      <div className="px-4 py-3 border-b border-border bg-surface-2 space-y-2.5 shrink-0">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+          <div className="space-y-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">This computer</span>
+            <div className="flex gap-1.5">
               <input
-                type="text"
-                value={ignorePatterns}
-                onChange={(e) => setIgnorePatterns(e.target.value)}
-                className="w-48 px-2.5 py-1 bg-[#001721] border border-slate-800 rounded-lg text-[10px] text-slate-200 focus:outline-none focus:border-[#00b857] font-mono"
-                placeholder="e.g. .git, node_modules"
+                value={localDir}
+                onChange={(e) => setLocalDir(e.target.value)}
+                placeholder="C:\\projects\\site"
+                aria-label="Folder on this computer"
+                className={`${inputCls} flex-1 min-w-0 font-mono`}
               />
+              <button type="button" onClick={() => setPicker('local')} className={btnCls} aria-label="Browse this computer">
+                <FolderOpen size={12} />
+              </button>
             </div>
           </div>
-
-          {/* Action buttons */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleAnalyze}
-              disabled={loading || !activeConnection}
-              className="px-4 py-1 bg-[#001721] hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-slate-300 hover:text-white text-[11px] font-bold rounded-lg cursor-pointer transition-all flex items-center gap-1.5 disabled:opacity-40"
-            >
-              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-              <span>{loading ? 'Analyzing...' : 'Scan Folders'}</span>
-            </button>
-
-            {differences.length > 0 && (
+          <div className="space-y-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted truncate block">
+              {activeConnection ? `Server · ${serverName}` : 'Server (not connected)'}
+            </span>
+            <div className="flex gap-1.5">
+              <input
+                value={remoteDir}
+                onChange={(e) => setRemoteDir(e.target.value)}
+                placeholder="/var/www/site"
+                disabled={!activeConnection}
+                aria-label="Folder on the server"
+                className={`${inputCls} flex-1 min-w-0 font-mono disabled:opacity-50`}
+              />
               <button
-                onClick={handleRunSync}
-                className="px-4 py-1 bg-[#00b857] hover:bg-[#009b46] text-white text-[11px] font-bold rounded-lg cursor-pointer border-none shadow-md shadow-[#00b857]/10 hover:shadow-[#00b857]/20 transition-all flex items-center gap-1.5 animate-scale-in"
+                type="button"
+                onClick={() => setPicker('remote')}
+                disabled={!activeConnection}
+                className={btnCls}
+                aria-label="Browse the server"
               >
-                <Play size={11} />
-                <span>Execute Sync ({selectedPaths.size})</span>
+                <FolderOpen size={12} />
               </button>
-            )}
+            </div>
           </div>
         </div>
+
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="inline-flex rounded-md border border-border overflow-hidden" role="radiogroup" aria-label="Sync direction">
+            {(
+              [
+                ['two-way', 'Two-way', ArrowLeftRight],
+                ['upload', 'Upload only', ArrowUpRight],
+                ['download', 'Download only', ArrowDownLeft],
+              ] as [Direction, string, typeof ArrowUpRight][]
+            ).map(([d, label, Icon]) => (
+              <button
+                key={d}
+                type="button"
+                role="radio"
+                aria-checked={direction === d}
+                onClick={() => {
+                  setDirection(d);
+                  setDifferences(null);
+                }}
+                className={`inline-flex items-center gap-1 h-7 px-2.5 text-xs border-none cursor-pointer ${
+                  direction === d ? 'bg-brand-500 text-white font-semibold' : 'bg-surface-1 text-text-secondary hover:text-text-primary'
+                }`}
+              >
+                <Icon size={12} /> {label}
+              </button>
+            ))}
+          </div>
+          {direction !== 'two-way' && (
+            <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer" title="Make the destination an exact copy of the source">
+              <input
+                type="checkbox"
+                checked={mirror}
+                onChange={(e) => {
+                  setMirror(e.target.checked);
+                  setDifferences(null);
+                }}
+                className="accent-[#00b857]"
+              />
+              Also delete files that are not in the {direction === 'upload' ? 'local folder' : 'server folder'}
+            </label>
+          )}
+          <label className="inline-flex items-center gap-1.5 text-xs flex-1 min-w-[260px]">
+            <span className="text-text-secondary shrink-0">Leave out</span>
+            <input
+              value={exclude}
+              onChange={(e) => setExclude(e.target.value)}
+              placeholder="node_modules, .git, *.tmp"
+              title="Names or patterns, separated by commas: *.log matches any .log file; /build only the build folder at the top"
+              className={`${inputCls} h-7 flex-1 min-w-0 font-mono`}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={analyze}
+            disabled={loading || running || !activeConnection}
+            className="inline-flex items-center gap-1.5 h-7 px-3 rounded-md bg-brand-500 hover:bg-brand-400 text-white text-xs font-semibold border-none cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+            {loading ? 'Comparing…' : 'Compare'}
+          </button>
+        </div>
+        <p className="text-[11px] text-text-muted">
+          {direction === 'two-way'
+            ? 'Copies changes in both directions. Files deleted on one side since the last sync are offered for deletion on the other; files changed on both sides are shown as conflicts.'
+            : direction === 'upload'
+              ? `Makes the server folder match this computer${mirror ? ', including deletions' : '. Nothing is deleted'}.`
+              : `Makes the local folder match the server${mirror ? ', including deletions' : '. Nothing is deleted'}.`}
+        </p>
       </div>
 
-      {/* Checklist and Differences List Area */}
-      <div className="flex-1 overflow-auto p-4 flex flex-col min-h-0">
+      <div className="flex-1 min-h-0 flex flex-col p-3 gap-2 overflow-hidden">
         {error && (
-          <div className="flex items-start gap-2.5 p-3.5 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 max-w-2xl mx-auto w-full select-text animate-fade-in text-left">
-            <ShieldAlert size={16} className="shrink-0 mt-0.5 text-red-500" />
-            <div className="flex flex-col gap-1">
-              <span className="font-bold text-xs uppercase tracking-wider">Synchronization Error</span>
-              <span className="text-[11px] leading-relaxed">{error}</span>
-            </div>
+          <div className="flex items-start gap-2 p-2.5 rounded-md bg-accent-red/10 border border-accent-red/30 text-accent-red select-text">
+            <ShieldAlert size={14} className="shrink-0 mt-0.5" />
+            <span className="text-xs whitespace-pre-wrap">{error}</span>
           </div>
         )}
 
-        {!error && differences.length === 0 && !loading && (
-          <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-500 select-none py-12">
-            <div className="p-4 rounded-2xl bg-[#001721] text-[#00b857] border border-slate-800">
-              <FolderSync size={32} />
-            </div>
-            <div className="text-center max-w-sm">
-              <h3 className="text-xs font-bold text-white uppercase tracking-wider mb-1">
-                {activeConnection ? 'Directories in Sync' : 'No Connection Active'}
-              </h3>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                {activeConnection 
-                  ? 'Local and remote directories are fully synchronized. Scan directories to check again.' 
-                  : 'Establish a remote FTP, SFTP, or S3 connection first to synchronize directory structures.'
-                }
+        {differences === null ? (
+          !error && (
+            <div className="flex-1 flex flex-col items-center justify-center gap-2 text-center">
+              <FolderSync size={28} className="text-text-muted opacity-40" />
+              <p className="text-xs text-text-primary font-medium">
+                {activeConnection ? 'Compare the two folders to see what is different' : 'Connect to a server to sync a folder with it'}
+              </p>
+              <p className="text-[11px] text-text-muted max-w-md">
+                Nothing changes until you review the list and choose Sync.
               </p>
             </div>
-            {activeConnection && (
-              <button
-                onClick={handleAnalyze}
-                className="mt-2 px-3 py-1.5 rounded-lg bg-[#00b857] hover:bg-[#009b46] text-white font-bold text-[10px] cursor-pointer transition-all border-none"
-              >
-                Scan Folders Now
-              </button>
-            )}
+          )
+        ) : differences.length === 0 ? (
+          <div className="flex-1 flex flex-col items-center justify-center gap-2 text-center">
+            <FolderSync size={28} className="text-accent-green" />
+            <p className="text-xs text-text-primary font-medium">The folders are in sync</p>
           </div>
-        )}
-
-        {/* Sync table layout */}
-        {!error && differences.length > 0 && (
-          <div className="flex-1 flex flex-col gap-3 min-h-0 animate-fade-in">
-            {/* Selection actions bar */}
-            <div className="flex items-center justify-between select-none shrink-0">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                  Select items to sync ({selectedPaths.size} of {differences.length} checked)
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
+        ) : (
+          <>
+            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+              {chip('all', 'All', differences.length)}
+              {chip('upload', 'Upload', counts.upload ?? 0)}
+              {chip('download', 'Download', counts.download ?? 0)}
+              {chip('conflict', 'Conflicts', counts.conflict ?? 0)}
+              {chip('delete_local', 'Delete here', counts.delete_local ?? 0)}
+              {chip('delete_remote', 'Delete on server', counts.delete_remote ?? 0)}
+              <span className="ml-auto flex items-center gap-2">
                 <button
-                  onClick={handleSelectAll}
-                  className="px-2.5 py-1 rounded bg-slate-800/40 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 transition-colors font-bold text-[10px] cursor-pointer"
+                  type="button"
+                  className="text-[11px] text-brand-400 hover:underline bg-transparent border-none cursor-pointer"
+                  onClick={() => setSelected(new Set(differences.filter((d) => d.action !== 'conflict' || choices[d.path]).map((d) => d.path)))}
                 >
-                  Select All
+                  Select all
                 </button>
                 <button
-                  onClick={handleSelectNone}
-                  className="px-2.5 py-1 rounded bg-slate-800/40 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 transition-colors font-bold text-[10px] cursor-pointer"
+                  type="button"
+                  className="text-[11px] text-text-secondary hover:underline bg-transparent border-none cursor-pointer"
+                  onClick={() => setSelected(new Set())}
                 >
-                  Deselect All
+                  None
                 </button>
-              </div>
+                <button
+                  type="button"
+                  onClick={run}
+                  disabled={running || selectedCount === 0}
+                  className="inline-flex items-center gap-1.5 h-7 px-3 rounded-md bg-brand-500 hover:bg-brand-400 text-white text-xs font-semibold border-none cursor-pointer disabled:opacity-50"
+                >
+                  {running ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
+                  Sync {selectedCount} file{selectedCount !== 1 ? 's' : ''}
+                </button>
+              </span>
             </div>
 
-            {/* Checklist Table wrapper */}
-            <div className="flex-1 overflow-auto border border-slate-800/80 rounded-xl bg-[#001721]/30">
-              <table className="w-full text-left border-collapse min-w-[600px]">
-                <thead>
-                  <tr className="bg-[#001721] border-b border-slate-800 select-none sticky top-0 z-10 text-[9px] uppercase tracking-wider text-slate-400 font-bold">
-                    <th className="w-12 px-3 py-2 text-center">
-                      <input
-                        type="checkbox"
-                        checked={selectedPaths.size === differences.length}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            handleSelectAll();
-                          } else {
-                            handleSelectNone();
-                          }
-                        }}
-                        className="cursor-pointer accent-[#00b857] h-3.5 w-3.5"
-                      />
-                    </th>
-                    <th className="px-4 py-2">File Name</th>
-                    <th className="px-4 py-2">Relative File Path</th>
-                    <th className="w-28 px-4 py-2 text-center">Transfer Action</th>
-                    <th className="w-40 px-4 py-2">Comparison Reason</th>
-                    <th className="w-24 px-4 py-2 text-right">Size</th>
+            <div className="flex-1 overflow-auto rounded-md border border-border">
+              <table className="w-full border-collapse min-w-[760px]">
+                <thead className="sticky top-0 z-10 bg-surface-2">
+                  <tr className="text-[11px] uppercase tracking-wider text-text-muted text-left">
+                    <th className="w-9 px-2 py-1.5" />
+                    <th className="px-2 py-1.5 font-semibold">File</th>
+                    <th className="px-2 py-1.5 font-semibold w-36">Action</th>
+                    <th className="px-2 py-1.5 font-semibold w-48">This computer</th>
+                    <th className="px-2 py-1.5 font-semibold w-48">Server</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/40 font-sans">
-                  {differences.map((diff) => {
-                    const isChecked = selectedPaths.has(diff.path);
-                    return (
-                      <tr 
-                        key={diff.path} 
-                        className={`hover:bg-[#001721] group transition-colors ${isChecked ? 'bg-[#001721]/40' : ''}`}
-                      >
-                        <td className="px-3 py-2.5 text-center">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => handleToggleSelect(diff.path)}
-                            className="cursor-pointer accent-[#00b857] h-3.5 w-3.5"
-                          />
-                        </td>
-                        <td className="px-4 py-2.5 font-medium flex items-center gap-2 select-text">
-                          <FileCode size={13} className="text-[#00b857] shrink-0" />
-                          <span className="truncate max-w-[200px] text-text-primary">{diff.name}</span>
-                        </td>
-                        <td className="px-4 py-2.5 text-text-muted font-mono truncate max-w-[300px] select-text" title={diff.path}>
-                          {diff.path}
-                        </td>
-                        <td className="px-4 py-2.5 text-center select-none">
-                          {diff.action === 'upload' ? (
-                            <span className="inline-flex items-center gap-1 text-emerald-400 text-[10px] font-bold bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-                              <ArrowUpRight size={11} /> Upload
-                            </span>
-                          ) : diff.action === 'conflict' ? (
-                            <span className="inline-flex items-center gap-1 text-red-400 text-[10px] font-bold bg-red-500/10 px-2 py-0.5 rounded-full border border-red-500/20">
-                              <AlertCircle size={11} /> Conflict
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-cyan-400 text-[10px] font-bold bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-500/20">
-                              <ArrowDownLeft size={11} /> Download
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 select-none">{getReasonBadge(diff.reason)}</td>
-                        <td className="px-4 py-2.5 text-right font-mono text-text-muted select-text">{formatBytes(diff.size)}</td>
-                      </tr>
-                    );
-                  })}
+                <tbody className="divide-y divide-border">
+                  {visible.map((d) => (
+                    <tr key={d.path} className={selected.has(d.path) ? 'bg-surface-1' : ''}>
+                      <td className="px-2 py-1.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={selected.has(d.path)}
+                          disabled={d.action === 'conflict' && !choices[d.path]}
+                          onChange={() => toggle(d.path)}
+                          aria-label={`Sync ${d.path}`}
+                          className="accent-[#00b857]"
+                        />
+                      </td>
+                      <td className="px-2 py-1.5 min-w-0">
+                        <div className="font-mono text-text-primary truncate max-w-[420px]" title={d.path}>
+                          {d.path}
+                        </div>
+                        <div className="text-[11px] text-text-muted">{REASONS[d.reason] ?? d.reason}</div>
+                      </td>
+                      <td className="px-2 py-1.5">
+                        {d.action === 'conflict' ? (
+                          <div className="flex items-center gap-1">
+                            <select
+                              value={choices[d.path] ?? ''}
+                              onChange={(e) => chooseConflict(d.path, e.target.value as Choice)}
+                              aria-label={`Resolve conflict for ${d.path}`}
+                              className="h-6 px-1 bg-surface-1 border border-accent-amber/50 rounded text-[11px] text-text-primary"
+                            >
+                              <option value="" disabled>
+                                Choose…
+                              </option>
+                              <option value="upload">Upload mine</option>
+                              <option value="download">Download server’s</option>
+                              <option value="keep_both">Keep both</option>
+                              <option value="skip">Skip</option>
+                            </select>
+                            {isText(d.name) && (
+                              <button
+                                type="button"
+                                onClick={() => setDiffItem(d)}
+                                title="Compare the two copies"
+                                aria-label="Compare the two copies"
+                                className="p-1 rounded text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer"
+                              >
+                                <GitCompare size={12} />
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          actionPill(d)
+                        )}
+                      </td>
+                      <td className="px-2 py-1.5 text-[11px] whitespace-nowrap">{sideInfo(d.local_size, d.local_mtime)}</td>
+                      <td className="px-2 py-1.5 text-[11px] whitespace-nowrap">{sideInfo(d.remote_size, d.remote_mtime)}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
-          </div>
+          </>
         )}
       </div>
 
-      {/* Conflict Resolution Modal */}
-      {conflictModalOpen && conflictsList.length > 0 && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-4xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
-            <div className="p-6 border-b border-slate-800 flex justify-between items-center select-none">
-              <div>
-                <h3 className="font-extrabold text-white text-base">Conflict Resolution Required</h3>
-                <p className="text-[10px] text-slate-400 mt-0.5">
-                  File has been modified on both sides. Resolve conflict {currentConflictIndex + 1} of {conflictsList.length}.
-                </p>
-              </div>
-              <button onClick={() => setConflictModalOpen(false)} className="text-slate-400 hover:text-white border-none bg-transparent cursor-pointer">
-                <X size={18} />
-              </button>
-            </div>
-            
-            <div className="p-6 overflow-y-auto space-y-6 flex-1">
-              <div className="grid grid-cols-2 gap-4">
-                {/* Local Version */}
-                <div className="p-4 bg-slate-800/40 border border-slate-800 rounded-2xl space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                    <span className="font-bold text-xs text-emerald-400">Local Version</span>
-                    <span className="text-[10px] font-mono text-slate-400">{formatBytes(conflictsList[currentConflictIndex].size)}</span>
-                  </div>
-                  <div className="font-mono text-[10px] text-slate-300 break-all select-text">
-                    {conflictsList[currentConflictIndex].local_path}
-                  </div>
-                  <div className="border border-slate-800/80 bg-slate-950/60 rounded-xl p-3 h-48 overflow-auto font-mono text-[9px] text-slate-300 whitespace-pre-wrap select-text">
-                    {localSnippet}
-                  </div>
-                </div>
-
-                {/* Remote Version */}
-                <div className="p-4 bg-slate-800/40 border border-slate-800 rounded-2xl space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                    <span className="font-bold text-xs text-cyan-400">Remote Version</span>
-                    <span className="text-[10px] font-mono text-slate-400">{formatBytes(conflictsList[currentConflictIndex].size)}</span>
-                  </div>
-                  <div className="font-mono text-[10px] text-slate-300 break-all select-text">
-                    {conflictsList[currentConflictIndex].remote_path}
-                  </div>
-                  <div className="border border-slate-800/80 bg-slate-950/60 rounded-xl p-3 h-48 overflow-auto font-mono text-[9px] text-slate-300 whitespace-pre-wrap select-text">
-                    {remoteSnippet}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-6 border-t border-slate-800 bg-slate-950/40 flex items-center justify-between select-none">
-              <button
-                onClick={() => handleResolveConflict('skip')}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition-all border-none cursor-pointer"
-              >
-                Skip Syncing
-              </button>
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => handleResolveConflict('keep_remote')}
-                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition-all border-none cursor-pointer"
-                >
-                  Keep Remote
-                </button>
-                <button
-                  onClick={() => handleResolveConflict('keep_both')}
-                  className="px-4 py-2 rounded-xl bg-slate-600 hover:bg-slate-500 text-white text-xs font-bold transition-all border-none cursor-pointer"
-                >
-                  Keep Both (Rename)
-                </button>
-                <button
-                  onClick={() => handleResolveConflict('keep_local')}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all border-none cursor-pointer"
-                >
-                  Keep Local
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+      {picker && (
+        <FolderPicker
+          connectionId={picker === 'local' ? null : connId}
+          initialPath={picker === 'local' ? localDir : remoteDir}
+          title={picker === 'local' ? 'Choose the folder on this computer' : `Choose the folder on ${serverName}`}
+          onPick={(p) => {
+            if (picker === 'local') setLocalDir(p);
+            else setRemoteDir(p);
+            setDifferences(null);
+            setPicker(null);
+          }}
+          onClose={() => setPicker(null)}
+        />
+      )}
+      {diffItem && (
+        <DiffViewerModal
+          isOpen
+          onClose={() => setDiffItem(null)}
+          localFilePath={diffItem.local_path}
+          remoteFilePath={diffItem.remote_path}
+          fileName={diffItem.name}
+          localConnectionId="local"
+        />
       )}
     </div>
   );

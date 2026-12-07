@@ -7,6 +7,11 @@ interface SplitPaneProps {
   maxSize?: number;
   children: [React.ReactElement, React.ReactElement];
   onChange?: (size: number) => void;
+  /** Which pane `initialSize` sizes: the first (default) or the second
+   *  (e.g. a bottom panel that keeps its height when the window grows). */
+  anchor?: 'start' | 'end';
+  /** Remember the size across restarts under this localStorage key. */
+  storageKey?: string;
 }
 
 export const SplitPane: React.FC<SplitPaneProps> = ({
@@ -16,14 +21,18 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
   maxSize,
   children,
   onChange,
+  anchor = 'start',
+  storageKey,
 }) => {
-  const [size, setSize] = useState(initialSize);
+  const stored = storageKey ? Number(localStorage.getItem(storageKey)) : NaN;
+  const [size, setSize] = useState(Number.isFinite(stored) && stored > 0 ? stored : initialSize);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isDraggingRef = useRef(false);
 
   useEffect(() => {
+    if (storageKey && localStorage.getItem(storageKey)) return;
     setSize(initialSize);
-  }, [initialSize]);
+  }, [initialSize, storageKey]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -48,9 +57,11 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
         if (newSize < minPct) newSize = minPct;
         if (newSize > maxPct) newSize = maxPct;
       } else {
-        newSize = e.clientY - rect.top;
+        newSize = anchor === 'end' ? rect.bottom - e.clientY : e.clientY - rect.top;
         if (newSize < minSize) newSize = minSize;
         if (maxSize && newSize > maxSize) newSize = maxSize;
+        // Always leave room for the other pane.
+        if (newSize > rect.height - minSize) newSize = Math.max(minSize, rect.height - minSize);
       }
 
       setSize(newSize);
@@ -62,6 +73,7 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
     const handleMouseUp = () => {
       if (isDraggingRef.current) {
         isDraggingRef.current = false;
+        if (storageKey) localStorage.setItem(storageKey, String(Math.round(size)));
         document.body.style.cursor = '';
         document.body.style.userSelect = '';
       }
@@ -74,7 +86,7 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [size, direction, minSize, maxSize, onChange]);
+  }, [size, direction, minSize, maxSize, onChange, anchor, storageKey]);
 
   const [leftOrTop, rightOrBottom] = children;
 
@@ -86,17 +98,18 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
     overflow: 'hidden',
   };
 
-  const firstPaneStyle: React.CSSProperties =
+  const sizedStyle: React.CSSProperties =
     direction === 'horizontal'
       ? { width: `${size}%`, flexShrink: 0, minWidth: minSize }
       : { height: `${size}px`, flexShrink: 0, minHeight: minSize };
-
-  const secondPaneStyle: React.CSSProperties = {
+  const flexStyle: React.CSSProperties = {
     flex: 1,
     minWidth: direction === 'horizontal' ? minSize : undefined,
-    minHeight: direction === 'vertical' ? minSize : undefined,
+    minHeight: direction === 'vertical' ? minSize : 0,
     overflow: 'hidden',
   };
+  const firstPaneStyle = anchor === 'end' ? flexStyle : sizedStyle;
+  const secondPaneStyle = anchor === 'end' ? { ...sizedStyle, overflow: 'hidden' } : flexStyle;
 
   const dividerStyle: React.CSSProperties = {
     cursor: direction === 'horizontal' ? 'col-resize' : 'row-resize',

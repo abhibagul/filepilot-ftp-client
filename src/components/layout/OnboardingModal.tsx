@@ -9,8 +9,8 @@ interface Slide {
 
 const SLIDES: Slide[] = [
   {
-    title: 'Welcome to FilePilot Pro',
-    description: 'A state-of-the-art dual-pane desktop transfer client supporting SFTP, FTP, and FTPS protocols with full thread-safe non-blocking execution.',
+    title: 'Welcome to FilePilot',
+    description: 'A dual-pane file transfer client for SFTP, FTP/FTPS and WebDAV servers, S3-compatible and other cloud object storage (Alibaba OSS, Tencent COS, Huawei OBS, Google Cloud, Azure), and Google Drive, Dropbox and OneDrive.',
     icon: <AppWindow size={36} className="text-brand-400" />,
   },
   {
@@ -20,7 +20,7 @@ const SLIDES: Slide[] = [
   },
   {
     title: 'Drive Switchers & Path Input',
-    description: 'Switch Windows drives (C:\\, D:\\, E:\\) instantly or type a direct path in the "Local site" or "Remote site" input boxes and press Enter.',
+    description: 'Switch Windows drives (C:\\, D:\\, E:\\) instantly or type a path into the path box above either pane and press Enter.',
     icon: <Server size={36} className="text-accent-green" />,
   },
   {
@@ -70,7 +70,7 @@ export function OnboardingModal() {
   const slide = SLIDES[currentSlide];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
       <div className="relative flex flex-col w-full max-w-lg bg-surface-1 border border-border rounded-2xl overflow-hidden shadow-2xl p-6 text-center animate-fade-in">
         {/* Progress dots */}
         <div className="flex justify-center gap-1.5 mb-6">

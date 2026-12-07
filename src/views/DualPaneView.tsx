@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FileBrowser } from '../components/file-browser/FileBrowser';
 import { SplitPane } from '../components/layout/SplitPane';
-import { useFileSystemStore, getParentPath } from '../stores/fileSystemStore';
+import { useFileSystemStore, getParentPath, joinPath } from '../stores/fileSystemStore';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useModalStore } from '../stores/modalStore';
-import { useTransferStore } from '../stores/transferStore';
+import { useTransferStore, waitForTransfer } from '../stores/transferStore';
+import { useToastStore } from '../stores/toastStore';
 import type { RemoteEntry } from '../types/file';
 import { AlertTriangle, X, File, ArrowRight } from 'lucide-react';
 import * as api from '../lib/tauri-api';
@@ -51,22 +52,30 @@ export function DualPaneView() {
 
     if (!rightConnectionId && !leftConnectionId) return;
 
+    // Destination paths: the right pane is always remote; the left pane is
+    // the local disk unless it shows a connection too.
+    const remoteDest = (name: string) =>
+      remotePath === '.' || remotePath === '' ? name : joinPath(remotePath, name, false);
+    const leftDest = (name: string) =>
+      leftConnectionId && (localPath === '.' || localPath === '') ? name : joinPath(localPath, name, !leftConnectionId);
+
     if (!isOnline) {
+      // The offline queue replays plain uploads/downloads between the local
+      // disk and the right-hand server.
+      if (leftConnectionId || !rightConnectionId) {
+        useToastStore.getState().addToast('Offline: server-to-server transfers cannot be queued. Retry when back online.', 'warning', 6000);
+        return;
+      }
       const addToOfflineQueue = useTransferStore.getState().addToOfflineQueue;
-      const connId = isUpload ? (rightConnectionId || '') : (leftConnectionId || '');
       for (const f of files) {
         const finalName = f.renameDestName || f.name;
         if (isUpload) {
-          const dest = remotePath === '.' || remotePath === '' ? finalName : `${remotePath}/${finalName}`;
-          addToOfflineQueue(true, f.path, dest, connId);
+          addToOfflineQueue(true, f.path, remoteDest(finalName), rightConnectionId, f.size);
         } else {
-          const dest = leftConnectionId 
-            ? (localPath === '.' || localPath === '' ? finalName : `${localPath}/${finalName}`)
-            : `${localPath}\\${finalName}`;
-          addToOfflineQueue(false, dest, f.path, connId);
+          addToOfflineQueue(false, leftDest(finalName), f.path, rightConnectionId, f.size);
         }
       }
-      alert(`Offline: Enqueued ${files.length} transfer(s) to the offline sync queue.`);
+      useToastStore.getState().addToast(`Offline: queued ${files.length} transfer(s); they start when you are back online.`, 'info');
       return;
     }
 
@@ -74,13 +83,15 @@ export function DualPaneView() {
       if (isUpload) {
         for (const f of files) {
           const finalName = f.renameDestName || f.name;
-          const dest = remotePath === '.' || remotePath === '' ? finalName : `${remotePath}/${finalName}`;
-          
+          const dest = remoteDest(finalName);
+
           if (encryptionEnabled && encryptionPassword && !leftConnectionId) {
+            // Encrypt to a temp file, upload it, and remove it once the upload
+            // has finished (the transfer runs in the background).
             const tempEncPath = `${f.path}.tmp.enc`;
             await api.encryptFile(f.path, tempEncPath, encryptionPassword);
-            await api.migrateFolders(null, tempEncPath, rightConnectionId, `${dest}.enc`, false);
-            await api.deleteEntry('local', tempEncPath, false);
+            const id = await api.migrateFolders(null, tempEncPath, rightConnectionId, `${dest}.enc`, false);
+            void waitForTransfer(id).then(() => api.deleteEntry('local', tempEncPath, false).catch(() => {}));
           } else {
             await api.migrateFolders(leftConnectionId, f.path, rightConnectionId, dest, false);
           }
@@ -89,17 +100,26 @@ export function DualPaneView() {
       } else {
         for (const f of files) {
           const finalName = f.renameDestName || f.name;
-          // Determine local separator based on whether target is local
-          const dest = leftConnectionId 
-            ? (localPath === '.' || localPath === '' ? finalName : `${localPath}/${finalName}`)
-            : `${localPath}\\${finalName}`;
-          
+          const dest = leftDest(finalName);
+
           if (encryptionEnabled && encryptionPassword && !leftConnectionId && f.name.endsWith('.enc')) {
+            // Download to a temp file, then decrypt it once the download has
+            // actually finished (the transfer runs in the background).
             const tempDecPath = `${dest}.tmp.enc`;
-            await api.migrateFolders(rightConnectionId, f.path, null, tempDecPath, false);
             const finalLocalPath = dest.endsWith('.enc') ? dest.slice(0, -4) : dest;
-            await api.decryptFile(tempDecPath, finalLocalPath, encryptionPassword);
-            await api.deleteEntry('local', tempDecPath, false);
+            const id = await api.migrateFolders(rightConnectionId, f.path, null, tempDecPath, false);
+            void waitForTransfer(id).then(async (t) => {
+              try {
+                if (t.status === 'completed') {
+                  await api.decryptFile(tempDecPath, finalLocalPath, encryptionPassword);
+                  useFileSystemStore.getState().refreshLocal().catch(() => {});
+                }
+              } catch (err) {
+                useToastStore.getState().addToast(`Decrypting ${f.name} failed: ${err}`, 'error', 8000);
+              } finally {
+                await api.deleteEntry('local', tempDecPath, false).catch(() => {});
+              }
+            });
           } else {
             await api.migrateFolders(rightConnectionId, f.path, leftConnectionId, dest, false);
           }
@@ -107,7 +127,7 @@ export function DualPaneView() {
         console.log('Selected files added to migration queue successfully!');
       }
     } catch (err) {
-      alert('Transfer failed: ' + err);
+      useToastStore.getState().addToast('Transfer failed: ' + err, 'error', 8000);
     }
   };
 
@@ -256,39 +276,38 @@ export function DualPaneView() {
     };
   }, [dryRunActive, localEntries, remoteEntries, executeTransfer]);
 
-  // Sync active connection details to current tab metadata and list remote home '.'
+  // A connection made while this tab is focused belongs to this tab: adopt it
+  // and list its home folder. (Switching tabs only re-focuses the tab's own
+  // connection, which needs no reload.)
   useEffect(() => {
+    const fs = useFileSystemStore.getState();
+    const tab = fs.tabs.find((t) => t.id === fs.activeTabId);
+    if (!tab) return;
     if (activeConnection) {
+      if (tab.connectionId === activeConnection.connection_id) return;
+      const previous = tab.connectionId;
       updateTabConnection(activeConnection.connection_id, activeConnection.host);
-      navigateRemote(activeConnection.connection_id, '.');
-    } else {
+      const session = useConnectionStore.getState().sessions[activeConnection.connection_id];
+      navigateRemote(activeConnection.connection_id, session?.initialPath || '.');
+      // The tab's previous server is no longer shown anywhere: close it.
+      if (
+        previous &&
+        !useFileSystemStore
+          .getState()
+          .tabs.some((t) => t.connectionId === previous || t.leftConnectionId === previous)
+      ) {
+        useConnectionStore.getState().disconnect(previous).catch(() => {});
+      }
+    } else if (tab.connectionId) {
       updateTabConnection(null);
     }
   }, [activeConnection, navigateRemote, updateTabConnection]);
 
-  useEffect(() => {
-    const logDrag = (e: DragEvent) => {
-      // Avoid spamming log console with dragover
-      if (e.type !== 'dragover') {
-        console.log(`[GLOBAL DRAG] event: ${e.type}, target:`, e.target);
-      }
-    };
-    window.addEventListener('dragenter', logDrag);
-    window.addEventListener('dragover', logDrag);
-    window.addEventListener('dragleave', logDrag);
-    window.addEventListener('drop', logDrag);
-    return () => {
-      window.removeEventListener('dragenter', logDrag);
-      window.removeEventListener('dragover', logDrag);
-      window.removeEventListener('dragleave', logDrag);
-      window.removeEventListener('drop', logDrag);
-    };
-  }, []);
-
   const handleLocalOpen = useCallback((entry: RemoteEntry) => {
     if (entry.entry_type === 'directory') {
       if (entry.path === 'PARENT_DIR') {
-        const parent = getParentPath(localPath, true);
+        // The left pane may show a server, whose paths use "/".
+        const parent = getParentPath(localPath, !useFileSystemStore.getState().leftConnectionId);
         navigateLocal(parent);
       } else {
         navigateLocal(entry.path);
@@ -364,7 +383,7 @@ export function DualPaneView() {
 
       {/* Simulation Preview Dialog (Dry Run Mode) */}
       {simulationData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
           {/* Backdrop */}
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setSimulationData(null)} />
           
@@ -374,12 +393,12 @@ export function DualPaneView() {
               <span className="font-bold text-text-primary text-xs uppercase tracking-wider">
                 Transfer Simulation Preview
               </span>
-              <span className="text-[9px] bg-[#00b857]/10 text-[#00b857] px-2.5 py-0.5 rounded-full font-bold uppercase">
+              <span className="text-[11px] bg-[#00b857]/10 text-[#00b857] px-2.5 py-0.5 rounded-full font-bold uppercase">
                 {simulationData.isUpload ? 'Upload' : 'Download'}
               </span>
             </div>
 
-            <p className="text-text-secondary text-[10px] leading-relaxed">
+            <p className="text-text-secondary text-[11px] leading-relaxed">
               Previewing planned actions below. Overwrites will replace files on the target directory with local/remote sources.
             </p>
 
@@ -389,9 +408,9 @@ export function DualPaneView() {
                 <div key={idx} className="flex items-center justify-between p-2 rounded bg-surface-2 border border-border">
                   <div className="min-w-0 flex-1 pr-2">
                     <span className="font-bold text-text-primary block truncate font-mono">{f.name}</span>
-                    <span className="text-[9px] text-text-muted block font-mono">{formatBytes(f.size)}</span>
+                    <span className="text-[11px] text-text-muted block font-mono">{formatBytes(f.size)}</span>
                   </div>
-                  <span className={`text-[8px] px-2 py-0.5 rounded font-bold uppercase shrink-0 ${
+                  <span className={`text-[11px] px-2 py-0.5 rounded font-bold uppercase shrink-0 ${
                     f.action === 'overwrite'
                       ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
                       : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
@@ -403,7 +422,7 @@ export function DualPaneView() {
             </div>
 
             {/* Summary */}
-            <div className="p-2.5 rounded-lg bg-surface-2 border border-border text-[10px] text-text-secondary font-semibold">
+            <div className="p-2.5 rounded-lg bg-surface-2 border border-border text-[11px] text-text-secondary font-semibold">
               Summary: <strong className="text-text-primary font-bold">{simulationData.files.filter(f => f.action === 'copy').length}</strong> new files will be copied, and <strong className="text-text-primary font-bold">{simulationData.files.filter(f => f.action === 'overwrite').length}</strong> existing files will be overwritten.
             </div>
 
@@ -432,7 +451,7 @@ export function DualPaneView() {
 
       {/* Overwrite Conflict Resolution Prompt */}
       {conflictQueue && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setConflictQueue(null)} />
           <div className="relative w-full max-w-2xl bg-surface-1 border border-border rounded-xl shadow-2xl overflow-hidden animate-fade-in text-xs flex flex-col">
             {/* Header */}
@@ -443,7 +462,7 @@ export function DualPaneView() {
                 </div>
                 <span className="font-bold text-text-primary text-xs uppercase tracking-wider">File Conflict Detected</span>
               </div>
-              <button
+              <button aria-label="Close"
                 type="button"
                 onClick={() => setConflictQueue(null)}
                 className="p-1 rounded-lg hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
@@ -485,24 +504,24 @@ export function DualPaneView() {
                         <div className="p-1 rounded bg-[#00b857]/10 text-[#00b857] shrink-0">
                           <File size={13} />
                         </div>
-                        <span className="font-bold text-[10px] uppercase tracking-wider text-[#00b857]">Source File (Incoming)</span>
+                        <span className="font-bold text-[11px] uppercase tracking-wider text-[#00b857]">Source File (Incoming)</span>
                       </div>
                       <div className="space-y-1">
-                        <span className="block text-[9px] font-bold text-text-muted uppercase tracking-wider">Path</span>
-                        <span className="block text-text-primary font-bold truncate font-mono text-[10px]" title={conflictQueue.currentConflict.path}>
+                        <span className="block text-[11px] font-bold text-text-muted uppercase tracking-wider">Path</span>
+                        <span className="block text-text-primary font-bold truncate font-mono text-[11px]" title={conflictQueue.currentConflict.path}>
                           {conflictQueue.currentConflict.path}
                         </span>
                       </div>
                       <div className="grid grid-cols-2 gap-2 mt-2">
                         <div>
-                          <span className="block text-[9px] font-bold text-text-muted uppercase tracking-wider">Size</span>
-                          <span className={`block text-[10px] font-bold mt-0.5 ${sizeDiffers ? 'text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20 w-fit' : 'text-text-primary'}`}>
+                          <span className="block text-[11px] font-bold text-text-muted uppercase tracking-wider">Size</span>
+                          <span className={`block text-[11px] font-bold mt-0.5 ${sizeDiffers ? 'text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20 w-fit' : 'text-text-primary'}`}>
                             {formatBytes(srcSize)}
                           </span>
                         </div>
                         <div>
-                          <span className="block text-[9px] font-bold text-text-muted uppercase tracking-wider">Modified</span>
-                          <span className={`block text-[10px] font-bold mt-0.5 ${srcNewer ? 'text-emerald-500 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20 w-fit' : 'text-text-primary'}`}>
+                          <span className="block text-[11px] font-bold text-text-muted uppercase tracking-wider">Modified</span>
+                          <span className={`block text-[11px] font-bold mt-0.5 ${srcNewer ? 'text-emerald-500 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20 w-fit' : 'text-text-primary'}`}>
                             {srcEntry?.modified ? new Date(srcEntry.modified).toLocaleString() : '—'}
                           </span>
                         </div>
@@ -520,24 +539,24 @@ export function DualPaneView() {
                         <div className="p-1 rounded bg-surface-3 text-text-muted shrink-0">
                           <File size={13} />
                         </div>
-                        <span className="font-bold text-[10px] uppercase tracking-wider text-text-muted">Target File (Existing)</span>
+                        <span className="font-bold text-[11px] uppercase tracking-wider text-text-muted">Target File (Existing)</span>
                       </div>
                       <div className="space-y-1">
-                        <span className="block text-[9px] font-bold text-text-muted uppercase tracking-wider">Path</span>
-                        <span className="block text-text-primary font-bold truncate font-mono text-[10px]" title={targetEntry?.path || conflictQueue.currentConflict.name}>
+                        <span className="block text-[11px] font-bold text-text-muted uppercase tracking-wider">Path</span>
+                        <span className="block text-text-primary font-bold truncate font-mono text-[11px]" title={targetEntry?.path || conflictQueue.currentConflict.name}>
                           {targetEntry?.path || conflictQueue.currentConflict.name}
                         </span>
                       </div>
                       <div className="grid grid-cols-2 gap-2 mt-2">
                         <div>
-                          <span className="block text-[9px] font-bold text-text-muted uppercase tracking-wider">Size</span>
-                          <span className={`block text-[10px] font-bold mt-0.5 ${sizeDiffers ? 'text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20 w-fit' : 'text-text-primary'}`}>
+                          <span className="block text-[11px] font-bold text-text-muted uppercase tracking-wider">Size</span>
+                          <span className={`block text-[11px] font-bold mt-0.5 ${sizeDiffers ? 'text-amber-600 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20 w-fit' : 'text-text-primary'}`}>
                             {targetEntry ? formatBytes(targetEntry.size) : '—'}
                           </span>
                         </div>
                         <div>
-                          <span className="block text-[9px] font-bold text-text-muted uppercase tracking-wider">Modified</span>
-                          <span className={`block text-[10px] font-bold mt-0.5 ${targetNewer ? 'text-emerald-500 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20 w-fit' : 'text-text-primary'}`}>
+                          <span className="block text-[11px] font-bold text-text-muted uppercase tracking-wider">Modified</span>
+                          <span className={`block text-[11px] font-bold mt-0.5 ${targetNewer ? 'text-emerald-500 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20 w-fit' : 'text-text-primary'}`}>
                             {targetEntry?.modified ? new Date(targetEntry.modified).toLocaleString() : '—'}
                           </span>
                         </div>
@@ -549,10 +568,10 @@ export function DualPaneView() {
 
               {/* Actions radio selector */}
               <div className="space-y-2 text-left">
-                <label className="block text-[9px] font-bold text-text-muted uppercase tracking-wider">Select Action</label>
+                <label className="block text-[11px] font-bold text-text-muted uppercase tracking-wider">Select Action</label>
                 
                 <div className="grid grid-cols-2 gap-2">
-                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[10px] font-bold select-none
+                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[11px] font-bold select-none
                     ${conflictAction === 'overwrite'
                       ? 'border-brand-500 bg-brand-500/10 text-brand-400 dark:text-brand-300 shadow-sm'
                       : 'border-border hover:border-text-muted hover:bg-surface-2 text-text-secondary'
@@ -569,7 +588,7 @@ export function DualPaneView() {
                     <span>Overwrite</span>
                   </label>
 
-                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[10px] font-bold select-none
+                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[11px] font-bold select-none
                     ${conflictAction === 'differentSize'
                       ? 'border-brand-500 bg-brand-500/10 text-brand-400 dark:text-brand-300 shadow-sm'
                       : 'border-border hover:border-text-muted hover:bg-surface-2 text-text-secondary'
@@ -586,7 +605,7 @@ export function DualPaneView() {
                     <span>Overwrite if Different Size</span>
                   </label>
 
-                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[10px] font-bold select-none
+                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[11px] font-bold select-none
                     ${conflictAction === 'newer'
                       ? 'border-brand-500 bg-brand-500/10 text-brand-400 dark:text-brand-300 shadow-sm'
                       : 'border-border hover:border-text-muted hover:bg-surface-2 text-text-secondary'
@@ -603,7 +622,7 @@ export function DualPaneView() {
                     <span>Overwrite if Newer</span>
                   </label>
 
-                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[10px] font-bold select-none
+                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[11px] font-bold select-none
                     ${conflictAction === 'differentSizeOrNewer'
                       ? 'border-brand-500 bg-brand-500/10 text-brand-400 dark:text-brand-300 shadow-sm'
                       : 'border-border hover:border-text-muted hover:bg-surface-2 text-text-secondary'
@@ -620,7 +639,7 @@ export function DualPaneView() {
                     <span>Overwrite if Diff Size or Newer</span>
                   </label>
 
-                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[10px] font-bold select-none
+                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[11px] font-bold select-none
                     ${conflictAction === 'rename'
                       ? 'border-brand-500 bg-brand-500/10 text-brand-400 dark:text-brand-300 shadow-sm'
                       : 'border-border hover:border-text-muted hover:bg-surface-2 text-text-secondary'
@@ -637,7 +656,7 @@ export function DualPaneView() {
                     <span>Rename Destination File</span>
                   </label>
 
-                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[10px] font-bold select-none
+                  <label className={`flex items-center gap-2.5 px-3 py-2 border rounded-xl cursor-pointer transition-all text-[11px] font-bold select-none
                     ${conflictAction === 'skip'
                       ? 'border-brand-500 bg-brand-500/10 text-brand-400 dark:text-brand-300 shadow-sm'
                       : 'border-border hover:border-text-muted hover:bg-surface-2 text-text-secondary'
@@ -664,7 +683,7 @@ export function DualPaneView() {
                   onChange={(e) => setApplyToAll(e.target.checked)}
                   className="rounded border-border text-[#00b857] focus:ring-[#00b857] h-3.5 w-3.5 accent-[#00b857]"
                 />
-                <span className="font-bold text-text-secondary text-[10px] uppercase tracking-wider">
+                <span className="font-bold text-text-secondary text-[11px] uppercase tracking-wider">
                   Always use this action for the current queue ({conflictQueue.remainingConflicts.length + 1} conflicts remaining)
                 </span>
               </label>

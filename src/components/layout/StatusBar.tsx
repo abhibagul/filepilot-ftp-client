@@ -1,37 +1,66 @@
 import { useTransferStore } from '../../stores/transferStore';
 import { useConnectionStore } from '../../stores/connectionStore';
-import { formatSpeed } from '../../lib/formatters';
+import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { formatBytes, formatSpeed } from '../../lib/formatters';
+import type { RemoteEntry } from '../../types/file';
+
+/** "12 items · 3 selected (4.2 MB)" for the focused pane. */
+function describeFolder(entries: RemoteEntry[], selected: Set<string>): string {
+  const items = entries.filter((e) => e.path !== 'PARENT_DIR');
+  const folders = items.filter((e) => e.entry_type === 'directory').length;
+  const files = items.length - folders;
+  const parts: string[] = [];
+  if (folders) parts.push(`${folders} folder${folders !== 1 ? 's' : ''}`);
+  if (files || !folders) parts.push(`${files} file${files !== 1 ? 's' : ''}`);
+  let text = parts.join(', ');
+  if (selected.size > 0) {
+    const picked = items.filter((e) => selected.has(e.path));
+    const bytes = picked.reduce((sum, e) => sum + (e.entry_type === 'directory' ? 0 : e.size || 0), 0);
+    text += ` · ${selected.size} selected`;
+    if (bytes > 0) text += ` (${formatBytes(bytes)})`;
+  }
+  return text;
+}
 
 export function StatusBar() {
   const transfers = useTransferStore((s) => s.transfers);
   const activeConnection = useConnectionStore((s) => s.activeConnection);
+  const activePane = useFileSystemStore((s) => s.activePane);
+  const localEntries = useFileSystemStore((s) => s.localEntries);
+  const remoteEntries = useFileSystemStore((s) => s.remoteEntries);
+  const selectedLocal = useFileSystemStore((s) => s.selectedLocalPaths);
+  const selectedRemote = useFileSystemStore((s) => s.selectedRemotePaths);
 
   const activeTransfers = Array.from(transfers.values());
   const totalSpeed = activeTransfers.reduce((sum, t) => sum + t.speed_bps, 0);
 
+  const showRemote = activePane === 'remote' && !!activeConnection;
+  // The focused pane; the left one when the right pane is not connected.
+  const folderInfo = showRemote
+    ? describeFolder(remoteEntries, selectedRemote)
+    : describeFolder(localEntries, selectedLocal);
+
   return (
-    <div className="flex items-center justify-between px-3 py-1 bg-surface-1 border-t border-border text-[10px] text-text-muted">
-      <div className="flex items-center gap-3">
-        {activeTransfers.length > 0 ? (
-          <>
-            <span className="flex items-center gap-1">
-              <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent-cyan animate-pulse" />
-              {activeTransfers.length} transfer{activeTransfers.length !== 1 ? 's' : ''} active
-            </span>
-            <span>{formatSpeed(totalSpeed)}</span>
-          </>
-        ) : (
-          <span>Ready</span>
-        )}
-      </div>
-      <div className="flex items-center gap-3">
-        {activeConnection && (
-          <span className="flex items-center gap-1">
-            <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent-green" />
-            Connected
+    <div className="flex items-center justify-between gap-4 px-3 h-6 bg-surface-1 border-t border-border text-[11px] text-text-muted select-none">
+      <div className="flex items-center gap-3 min-w-0">
+        <span className="truncate">{folderInfo || 'Ready'}</span>
+        {activeTransfers.length > 0 && (
+          <span className="flex items-center gap-1.5 shrink-0 text-text-secondary">
+            <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent-cyan animate-pulse" />
+            {activeTransfers.length} transfer{activeTransfers.length !== 1 ? 's' : ''} · {formatSpeed(totalSpeed)}
           </span>
         )}
-        <span>FilePilot v0.1.0</span>
+      </div>
+      <div className="flex items-center gap-3 shrink-0">
+        {activeConnection ? (
+          <span className="flex items-center gap-1.5 text-text-secondary">
+            <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent-green" />
+            {activeConnection.host}
+          </span>
+        ) : (
+          <span>Not connected</span>
+        )}
+        <span>v{__APP_VERSION__}</span>
       </div>
     </div>
   );

@@ -14,4 +14,7 @@ pub mod sync;
 pub mod archive;
 pub mod plugin;
 pub mod git;
+pub mod oauth;
+pub mod dropped;
 
+pub mod site_import;

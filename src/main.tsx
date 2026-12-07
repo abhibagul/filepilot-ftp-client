@@ -1,15 +1,50 @@
-import './mock-tauri';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import './fonts';
+import { installFocusTrap } from './lib/focusTrap';
+import { startLogListener } from './stores/logStore';
+import { startTransferReportListener, useTransferStore } from './stores/transferStore';
 
-// Disable the browser's default context menu globally for a native desktop feel
-if (import.meta.env.PROD || true) {
-  document.addEventListener('contextmenu', (e) => e.preventDefault());
+installFocusTrap();
+startLogListener();
+startTransferReportListener();
+// The saved global speed limit (shown in the Transfers panel).
+setTimeout(() => void useTransferStore.getState().loadGlobalLimit(), 1500);
+
+// Platform class for platform-specific styling (see index.css).
+if (/Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent)) {
+  document.documentElement.classList.add('platform-linux');
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
-);
+// Disable the browser's default context menu for a native desktop feel (the
+// app renders its own context menus) — except in text fields, where the
+// built-in Cut/Copy/Paste menu is the only way to paste with the mouse. The
+// code editor and terminals bring their own menus.
+document.addEventListener('contextmenu', (e) => {
+  const target = e.target as HTMLElement | null;
+  const editable =
+    target &&
+    (target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLInputElement &&
+        !['checkbox', 'radio', 'button', 'submit', 'range', 'color', 'file'].includes(target.type)) ||
+      target.isContentEditable) &&
+    !target.closest('.monaco-editor, .xterm');
+  if (!editable) e.preventDefault();
+});
+
+async function start() {
+  // Browser-only development aid: fake Tauri IPC when the UI runs in a plain
+  // browser (`vite dev` without Tauri). Never bundled into production builds.
+  if (import.meta.env.DEV && !(window as any).__TAURI_INTERNALS__) {
+    await import('./mock-tauri');
+  }
+
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>
+  );
+}
+
+void start();

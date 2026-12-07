@@ -2,7 +2,6 @@ import { useState, useEffect } from 'react';
 import { Sidebar } from './Sidebar';
 import { Toolbar } from './Toolbar';
 import { TabBar } from './TabBar';
-import { QuickConnectBar } from './QuickConnectBar';
 import { StatusBar } from './StatusBar';
 import { DualPaneView } from '../../views/DualPaneView';
 import { ConnectionModal } from '../connection/ConnectionModal';
@@ -16,6 +15,7 @@ import { ShortcutsModal } from './ShortcutsModal';
 import { SearchModal } from '../file-browser/SearchModal';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
+import type { ConnectionProfile } from '../../types/connection';
 import { toggleDevtools } from '../../lib/tauri-api';
 import { CommandPalette } from './CommandPalette';
 import { useAlertStore } from '../../stores/alertStore';
@@ -29,7 +29,9 @@ import { SshMacroEditorTabPane } from './SshMacroEditorTabPane';
 
 import { useThemeStore } from '../../stores/themeStore';
 
-// Global window alert redirector to premium custom alert modal dialogs
+// alert() from plugins and macro scripts shows the app's own dialog instead of
+// the browser one. (App code uses typed toasts; the type here is a guess from
+// the wording, which is fine for third-party messages.)
 if (typeof window !== 'undefined') {
   window.alert = (message: any) => {
     const msg = String(message);
@@ -57,10 +59,18 @@ if (typeof window !== 'undefined') {
 export function AppShell() {
   const theme = useThemeStore((s) => s.theme);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
+  const [editingProfile, setEditingProfile] = useState<ConnectionProfile | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>('general');
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showMigrationModal, setShowMigrationModal] = useState(false);
+  const [bottomExpanded, setBottomExpandedState] = useState(
+    () => localStorage.getItem('filepilot_bottom_panel_collapsed') !== 'true'
+  );
+  const setBottomExpanded = (v: boolean) => {
+    setBottomExpandedState(v);
+    localStorage.setItem('filepilot_bottom_panel_collapsed', v ? 'false' : 'true');
+  };
   
   const checkStatus = useSecurityStore((s) => s.checkStatus);
   const isMasterSet = useSecurityStore((s) => s.isMasterSet);
@@ -111,7 +121,18 @@ export function AppShell() {
 
   // Listen to window events from the Command Palette
   useEffect(() => {
-    const onOpenConn = () => setShowConnectionModal(true);
+    const onOpenConn = () => {
+      setEditingProfile(null);
+      setShowConnectionModal(true);
+    };
+    // Edit a saved connection: detail = profile id.
+    const onEditProfile = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      const profile = useConnectionStore.getState().profiles.find((p) => p.id === id);
+      if (!profile) return;
+      setEditingProfile(profile);
+      setShowConnectionModal(true);
+    };
     const onOpenSettings = (e: Event) => {
       const customEvent = e as CustomEvent;
       const initialTab = customEvent.detail?.tab || 'general';
@@ -122,12 +143,14 @@ export function AppShell() {
     const onOpenMigration = () => setShowMigrationModal(true);
 
     window.addEventListener('open-connection-modal', onOpenConn);
+    window.addEventListener('edit-connection-profile', onEditProfile);
     window.addEventListener('open-settings-modal', onOpenSettings);
     window.addEventListener('open-shortcuts-modal', onOpenShortcuts);
     window.addEventListener('open-migration-modal', onOpenMigration);
 
     return () => {
       window.removeEventListener('open-connection-modal', onOpenConn);
+      window.removeEventListener('edit-connection-profile', onEditProfile);
       window.removeEventListener('open-settings-modal', onOpenSettings);
       window.removeEventListener('open-shortcuts-modal', onOpenShortcuts);
       window.removeEventListener('open-migration-modal', onOpenMigration);
@@ -158,9 +181,6 @@ export function AppShell() {
       if ((isCtrl && e.shiftKey && e.key.toLowerCase() === 'p') || (isCtrl && e.key.toLowerCase() === 'k')) {
         e.preventDefault();
         setCommandPaletteOpen(true);
-      } else if (isCtrl && !e.shiftKey && e.key.toLowerCase() === 'p') {
-        e.preventDefault();
-        setFilePaletteOpen(true);
       } else if (isCtrl && e.altKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         if (activePane === 'local') {
@@ -168,8 +188,12 @@ export function AppShell() {
         } else {
           setShowRemotePreview(!showRemotePreview);
         }
+      } else if (isCtrl && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setFilePaletteOpen(true);
       } else if (isCtrl && e.key.toLowerCase() === 'n') {
         e.preventDefault();
+        setEditingProfile(null);
         setShowConnectionModal(true);
       } else if (isCtrl && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -195,6 +219,7 @@ export function AppShell() {
         setShowConnectionModal(false);
         setShowSettingsModal(false);
         setShowShortcutsModal(false);
+        setShowMigrationModal(false);
         setSearchOpen(false);
       }
     };
@@ -218,7 +243,10 @@ export function AppShell() {
   return (
     <div className={`flex h-screen w-screen overflow-hidden bg-surface-0 theme-${theme}`}>
       <Sidebar
-        onConnect={() => setShowConnectionModal(true)}
+        onConnect={() => {
+          setEditingProfile(null);
+          setShowConnectionModal(true);
+        }}
         onSettings={() => setShowSettingsModal(true)}
         onShortcuts={() => setShowShortcutsModal(true)}
         onMigrate={() => setShowMigrationModal(true)}
@@ -227,7 +255,6 @@ export function AppShell() {
       {/* Main content area */}
       <div className="flex flex-col flex-1 min-w-0 bg-[#001e2b]">
         <Toolbar />
-        <QuickConnectBar />
 
         {/* TabBar and Workspace Wrapper (Edge-to-Edge) */}
         <div className="flex-1 flex flex-col min-h-0 bg-surface-0 overflow-hidden">
@@ -251,12 +278,23 @@ export function AppShell() {
             }
             return (() => {
               const showBottom = showMessageLog || showTransferPanel;
-              if (showBottom) {
+              if (showBottom && bottomExpanded) {
+                // The bottom panel keeps its own height (remembered); the
+                // file panes get the rest of the window.
                 return (
-                  <SplitPane direction="vertical" initialSize={440} minSize={150}>
+                  <SplitPane direction="vertical" anchor="end" initialSize={240} minSize={120} storageKey="filepilot_bottom_panel_height">
                     <DualPaneView />
-                    <TransferPanel />
+                    <TransferPanel expanded onExpandedChange={setBottomExpanded} />
                   </SplitPane>
+                );
+              }
+              if (showBottom) {
+                // Collapsed: only the panel's header bar remains.
+                return (
+                  <div className="flex-1 flex flex-col min-h-0">
+                    <div className="flex-1 min-h-0"><DualPaneView /></div>
+                    <TransferPanel expanded={false} onExpandedChange={setBottomExpanded} />
+                  </div>
                 );
               }
               return <DualPaneView />;
@@ -270,7 +308,14 @@ export function AppShell() {
 
       {/* Connection modal */}
       {showConnectionModal && (
-        <ConnectionModal onClose={() => setShowConnectionModal(false)} />
+        <ConnectionModal
+          key={editingProfile?.id ?? 'new'}
+          editProfile={editingProfile}
+          onClose={() => {
+            setShowConnectionModal(false);
+            setEditingProfile(null);
+          }}
+        />
       )}
 
       {/* Onboarding info flow */}

@@ -160,7 +160,7 @@ export function PropertiesModal({
   );
 
   return (
-    <div className="fixed inset-0 z-55 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fade-in">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-55 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fade-in">
       <div className="relative flex flex-col w-full max-w-2xl bg-surface-1/90 border border-border/80 rounded-2xl shadow-2xl overflow-hidden p-6 text-xs text-text-primary max-h-[90vh]">
         
         {/* Header */}
@@ -171,13 +171,13 @@ export function PropertiesModal({
             </div>
             <div>
               <h3 className="text-base font-bold text-text-primary tracking-wide">Directory Analysis</h3>
-              <span className="text-[10px] text-text-muted select-all block truncate max-w-md font-mono mt-0.5">
+              <span className="text-[11px] text-text-muted select-all block truncate max-w-md font-mono mt-0.5">
                 {currentPath}
               </span>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <span className="px-2 py-0.5 rounded-full bg-surface-2 border border-border text-[9px] font-semibold tracking-wider text-text-muted uppercase">
+            <span className="px-2 py-0.5 rounded-full bg-surface-2 border border-border text-[11px] font-semibold tracking-wider text-text-muted uppercase">
               {protocol}
             </span>
           </div>
@@ -189,19 +189,19 @@ export function PropertiesModal({
           {/* Quick Metrics Cards */}
           <div className="grid grid-cols-3 gap-3">
             <div className="bg-surface-2/60 border border-border/40 p-3 rounded-xl flex flex-col justify-between">
-              <span className="text-[9px] text-text-muted uppercase font-bold tracking-wider">Total Size</span>
+              <span className="text-[11px] text-text-muted uppercase font-bold tracking-wider">Total Size</span>
               <span className="text-lg font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 to-teal-500 mt-1">
                 {formatBytes(totalSizeBytes)}
               </span>
             </div>
             <div className="bg-surface-2/60 border border-border/40 p-3 rounded-xl flex flex-col justify-between">
-              <span className="text-[9px] text-text-muted uppercase font-bold tracking-wider">Folders</span>
+              <span className="text-[11px] text-text-muted uppercase font-bold tracking-wider">Folders</span>
               <span className="text-lg font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-sky-500 mt-1">
                 {folderCount}
               </span>
             </div>
             <div className="bg-surface-2/60 border border-border/40 p-3 rounded-xl flex flex-col justify-between">
-              <span className="text-[9px] text-text-muted uppercase font-bold tracking-wider">Files</span>
+              <span className="text-[11px] text-text-muted uppercase font-bold tracking-wider">Files</span>
               <span className="text-lg font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-purple-400 to-pink-500 mt-1">
                 {fileCount}
               </span>
@@ -212,7 +212,7 @@ export function PropertiesModal({
           <div className="bg-surface-2/40 border border-border/30 p-4 rounded-xl space-y-3">
             <div className="flex items-center gap-1.5 border-b border-border/20 pb-2">
               <PieChart size={14} className="text-brand-500" />
-              <span className="font-bold text-[10px] text-text-secondary uppercase tracking-wider">File Type Storage Distribution</span>
+              <span className="font-bold text-[11px] text-text-secondary uppercase tracking-wider">File Type Storage Distribution</span>
             </div>
             
             {/* Visual segmented Bar */}
@@ -260,14 +260,14 @@ export function PropertiesModal({
                 />
               )}
               {totalSizeBytes === 0 && (
-                <div className="w-full h-full bg-surface-3 flex items-center justify-center text-[10px] text-text-muted">
+                <div className="w-full h-full bg-surface-3 flex items-center justify-center text-[11px] text-text-muted">
                   No files inside directory
                 </div>
               )}
             </div>
 
             {/* Colors legend */}
-            <div className="grid grid-cols-3 gap-y-2 gap-x-4 pt-1 text-[10px]">
+            <div className="grid grid-cols-3 gap-y-2 gap-x-4 pt-1 text-[11px]">
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 block shrink-0" />
                 <span className="text-text-secondary truncate">
@@ -311,7 +311,7 @@ export function PropertiesModal({
           <div className="bg-surface-2/40 border border-border/30 p-4 rounded-xl space-y-3.5">
             <div className="flex items-center gap-1.5 border-b border-border/20 pb-2">
               <BarChart3 size={14} className="text-brand-500" />
-              <span className="font-bold text-[10px] text-text-secondary uppercase tracking-wider">File Size Range Analysis</span>
+              <span className="font-bold text-[11px] text-text-secondary uppercase tracking-wider">File Size Range Analysis</span>
             </div>
 
             <div className="space-y-2.5 pt-1">
@@ -319,7 +319,7 @@ export function PropertiesModal({
                 const percentage = (bucket.count / maxBucketCount) * 100;
                 return (
                   <div key={key} className="space-y-1">
-                    <div className="flex items-center justify-between text-[10px] text-text-secondary">
+                    <div className="flex items-center justify-between text-[11px] text-text-secondary">
                       <span className="font-medium text-text-primary">{bucket.label}</span>
                       <span>
                         <strong className="text-text-primary">{bucket.count}</strong> files ({formatBytes(bucket.size)})
@@ -341,10 +341,10 @@ export function PropertiesModal({
           <div className="bg-surface-2/40 border border-border/30 p-4 rounded-xl space-y-3">
             <div className="flex items-center gap-1.5 border-b border-border/20 pb-2">
               <HardDrive size={14} className="text-brand-500" />
-              <span className="font-bold text-[10px] text-text-secondary uppercase tracking-wider">Advanced Directory Insights</span>
+              <span className="font-bold text-[11px] text-text-secondary uppercase tracking-wider">Advanced Directory Insights</span>
             </div>
 
-            <div className="space-y-2.5 text-[10px] text-text-secondary">
+            <div className="space-y-2.5 text-[11px] text-text-secondary">
               <div className="flex justify-between items-start gap-4">
                 <span className="flex items-center gap-1.5 shrink-0">
                   <FileText size={12} className="text-brand-400" />
@@ -379,6 +379,7 @@ export function PropertiesModal({
         {/* Footer Actions */}
         <div className="flex items-center justify-end gap-2 border-t border-border/50 pt-4 mt-4">
           <button
+            data-dialog-close
             onClick={onClose}
             className="px-4 py-2 bg-brand-600 hover:bg-brand-500 text-white font-bold rounded-lg cursor-pointer transition-colors border-none text-[11px]"
           >

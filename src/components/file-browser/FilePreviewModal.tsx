@@ -23,7 +23,7 @@ export function FilePreviewModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] flex flex-col bg-black/90 backdrop-blur-md text-text-primary p-4 animate-fade-in select-text text-xs">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] flex flex-col bg-black/90 backdrop-blur-md text-text-primary p-4 animate-fade-in select-text text-xs">
       
       {/* Lightbox Header */}
       <div className="flex items-center justify-between border-b border-white/10 pb-3 mb-4 shrink-0">
@@ -33,7 +33,7 @@ export function FilePreviewModal({
           </div>
           <div>
             <h3 className="font-bold text-sm text-white select-all">{name}</h3>
-            <p className="text-[10px] text-white/50 select-all mt-0.5">{path} {size !== undefined && `• ${formatBytes(size)}`}</p>
+            <p className="text-[11px] text-white/50 select-all mt-0.5">{path} {size !== undefined && `• ${formatBytes(size)}`}</p>
           </div>
         </div>
         
@@ -60,7 +60,7 @@ export function FilePreviewModal({
           </div>
         ) : contentType === 'text' ? (
           <div className="w-full h-full max-w-5xl bg-surface-2 border border-border rounded-lg overflow-hidden flex flex-col text-left">
-            <div className="px-3 py-1.5 bg-surface-3 border-b border-border text-[10px] font-bold text-text-muted uppercase tracking-wider shrink-0 select-none">
+            <div className="px-3 py-1.5 bg-surface-3 border-b border-border text-[11px] font-bold text-text-muted uppercase tracking-wider shrink-0 select-none">
               Source File Content
             </div>
             <pre className="flex-1 overflow-auto p-4 m-0 font-mono text-[11px] text-text-primary leading-relaxed whitespace-pre-wrap select-text selection:bg-brand-500/30">

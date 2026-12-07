@@ -5,6 +5,7 @@ export interface MacroScript {
   name: string;
   code: string;
   lastRun?: string;
+  /** Old trigger setting; moved to Settings → Automations on start. */
   triggerEvent?: 'on_startup' | 'on_connect' | 'on_disconnect' | null;
 }
 
@@ -23,84 +24,58 @@ interface MacroState {
 const DEFAULT_TEMPLATES: MacroScript[] = [
   {
     id: 'tpl-backup-notify',
-    name: 'Backup Folder & Send Webhook',
-    code: `// 🚀 Backup Folder & Alert Slack/Discord
-async function run() {
-  const srcConn = null; // null represents Local Drive
-  const srcPath = 'C:\\\\Users\\\\Public\\\\Documents';
-  
-  const destConn = 'replace-with-active-conn-id'; // Switch in connections dropdown
-  const destPath = '/backups/documents';
-  
-  fp.log('Starting directory backup...');
-  try {
-    // Pipeline files directly from source to destination
-    await fp.copy(srcConn, srcPath, destConn, destPath);
-    fp.log('Backup finished successfully!');
-    
-    // Fire Webhook
-    const webhook = 'https://discord.com/api/webhooks/your-mock-id';
-    await fp.notify(webhook, '✅ FilePilot automated backup completed successfully!');
-  } catch (err) {
-    fp.log('Backup failed: ' + err);
-  }
-}
+    name: 'Back up a folder and post to a webhook',
+    code: `// Copy a local folder to a server, then post the result to Slack/Discord.
+// Use it from Settings → Automations, or run it here with ▶.
+const SERVER = 'My server';              // name of a saved connection
+const SOURCE = 'C:/Users/Public/Documents';
+const TARGET = '/backups/documents';
+const WEBHOOK = '';                      // https://hooks.slack.com/... (optional)
 
-run();`,
+const server = await fp.connect(SERVER);
+fp.log('Copying ' + SOURCE + ' to ' + SERVER + ':' + TARGET);
+try {
+  await fp.copy(null, SOURCE, server, TARGET); // only new and changed files
+  fp.log('Backup finished');
+  if (WEBHOOK) await fp.notify(WEBHOOK, 'Backup of ' + SOURCE + ' finished');
+} catch (err) {
+  fp.log('Backup failed: ' + err.message);
+  if (WEBHOOK) await fp.notify(WEBHOOK, 'Backup of ' + SOURCE + ' failed: ' + err.message);
+  throw err;
+}`,
   },
   {
-    id: 'tpl-suffix-renamer',
-    name: 'Auto Suffix Remote Files',
-    code: `// 🚀 Append Timestamp Suffix to Remote Files
-async function run() {
-  const connId = 'replace-with-active-conn-id';
-  const folderPath = '/logs';
-  
-  fp.log('Fetching files in folder...');
-  const files = await fp.list(connId, folderPath);
-  
-  const time = new Date().toISOString().slice(0, 10);
-  fp.log('Found ' + files.length + ' files. Renaming items...');
-  
-  for (const f of files) {
-    if (!f.isDir && !f.name.includes('_archived')) {
-      const extIndex = f.name.lastIndexOf('.');
-      const base = extIndex > 0 ? f.name.slice(0, extIndex) : f.name;
-      const ext = extIndex > 0 ? f.name.slice(extIndex) : '';
-      
-      const newName = base + '_archived_' + time + ext;
-      fp.log('Renaming ' + f.name + ' -> ' + newName);
-      await fp.rename(connId, f.path, newName);
-    }
-  }
-  fp.log('All matching files renamed!');
+    id: 'tpl-archive-upload',
+    name: 'Move each uploaded file into a dated folder',
+    code: `// Use with an automation "An upload finishes" (e.g. only *.csv).
+// fp.event tells which file was uploaded and where.
+const e = fp.event;
+if (!e || !e.connectionId) {
+  fp.log('Run this from an automation: it needs an uploaded file.');
+  return;
 }
-
-run();`,
+const day = new Date().toISOString().slice(0, 10);
+const folder = e.remotePath.slice(0, e.remotePath.lastIndexOf('/')) + '/archive/' + day;
+await fp.mkdir(e.connectionId, folder);
+await fp.copy(e.connectionId, e.remotePath, e.connectionId, folder + '/' + e.file);
+await fp.delete(e.connectionId, e.remotePath);
+fp.log('Moved ' + e.file + ' to ' + folder);`,
   },
   {
     id: 'tpl-clean-tmp',
-    name: 'Clean Local Temp Files',
-    code: `// 🚀 Clean local .tmp files
-async function run() {
-  const folder = 'C:\\\\temp';
-  fp.log('Scanning ' + folder + ' for temporary files...');
-  
-  const files = await fp.list(null, folder);
-  let count = 0;
-  
-  for (const f of files) {
-    if (!f.isDir && f.name.endsWith('.tmp')) {
-      fp.log('Deleting temporary file: ' + f.name);
-      await fp.delete(null, f.path);
-      count++;
-    }
+    name: 'Delete old .tmp files in a local folder',
+    code: `// Delete .tmp files in a folder on this computer.
+const FOLDER = 'C:/temp';
+const files = await fp.list(null, FOLDER);
+let count = 0;
+for (const f of files) {
+  if (!f.isDir && f.name.toLowerCase().endsWith('.tmp')) {
+    await fp.delete(null, f.path);
+    count++;
   }
-  fp.log('Cleanup finished! Deleted ' + count + ' files.');
 }
-
-run();`,
-  }
+fp.log('Deleted ' + count + ' temporary file(s).');`,
+  },
 ];
 
 export const useMacroStore = create<MacroState>((set, get) => ({
@@ -110,7 +85,8 @@ export const useMacroStore = create<MacroState>((set, get) => ({
 
   addLog: (msg) => {
     const timestamp = new Date().toLocaleTimeString();
-    set((state) => ({ logs: [...state.logs, `[${timestamp}] ${msg}`] }));
+    // Keep the console bounded: a looping script would otherwise grow it forever.
+    set((state) => ({ logs: [...state.logs, `[${timestamp}] ${msg}`].slice(-2000) }));
   },
 
   clearLogs: () => set({ logs: [] }),

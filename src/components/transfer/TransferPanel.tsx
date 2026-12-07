@@ -28,13 +28,16 @@ import {
 import { useTransferStore } from '../../stores/transferStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import * as api from '../../lib/tauri-api';
-import { formatBytes, formatSpeed } from '../../lib/formatters';
+import { formatBytes, formatSpeed, formatEta } from '../../lib/formatters';
+import { useToastStore } from '../../stores/toastStore';
 import type { TransferProgress } from '../../types/transfer';
 import { SchedulerTab } from './SchedulerTab';
 import { MessageLogPanel } from '../layout/MessageLogPanel';
 import { TerminalPanel } from '../layout/TerminalPanel';
 import { SshTerminalPanel } from '../layout/SshTerminalPanel';
 import { SyncTab } from './SyncTab';
+import { TransferReportModal } from './TransferReportModal';
+import { createPortal } from 'react-dom';
 
 type TabType = 'logs' | 'queued' | 'failed' | 'successful' | 'scheduler' | 'offline' | 'analytics' | 'terminal' | 'ssh' | 'sync';
 
@@ -45,10 +48,24 @@ const SPEED_LIMITS = [
   { label: '1 MB/s', value: 1024 * 1024 },
   { label: '5 MB/s', value: 5 * 1024 * 1024 },
   { label: '10 MB/s', value: 10 * 1024 * 1024 },
+  { label: '25 MB/s', value: 25 * 1024 * 1024 },
+  { label: '50 MB/s', value: 50 * 1024 * 1024 },
 ];
 
-export function TransferPanel() {
-  const [expanded, setExpanded] = useState(true);
+interface TransferPanelProps {
+  /** Controlled open/collapsed state (the layout shrinks the panel to its
+   *  header when collapsed). */
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+}
+
+export function TransferPanel({ expanded: expandedProp, onExpandedChange }: TransferPanelProps = {}) {
+  const [expandedState, setExpandedState] = useState(true);
+  const expanded = expandedProp ?? expandedState;
+  const setExpanded = (v: boolean) => {
+    setExpandedState(v);
+    onExpandedChange?.(v);
+  };
   const [activeTab, setActiveTab] = useState<TabType>('queued');
   const [isMaximized, setIsMaximized] = useState(false);
 
@@ -109,17 +126,17 @@ export function TransferPanel() {
     }));
     
     if (mappedHistory.length === 0) {
-      alert('No transfer history available to export.');
+      useToastStore.getState().addToast('No transfer history to export.', 'info', 3000);
       return;
     }
     
     try {
       const saved = await api.exportTransferAuditLog(mappedHistory);
       if (saved) {
-        alert('Compliance transfer audit log successfully exported!');
+        useToastStore.getState().addToast('Transfer audit log exported.', 'success', 3000);
       }
     } catch (err) {
-      alert('Failed to export audit log: ' + err);
+      useToastStore.getState().addToast('Failed to export audit log: ' + err, 'error', 5000);
     }
   };
 
@@ -127,7 +144,7 @@ export function TransferPanel() {
     <div className={`bg-surface-1 border-t border-border select-none flex flex-col overflow-hidden transition-all duration-150 ${
       isMaximized 
         ? 'fixed inset-0 z-[80] w-screen h-screen' 
-        : 'shrink-0 h-full w-full'
+        : expanded ? 'shrink-0 h-full w-full' : 'shrink-0 w-full'
     }`}>
       {/* Toggle header */}
       <div className="flex items-center justify-between px-3 py-1.5 bg-surface-1 border-b border-border shrink-0">
@@ -137,12 +154,12 @@ export function TransferPanel() {
         >
           <span className="text-xs font-semibold text-text-primary">Transfers & Queue</span>
           {activeTransfers.length > 0 && (
-            <span className="inline-block px-1.5 py-0.5 rounded-full bg-brand-600/20 text-brand-400 text-[10px] font-semibold animate-pulse">
+            <span className="inline-block px-1.5 py-0.5 rounded-full bg-brand-600/20 text-brand-400 text-[11px] font-semibold animate-pulse">
               {activeTransfers.length} active
             </span>
           )}
           {offlineQueue.length > 0 && (
-            <span className="inline-block px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-500 text-[10px] font-semibold">
+            <span className="inline-block px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-500 text-[11px] font-semibold">
               {offlineQueue.length} offline pending
             </span>
           )}
@@ -150,12 +167,12 @@ export function TransferPanel() {
           {/* Network status badge */}
           <div className="flex items-center gap-1 ml-1">
             {isOnline ? (
-              <span className="flex items-center gap-1 text-[9px] font-semibold text-accent-green bg-accent-green/15 px-1.5 py-0.5 rounded">
+              <span className="flex items-center gap-1 text-[11px] font-semibold text-accent-green bg-accent-green/15 px-1.5 py-0.5 rounded">
                 <Wifi size={10} />
                 <span>Online</span>
               </span>
             ) : (
-              <span className="flex items-center gap-1 text-[9px] font-semibold text-amber-500 bg-amber-500/15 px-1.5 py-0.5 rounded animate-pulse">
+              <span className="flex items-center gap-1 text-[11px] font-semibold text-amber-500 bg-amber-500/15 px-1.5 py-0.5 rounded animate-pulse">
                 <WifiOff size={10} />
                 <span>Offline Mode (Queueing)</span>
               </span>
@@ -169,7 +186,7 @@ export function TransferPanel() {
               <button
                 onClick={importQueue}
                 title="Import Queue from XML"
-                className="flex items-center gap-1 px-2 py-0.5 rounded bg-surface-3 hover:bg-surface-hover border border-border text-text-secondary hover:text-text-primary text-[10px] font-semibold cursor-pointer"
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-surface-3 hover:bg-surface-hover border border-border text-text-secondary hover:text-text-primary text-[11px] font-semibold cursor-pointer"
               >
                 <FolderInput size={11} />
                 <span>Import Queue</span>
@@ -177,7 +194,7 @@ export function TransferPanel() {
               <button
                 onClick={exportQueue}
                 title="Export Queue to XML"
-                className="flex items-center gap-1 px-2 py-0.5 rounded bg-surface-3 hover:bg-surface-hover border border-border text-text-secondary hover:text-text-primary text-[10px] font-semibold cursor-pointer"
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-surface-3 hover:bg-surface-hover border border-border text-text-secondary hover:text-text-primary text-[11px] font-semibold cursor-pointer"
               >
                 <FolderOutput size={11} />
                 <span>Export Queue</span>
@@ -187,13 +204,17 @@ export function TransferPanel() {
 
           {/* Global Speed Limiter Dropdown */}
           {expanded && (
-            <div className="flex items-center gap-1.5 text-xs">
+            <div
+              className="flex items-center gap-1.5 text-xs"
+              title="Maximum speed of all transfers together (scheduled jobs included). Applies to running transfers at once."
+            >
               <Gauge size={12} className="text-text-muted" />
-              <span className="text-[10px] text-text-secondary font-semibold">Limit:</span>
+              <span className="text-[11px] text-text-secondary font-semibold">Speed limit:</span>
               <select
+                aria-label="Speed limit for all transfers"
                 value={globalSpeedLimit}
                 onChange={(e) => setGlobalLimit(Number(e.target.value))}
-                className="bg-surface-3 border border-border text-text-primary text-[10px] rounded px-1.5 py-0.5 focus:outline-none focus:border-brand-500 font-semibold cursor-pointer"
+                className="bg-surface-3 border border-border text-text-primary text-[11px] rounded px-1.5 py-0.5 focus:outline-none focus:border-brand-500 font-semibold cursor-pointer"
               >
                 {SPEED_LIMITS.map((lim) => (
                   <option key={lim.value} value={lim.value}>
@@ -208,8 +229,8 @@ export function TransferPanel() {
             <div className="flex items-center gap-2">
               <button
                 onClick={handleExportAudit}
-                className="flex items-center gap-1 text-[10px] text-text-muted hover:text-brand-400 font-semibold cursor-pointer border-none bg-transparent"
-                title="Export Transfer compliance log for SOC2/HIPAA audits"
+                className="flex items-center gap-1 text-[11px] text-text-muted hover:text-brand-400 font-semibold cursor-pointer border-none bg-transparent"
+                title="Save the transfer history as a Markdown table"
               >
                 <FileText size={11} />
                 <span>Export Audit Log</span>
@@ -217,7 +238,7 @@ export function TransferPanel() {
               <div className="w-px h-3 bg-border" />
               <button
                 onClick={clearHistory}
-                className="flex items-center gap-1 text-[10px] text-text-muted hover:text-accent-red font-semibold cursor-pointer border-none bg-transparent"
+                className="flex items-center gap-1 text-[11px] text-text-muted hover:text-accent-red font-semibold cursor-pointer border-none bg-transparent"
               >
                 <Trash2 size={11} />
                 <span>Clear History</span>
@@ -233,7 +254,7 @@ export function TransferPanel() {
               {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
           )}
-          <button
+          <button aria-label={expanded ? 'Collapse transfer panel' : 'Expand transfer panel'} aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
             className="text-text-muted hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
           >
@@ -249,46 +270,46 @@ export function TransferPanel() {
           <div className="flex bg-surface-2 border-b border-border shrink-0 text-xs overflow-x-auto">
             <button
               onClick={() => setActiveTab('logs')}
-              className={`px-4 py-2 border-r border-border font-bold cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'logs'
                   ? 'bg-surface-1 text-[#00b857] border-b-2 border-b-[#00b857]'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
-              <span>System Logs</span>
+              <span title="System message log">Logs</span>
             </button>
             <button
               onClick={() => setActiveTab('terminal')}
-              className={`px-4 py-2 border-r border-border font-bold cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'terminal'
                   ? 'bg-surface-1 text-[#00ff66] border-b-2 border-b-[#00ff66]'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
               <Terminal size={11} />
-              <span>CLI Terminal</span>
+              <span title="Local command console">Console</span>
             </button>
             <button
               onClick={() => setActiveTab('ssh')}
-              className={`px-4 py-2 border-r border-border font-bold cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'ssh'
                   ? 'bg-surface-1 text-cyan-400 border-b-2 border-b-cyan-400'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
               <Server size={11} />
-              <span>SSH Remote Shell</span>
+              <span title="SSH remote shell">SSH</span>
             </button>
             <button
               onClick={() => setActiveTab('queued')}
-              className={`px-4 py-2 border-r border-border font-bold cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'queued'
                   ? 'bg-surface-1 text-text-primary border-b-2 border-b-brand-500'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
-              <span>Queued files</span>
-              <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold ${
+              <span title="Queued and active transfers">Queue</span>
+              <span className={`px-1.5 py-0.5 rounded-full text-[11px] font-extrabold ${
                 activeTab === 'queued'
                   ? 'bg-brand-600/20 text-brand-400'
                   : 'bg-surface-3 text-text-muted border border-border/80'
@@ -298,14 +319,14 @@ export function TransferPanel() {
             </button>
             <button
               onClick={() => setActiveTab('offline')}
-              className={`px-4 py-2 border-r border-border font-bold cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'offline'
                   ? 'bg-surface-1 text-amber-600 border-b-2 border-b-amber-500'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
-              <span>Offline Sync</span>
-              <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold ${
+              <span title="Transfers waiting for the network">Offline</span>
+              <span className={`px-1.5 py-0.5 rounded-full text-[11px] font-extrabold ${
                 activeTab === 'offline'
                   ? 'bg-amber-500/20 text-amber-600'
                   : 'bg-surface-3 text-text-muted border border-border/80'
@@ -315,14 +336,14 @@ export function TransferPanel() {
             </button>
             <button
               onClick={() => setActiveTab('failed')}
-              className={`px-4 py-2 border-r border-border font-bold cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'failed'
                   ? 'bg-surface-1 text-accent-red border-b-2 border-b-accent-red'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
-              <span>Failed transfers</span>
-              <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold ${
+              <span title="Failed transfers">Failed</span>
+              <span className={`px-1.5 py-0.5 rounded-full text-[11px] font-extrabold ${
                 activeTab === 'failed'
                   ? 'bg-red-500/20 text-accent-red'
                   : 'bg-surface-3 text-text-muted border border-border/80'
@@ -332,14 +353,14 @@ export function TransferPanel() {
             </button>
             <button
               onClick={() => setActiveTab('successful')}
-              className={`px-4 py-2 border-r border-border font-bold cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'successful'
                   ? 'bg-surface-1 text-accent-green border-b-2 border-b-accent-green'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
-              <span>Successful transfers</span>
-              <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold ${
+              <span title="Completed transfers">Done</span>
+              <span className={`px-1.5 py-0.5 rounded-full text-[11px] font-extrabold ${
                 activeTab === 'successful'
                   ? 'bg-emerald-500/20 text-accent-green'
                   : 'bg-surface-3 text-text-muted border border-border/80'
@@ -349,41 +370,44 @@ export function TransferPanel() {
             </button>
             <button
               onClick={() => setActiveTab('scheduler')}
-              className={`px-4 py-2 border-r border-border font-semibold flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
+              className={`px-3 py-2 border-r border-border font-medium flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
                 activeTab === 'scheduler'
                   ? 'bg-surface-1 text-brand-450 border-b-2 border-b-brand-500'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
               <Calendar size={11} />
-              <span>Backup Scheduler</span>
+              <span title="Scheduled jobs">Scheduler</span>
+              {unresolvedConflictsCount > 0 && (
+                <span
+                  title={`${unresolvedConflictsCount} conflict(s) in scheduled jobs to review`}
+                  className="ml-1 px-1.5 py-0.5 text-[11px] font-bold text-white bg-amber-500 rounded-full min-w-[14px] text-center inline-block"
+                >
+                  {unresolvedConflictsCount}
+                </span>
+              )}
             </button>
             <button
               onClick={() => setActiveTab('sync')}
-              className={`px-4 py-2 border-r border-border font-semibold flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
+              className={`px-3 py-2 border-r border-border font-medium flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
                 activeTab === 'sync'
                   ? 'bg-surface-1 text-[#00b857] border-b-2 border-b-[#00b857]'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
               <FolderSync size={11} />
-              <span>Folder Sync</span>
-              {unresolvedConflictsCount > 0 && (
-                <span className="ml-1 px-1.5 py-0.5 text-[9px] font-bold text-white bg-red-500 rounded-full min-w-[14px] text-center inline-block">
-                  {unresolvedConflictsCount}
-                </span>
-              )}
+              <span title="Compare and sync folders">Folder Sync</span>
             </button>
             <button
               onClick={() => setActiveTab('analytics')}
-              className={`px-4 py-2 border-r border-border font-semibold flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
+              className={`px-3 py-2 border-r border-border font-medium flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
                 activeTab === 'analytics'
                   ? 'bg-surface-1 text-brand-400 border-b-2 border-b-brand-500'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
               <Gauge size={11} />
-              <span>Analytics</span>
+              <span title="Transfer speed analytics">Speed</span>
             </button>
           </div>
 
@@ -487,29 +511,29 @@ function SpeedAnalyticsView() {
       {/* Stats Cards */}
       <div className="grid grid-cols-3 gap-3">
         <div className="p-2.5 rounded-lg border border-border bg-surface-2">
-          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider block">Current Speed</span>
+          <span className="text-[11px] font-bold text-text-muted uppercase tracking-wider block">Current Speed</span>
           <span className="text-sm font-bold text-brand-400 font-mono mt-0.5 block">{formatSpeed(currentSpeed)}</span>
         </div>
         <div className="p-2.5 rounded-lg border border-border bg-surface-2">
-          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider block">Average Speed</span>
+          <span className="text-[11px] font-bold text-text-muted uppercase tracking-wider block">Average Speed</span>
           <span className="text-sm font-bold text-text-primary font-mono mt-0.5 block">{formatSpeed(avgSpeed)}</span>
         </div>
         <div className="p-2.5 rounded-lg border border-border bg-surface-2">
-          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider block">Peak Speed</span>
+          <span className="text-[11px] font-bold text-text-muted uppercase tracking-wider block">Peak Speed</span>
           <span className="text-sm font-bold text-accent-green font-mono mt-0.5 block">{formatSpeed(peakSpeed)}</span>
         </div>
       </div>
 
       {/* SVG Chart */}
       <div className="p-3 rounded-lg border border-border bg-surface-2 flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-[9px] font-bold text-text-muted uppercase tracking-wider select-none">
+        <div className="flex items-center justify-between text-[11px] font-bold text-text-muted uppercase tracking-wider select-none">
           <span>Real-time Speed History (30s)</span>
           <span className="font-mono text-text-secondary">Scale: {formatSpeed(maxVal)}</span>
         </div>
         
         <div className="h-28 bg-surface-3 rounded border border-border/40 relative overflow-hidden flex items-end">
           {speedHistory.length === 0 ? (
-            <div className="absolute inset-0 flex items-center justify-center text-[10px] text-text-muted font-sans italic select-none">
+            <div className="absolute inset-0 flex items-center justify-center text-[11px] text-text-muted font-sans italic select-none">
               Start a file transfer to see real-time performance analytics.
             </div>
           ) : (
@@ -560,14 +584,14 @@ function OfflineRow({ item, onRemove }: { item: any; onRemove: (id: string) => v
       {/* Path details */}
       <div className="flex-1 min-w-0 flex flex-col">
         <span className="truncate text-text-primary font-semibold leading-tight">{item.file_name}</span>
-        <span className="truncate text-[10px] text-text-muted mt-0.5 leading-tight">
+        <span className="truncate text-[11px] text-text-muted mt-0.5 leading-tight">
           {item.local_path} &rarr; {item.remote_path}
         </span>
       </div>
 
       {/* Sync Badge */}
       <div className="w-48 shrink-0 flex flex-col gap-1 items-end">
-        <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-500 font-semibold text-[9px] uppercase tracking-wider">
+        <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-500 font-semibold text-[11px] uppercase tracking-wider">
           Offline Pending
         </span>
       </div>
@@ -577,7 +601,7 @@ function OfflineRow({ item, onRemove }: { item: any; onRemove: (id: string) => v
         <span className="font-semibold text-text-primary leading-tight text-amber-500">
           Sync Queue
         </span>
-        <span className="text-[10px] text-text-muted mt-0.5 leading-tight">
+        <span className="text-[11px] text-text-muted mt-0.5 leading-tight">
           On Reconnect
         </span>
       </div>
@@ -599,12 +623,16 @@ function OfflineRow({ item, onRemove }: { item: any; onRemove: (id: string) => v
 function TransferRow({ transfer }: { transfer: TransferProgress }) {
   const fileName = transfer.source_path.split(/[/\\]/).pop() || transfer.source_path;
   const percentage = transfer.total_bytes
-    ? Math.round((transfer.transferred_bytes / transfer.total_bytes) * 100)
+    ? Math.min(100, Math.round((transfer.transferred_bytes / transfer.total_bytes) * 100))
     : 0;
 
-  const { pauseTransfer, resumeTransfer, cancelTransfer } = useTransferStore();
+  const pauseTransfer = useTransferStore((s) => s.pauseTransfer);
+  const resumeTransfer = useTransferStore((s) => s.resumeTransfer);
+  const cancelTransfer = useTransferStore((s) => s.cancelTransfer);
 
   const isTransferActive = transfer.status === 'inprogress' || transfer.status === 'queued' || transfer.status === 'paused';
+  const report = useTransferStore((s) => s.reports[transfer.id]);
+  const [showReport, setShowReport] = useState(false);
 
   return (
     <div className="flex items-center gap-4 px-4 py-2 hover:bg-surface-hover transition-colors border-b border-border/40 text-xs select-text">
@@ -620,16 +648,16 @@ function TransferRow({ transfer }: { transfer: TransferProgress }) {
       {/* Path details */}
       <div className="flex-1 min-w-0 flex flex-col">
         <span className="truncate text-text-primary font-semibold leading-tight">{fileName}</span>
-        <span className="truncate text-[10px] text-text-muted mt-0.5 leading-tight">
+        <span className="truncate text-[11px] text-text-muted mt-0.5 leading-tight">
           {transfer.source_path} &rarr; {transfer.dest_path}
         </span>
       </div>
 
       {/* Transfer size and progress bar */}
       <div className="w-48 shrink-0 flex flex-col gap-1.5 items-end">
-        <div className="flex items-center gap-2 text-[10px] text-text-secondary font-medium">
+        <div className="flex items-center gap-2 text-[11px] text-text-secondary font-medium">
           <span>{formatBytes(transfer.transferred_bytes)}</span>
-          {transfer.total_bytes && (
+          {transfer.total_bytes != null && transfer.total_bytes > 0 && (
             <>
               <span className="text-text-muted">/</span>
               <span>{formatBytes(transfer.total_bytes)}</span>
@@ -656,8 +684,8 @@ function TransferRow({ transfer }: { transfer: TransferProgress }) {
           {transfer.status === 'inprogress' ? formatSpeed(transfer.speed_bps) : transfer.status === 'paused' ? 'Paused' : '—'}
         </span>
         {transfer.status === 'inprogress' && transfer.eta_seconds !== null && (
-          <span className="text-[10px] text-text-muted mt-0.5 leading-tight">
-            ETA: {transfer.eta_seconds}s
+          <span className="text-[11px] text-text-muted mt-0.5 leading-tight">
+            ETA: {formatEta(transfer.eta_seconds)}
           </span>
         )}
       </div>
@@ -692,18 +720,39 @@ function TransferRow({ transfer }: { transfer: TransferProgress }) {
         </div>
       )}
 
+      {/* Folder transfers: what was copied, skipped or failed */}
+      {!isTransferActive && report && (
+        <button
+          type="button"
+          onClick={() => setShowReport(true)}
+          className="shrink-0 px-2 h-6 rounded border border-border text-[11px] text-text-secondary hover:text-text-primary hover:bg-surface-hover bg-transparent cursor-pointer"
+          title="Show what was copied, skipped and failed"
+        >
+          Report{report.failed.length ? ` (${report.failed.length} failed)` : ''}
+        </button>
+      )}
+      {showReport && report &&
+        createPortal(
+          <TransferReportModal
+            report={report}
+            title={`${transfer.source_path} → ${transfer.dest_path}`}
+            onClose={() => setShowReport(false)}
+          />,
+          document.body
+        )}
+
       {/* Status indicator */}
       {!isTransferActive && (
         <div className="w-20 shrink-0 flex justify-end items-center gap-1.5">
           {transfer.status === 'completed' && (
             <>
-              <span className="text-[10px] text-accent-green font-semibold">Completed</span>
+              <span className="text-[11px] text-accent-green font-semibold">Completed</span>
               <CheckCircle2 size={14} className="text-accent-green shrink-0" />
             </>
           )}
           {(transfer.status === 'failed' || transfer.status === 'cancelled') && (
             <>
-              <span className="text-[10px] text-accent-red font-semibold truncate max-w-[80px]" title={transfer.error || 'Failed'}>
+              <span className="text-[11px] text-accent-red font-semibold truncate max-w-[80px]" title={transfer.error || 'Failed'}>
                 {transfer.status === 'cancelled' ? 'Cancelled' : 'Failed'}
               </span>
               <XCircle size={14} className="text-accent-red shrink-0" />

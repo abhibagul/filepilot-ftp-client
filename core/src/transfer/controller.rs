@@ -1,13 +1,15 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU32};
+use super::limiter::RateLimiter;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 pub struct TransferController {
     pub is_cancelled: AtomicBool,
     pub is_paused: AtomicBool,
-    pub speed_limit_bps: AtomicU64,
-    pub bandwidth_scheduling_active: AtomicBool,
-    pub bandwidth_scheduled_limit: AtomicU64,
-    pub bandwidth_scheduled_start_hour: AtomicU32,
-    pub bandwidth_scheduled_end_hour: AtomicU32,
+    /// This transfer's own limit, shared by all of its files and segments.
+    pub limiter: RateLimiter,
+    /// The app-wide limit (global cap and time-of-day window), shared by
+    /// every transfer that runs.
+    pub global_limiter: std::sync::Mutex<Option<Arc<RateLimiter>>>,
     pub integrity_check_active: AtomicBool,
     pub sqlite_pool: std::sync::Mutex<Option<sqlx::SqlitePool>>,
     pub job_id: std::sync::Mutex<Option<String>>,
@@ -21,11 +23,8 @@ impl Default for TransferController {
         Self {
             is_cancelled: AtomicBool::new(false),
             is_paused: AtomicBool::new(false),
-            speed_limit_bps: AtomicU64::new(0),
-            bandwidth_scheduling_active: AtomicBool::new(false),
-            bandwidth_scheduled_limit: AtomicU64::new(0),
-            bandwidth_scheduled_start_hour: AtomicU32::new(9),
-            bandwidth_scheduled_end_hour: AtomicU32::new(17),
+            limiter: RateLimiter::new(0),
+            global_limiter: std::sync::Mutex::new(None),
             integrity_check_active: AtomicBool::new(false),
             sqlite_pool: std::sync::Mutex::new(None),
             job_id: std::sync::Mutex::new(None),
@@ -39,5 +38,29 @@ impl Default for TransferController {
 impl TransferController {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A controller drawing from the app-wide limiter as well as its own.
+    pub fn with_global_limiter(global: Arc<RateLimiter>) -> Self {
+        let c = Self::default();
+        *c.global_limiter.lock().unwrap_or_else(|e| e.into_inner()) = Some(global);
+        c
+    }
+
+    /// Account for `bytes` just sent: wait as long as the stricter of this
+    /// transfer's limit and the app-wide limit requires.
+    pub async fn throttle(&self, bytes: u64) {
+        let own = self.limiter.reserve(bytes);
+        let global = self
+            .global_limiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .map(|g| g.reserve(bytes))
+            .unwrap_or_default();
+        let wait = own.max(global);
+        if wait >= std::time::Duration::from_millis(20) {
+            tokio::time::sleep(wait).await;
+        }
     }
 }

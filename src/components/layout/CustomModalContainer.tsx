@@ -20,35 +20,30 @@ export function CustomModalContainer() {
 
   // Keyboard accessibility
   useEffect(() => {
+    // Capture phase: Enter/Escape answer the dialog and must not also reach
+    // the app underneath (e.g. open the selected file or close a panel).
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' && e.key !== 'Enter') return;
       if (confirmConfig) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          closeConfirm(false);
-        } else if (e.key === 'Enter') {
-          e.preventDefault();
-          closeConfirm(true);
-        }
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closeConfirm(e.key === 'Enter');
       } else if (promptConfig) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          closePrompt(null);
-        } else if (e.key === 'Enter') {
-          e.preventDefault();
-          closePrompt(promptValue);
-        }
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closePrompt(e.key === 'Enter' ? promptValue : null);
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [confirmConfig, promptConfig, promptValue, closeConfirm, closePrompt]);
 
   return (
     <>
       {/* Confirm Modal */}
       {confirmConfig && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] flex items-center justify-center p-4">
           {/* Backdrop */}
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-fade-in" onClick={() => closeConfirm(false)} />
           
@@ -63,7 +58,7 @@ export function CustomModalContainer() {
               </h3>
             </div>
             
-            <p className="text-xs text-text-secondary leading-relaxed">
+            <p className="text-xs text-text-secondary leading-relaxed whitespace-pre-line break-words max-h-[50vh] overflow-y-auto">
               {confirmConfig.message}
             </p>
             
@@ -89,7 +84,7 @@ export function CustomModalContainer() {
 
       {/* Prompt Modal */}
       {promptConfig && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] flex items-center justify-center p-4">
           {/* Backdrop */}
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-fade-in" onClick={() => closePrompt(null)} />
           
@@ -105,7 +100,7 @@ export function CustomModalContainer() {
             </div>
             
             <div className="space-y-1.5">
-              <label className="text-[10px] font-semibold text-text-muted uppercase tracking-wider">
+              <label className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">
                 {promptConfig.message}
               </label>
               <input

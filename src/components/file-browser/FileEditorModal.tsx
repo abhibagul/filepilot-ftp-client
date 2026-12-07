@@ -3,6 +3,8 @@ import { X, Loader2, Save, AlertCircle, Code } from 'lucide-react';
 import Editor from '@monaco-editor/react';
 import * as api from '../../lib/tauri-api';
 import { useConnectionStore } from '../../stores/connectionStore';
+import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useThemeStore } from '../../stores/themeStore';
 
 interface FileEditorModalProps {
   isOpen: boolean;
@@ -57,6 +59,7 @@ export function FileEditorModal({
   fileName,
   initialLine,
 }: FileEditorModalProps) {
+  const appTheme = useThemeStore((s) => s.theme);
   const [content, setContent] = useState('');
   const [editorRef, setEditorRef] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -69,48 +72,80 @@ export function FileEditorModal({
   const [collaborators, setCollaborators] = useState<Record<string, { line: number; col: number }>>({});
 
   const lastConnectRequest = useConnectionStore((s) => s.lastConnectRequest);
-  const localUserName = lastConnectRequest?.username || `Operator-${Math.floor(Math.random() * 1000)}`;
+  const localUserName = lastConnectRequest?.username || 'FilePilot user';
 
-  // WebSockets collaboration lifecycle
+  // Live cursor sharing goes through the corporate vault server of the
+  // active profile (the same server that stores file versions on save).
+  // Profiles that are not in a vault have no collaboration server.
   useEffect(() => {
     if (!isOpen || loading) return;
 
-    const query = new URLSearchParams({
-      collaboration: 'true',
-      file: filePath,
-      user: localUserName,
-    });
-    
-    const socket = new WebSocket(`ws://localhost:8200/collaboration?${query.toString()}`);
-    wsRef.current = socket;
+    let socket: WebSocket | null = null;
+    let cancelled = false;
 
-    socket.onmessage = (event) => {
+    (async () => {
+      const { sessions, profiles } = useConnectionStore.getState();
+      // The profile of the connection this file lives on (local files: none).
+      const activeProfileId = sessions[connectionId]?.profileId ?? null;
+      const profile = profiles.find((p) => p.id === activeProfileId);
+      const vaultId = profile?.tags?.find((t: string) => t.startsWith('vault:'))?.substring(6);
+      if (!vaultId) return;
+      let vault: { url?: string; token?: string } | undefined;
       try {
-        const payload = JSON.parse(event.data);
-        if (payload.type === 'cursor') {
-          setCollaborators((prev) => ({
-            ...prev,
-            [payload.user]: { line: payload.line, col: payload.col },
-          }));
-        } else if (payload.type === 'leave') {
-          setCollaborators((prev) => {
-            const next = { ...prev };
-            delete next[payload.user];
-            return next;
-          });
-        }
-      } catch (err) {
-        console.error('[WS Collab Client] Error processing message:', err);
+        const raw = await api.getSetting('corporate_vaults');
+        vault = raw ? (JSON.parse(raw) as { id: string; url?: string; token?: string }[]).find((v) => v.id === vaultId) : undefined;
+      } catch {
+        return;
       }
-    };
+      if (!vault?.url || cancelled) return;
+      let wsUrl: URL;
+      try {
+        wsUrl = new URL('/collaboration', new URL(vault.url).origin);
+      } catch {
+        return;
+      }
+      wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+      wsUrl.search = new URLSearchParams({
+        file: filePath,
+        connection: activeProfileId ?? '',
+        user: localUserName,
+        token: vault.token ?? '',
+      }).toString();
+
+      socket = new WebSocket(wsUrl.toString());
+      wsRef.current = socket;
+      socket.onerror = () => {
+        // The vault may not offer collaboration; editing works without it.
+      };
+      socket.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload.type === 'cursor') {
+            setCollaborators((prev) => ({
+              ...prev,
+              [payload.user]: { line: payload.line, col: payload.col },
+            }));
+          } else if (payload.type === 'leave') {
+            setCollaborators((prev) => {
+              const next = { ...prev };
+              delete next[payload.user];
+              return next;
+            });
+          }
+        } catch (err) {
+          console.error('[WS Collab Client] Error processing message:', err);
+        }
+      };
+    })();
 
     return () => {
-      socket.close();
+      cancelled = true;
+      socket?.close();
       wsRef.current = null;
       setCollaborators({});
       setDecorations([]);
     };
-  }, [isOpen, filePath, loading]);
+  }, [isOpen, filePath, loading, connectionId]);
 
   // Push local cursor state changes
   useEffect(() => {
@@ -146,7 +181,7 @@ export function FileEditorModal({
           hoverMessage: { value: `**${user}** is here` },
           before: {
             content: ` ${user} `,
-            inlineClassName: 'text-[9px] bg-brand-500/20 text-brand-400 font-bold border border-brand-500/30 rounded px-1 py-0.5 ml-1 select-none pointer-events-none'
+            inlineClassName: 'text-[11px] bg-brand-500/20 text-brand-400 font-bold border border-brand-500/30 rounded px-1 py-0.5 ml-1 select-none pointer-events-none'
           }
         }
       };
@@ -190,7 +225,9 @@ export function FileEditorModal({
       await api.writeFileContent(connectionId, filePath, content);
 
       try {
-        const activeProfileId = useConnectionStore.getState().activeProfileId;
+        // Only files on a vault-managed connection are versioned in that
+        // vault; never local files or files from another server.
+        const activeProfileId = useConnectionStore.getState().sessions[connectionId]?.profileId ?? null;
         if (activeProfileId) {
           const profiles = useConnectionStore.getState().profiles;
           const profile = profiles.find(p => p.id === activeProfileId);
@@ -228,6 +265,11 @@ export function FileEditorModal({
         console.error('Failed to dispatch version backup to vault:', backupErr);
       }
 
+      // Show the new size / date in whichever pane lists this file.
+      const fs = useFileSystemStore.getState();
+      if (connectionId === 'local' || connectionId === fs.leftConnectionId) fs.refreshLocal().catch(() => {});
+      else if (connectionId === useConnectionStore.getState().activeConnection?.connection_id) fs.refreshRemote(connectionId).catch(() => {});
+
       setSaving(false);
       onClose();
     } catch (err) {
@@ -239,7 +281,7 @@ export function FileEditorModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
       <div className="flex flex-col w-full h-[90vh] max-w-5xl bg-surface-1 border border-border rounded-xl overflow-hidden shadow-2xl animate-fade-in">
         {/* Modal Header */}
         <div className="flex items-center justify-between px-4 py-3 bg-surface-2 border-b border-border shrink-0">
@@ -248,9 +290,9 @@ export function FileEditorModal({
               <Code size={14} className="text-brand-400" />
               <span className="truncate">{fileName}</span>
             </h3>
-            <p className="text-[10px] text-text-muted truncate mt-0.5 font-mono">{filePath}</p>
+            <p className="text-[11px] text-text-muted truncate mt-0.5 font-mono">{filePath}</p>
           </div>
-          <button
+          <button aria-label="Close"
             onClick={onClose}
             className="p-1 rounded-md hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
           >
@@ -288,7 +330,7 @@ export function FileEditorModal({
                 }}
                 height="100%"
                 language={getEditorLanguage(fileName)}
-                theme="vs-dark"
+                theme={appTheme === 'light' ? 'light' : 'vs-dark'}
                 value={content}
                 onChange={(val) => setContent(val || '')}
                 loading={

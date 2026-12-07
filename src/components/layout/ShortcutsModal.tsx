@@ -19,7 +19,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
 
@@ -32,7 +32,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
             <Keyboard size={14} className="text-brand-400" />
             <span>Keyboard Shortcuts</span>
           </span>
-          <button
+          <button aria-label="Close"
             onClick={onClose}
             className="p-1 rounded hover:bg-surface-hover text-text-muted hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
           >
@@ -42,7 +42,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3 max-h-[300px]">
-          <p className="text-[10px] text-text-muted select-none text-left">
+          <p className="text-[11px] text-text-muted select-none text-left">
             Use these keyboard hotkeys to navigate the FilePilot client interface with maximum efficiency.
           </p>
 
@@ -54,7 +54,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
                   {item.keys.map((key, kidx) => (
                     <kbd
                       key={kidx}
-                      className="px-1.5 py-0.5 rounded bg-surface-3 border border-border text-[9px] font-bold font-mono text-text-primary uppercase shadow-sm"
+                      className="px-1.5 py-0.5 rounded bg-surface-3 border border-border text-[11px] font-bold font-mono text-text-primary uppercase shadow-sm"
                     >
                       {key}
                     </kbd>

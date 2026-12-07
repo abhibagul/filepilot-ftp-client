@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useFileSystemStore, joinPath, getParentPath } from '../../stores/fileSystemStore';
+import type { RemoteEntry } from '../../types/file';
 import { useConnectionStore } from '../../stores/connectionStore';
 import * as api from '../../lib/tauri-api';
 import { CornerDownLeft, Terminal, Trash2, HelpCircle } from 'lucide-react';
@@ -11,13 +12,21 @@ interface TerminalLine {
   prompt?: string;
 }
 
-const joinPath = (dir: string, name: string, isLocal: boolean) => {
-  const isWindows = isLocal && (dir.includes('\\') || (typeof navigator !== 'undefined' && navigator.userAgent.includes('Windows')));
-  if (isWindows) {
-    return dir.endsWith('\\') ? dir + name : dir + '\\' + name;
-  }
-  return dir.endsWith('/') ? dir + name : dir + '/' + name;
-};
+/** Absolute path? Local paths may be "C:\..." or UNC "\\server\share". */
+const isAbsolutePath = (p: string, isLocalFs: boolean) =>
+  p.startsWith('/') || (isLocalFs && (/^[a-zA-Z]:/.test(p) || p.startsWith('\\\\')));
+
+interface PaneContext {
+  connId: string;
+  dir: string;
+  isLocalFs: boolean;
+  entries: RemoteEntry[];
+  refresh: () => Promise<void>;
+  navigate: (path: string) => Promise<void>;
+}
+
+const resolvePath = (p: string, pane: PaneContext) =>
+  isAbsolutePath(p, pane.isLocalFs) ? p : joinPath(pane.dir, p, pane.isLocalFs);
 
 type ThemeType = 'matrix' | 'cyber' | 'dracula' | 'classic';
 
@@ -32,12 +41,36 @@ export function TerminalPanel() {
     navigateRemote,
     refreshLocal,
     refreshRemote,
+    leftConnectionId,
   } = useFileSystemStore();
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
 
+  /** The active pane: the left one may be the local disk or a server. */
+  const pane = (): PaneContext => {
+    if (activePane === 'local') {
+      return {
+        connId: leftConnectionId || 'local',
+        dir: localPath,
+        isLocalFs: !leftConnectionId,
+        entries: localEntries,
+        refresh: refreshLocal,
+        navigate: (p) => navigateLocal(p),
+      };
+    }
+    const connId = activeConnection?.connection_id || '';
+    return {
+      connId,
+      dir: remotePath,
+      isLocalFs: false,
+      entries: remoteEntries,
+      refresh: () => refreshRemote(connId),
+      navigate: (p) => navigateRemote(connId, p),
+    };
+  };
+
   const [history, setHistory] = useState<TerminalLine[]>([
-    { text: 'FilePilot Direct Access CLI Shell v0.1.0', type: 'system' },
+    { text: `FilePilot Direct Access CLI Shell v${__APP_VERSION__}`, type: 'system' },
     { text: 'Type "help" for a list of available file operations and transfer commands.', type: 'system' },
   ]);
 
@@ -168,7 +201,7 @@ export function TerminalPanel() {
           ]);
           break;
 
-        case 'theme':
+        case 'theme': {
           if (args.length === 0) {
             setHistory((prev) => [
               ...prev,
@@ -184,6 +217,7 @@ export function TerminalPanel() {
             setHistory((prev) => [...prev, { text: `Unknown theme "${selectedTheme}". Choose matrix, cyber, dracula, or classic.`, type: 'error' }]);
           }
           break;
+        }
 
         case 'pwd':
           setHistory((prev) => [
@@ -193,8 +227,8 @@ export function TerminalPanel() {
           break;
 
         case 'ls':
-        case 'dir':
-          const currentList = activePane === 'local' ? localEntries : remoteEntries;
+        case 'dir': {
+          const currentList = pane().entries;
           if (currentList.length === 0) {
             setHistory((prev) => [...prev, { text: 'Empty directory', type: 'output' }]);
           } else {
@@ -209,162 +243,147 @@ export function TerminalPanel() {
             ]);
           }
           break;
+        }
 
-        case 'cd':
+        case 'cd': {
           if (args.length === 0) {
             setHistory((prev) => [...prev, { text: 'cd: missing destination argument', type: 'error' }]);
             break;
           }
-          const targetPath = args[0];
-          const isLocal = activePane === 'local';
-
-          if (isLocal) {
-            if (targetPath === '..') {
-              const parent = localPath.substring(0, Math.max(localPath.lastIndexOf('\\'), localPath.lastIndexOf('/')));
-              await navigateLocal(parent || (localPath.includes('\\') ? 'C:\\' : '/'));
-            } else {
-              const fullPath = targetPath.startsWith('/') || targetPath.includes(':') 
-                ? targetPath 
-                : joinPath(localPath, targetPath, true);
-              await navigateLocal(fullPath);
-            }
-          } else {
-            if (!activeConnection) {
-              setHistory((prev) => [...prev, { text: 'cd: No active remote connection', type: 'error' }]);
-              break;
-            }
-            if (targetPath === '..') {
-              const parent = remotePath.substring(0, remotePath.lastIndexOf('/'));
-              await navigateRemote(activeConnection.connection_id, parent || '/');
-            } else {
-              const fullPath = targetPath.startsWith('/')
-                ? targetPath
-                : joinPath(remotePath, targetPath, false);
-              await navigateRemote(activeConnection.connection_id, fullPath);
-            }
+          const p = pane();
+          if (!p.connId) {
+            setHistory((prev) => [...prev, { text: 'cd: No active remote connection', type: 'error' }]);
+            break;
           }
-          setHistory((prev) => [...prev, { text: `Navigated to ${isLocal ? 'local' : 'remote'} path`, type: 'success' }]);
+          const dest = args[0] === '..' ? getParentPath(p.dir, p.isLocalFs) : resolvePath(args[0], p);
+          await p.navigate(dest);
+          const fs = useFileSystemStore.getState();
+          const err = activePane === 'local' ? fs.localError : fs.remoteError;
+          if (err) {
+            setHistory((prev) => [...prev, { text: `cd: ${err}`, type: 'error' }]);
+          } else {
+            const now = activePane === 'local' ? fs.localPath : fs.remotePath;
+            setHistory((prev) => [...prev, { text: now, type: 'success' }]);
+          }
           break;
+        }
 
         case 'mkdir':
-        case 'md':
+        case 'md': {
           if (args.length === 0) {
             setHistory((prev) => [...prev, { text: 'mkdir: missing directory name', type: 'error' }]);
             break;
           }
-          const folderName = args[0];
-          const hostId = activePane === 'local' ? 'local' : activeConnection?.connection_id;
-          if (!hostId) {
+          const p = pane();
+          if (!p.connId) {
             setHistory((prev) => [...prev, { text: 'mkdir: Active connection missing', type: 'error' }]);
             break;
           }
-          const activeDir = activePane === 'local' ? localPath : remotePath;
-          const makePath = joinPath(activeDir, folderName, activePane === 'local');
-          await api.createDirectory(hostId, makePath, true);
-          if (activePane === 'local') {
-            await refreshLocal();
-          } else {
-            await refreshRemote(hostId);
-          }
-          setHistory((prev) => [...prev, { text: `Directory "${folderName}" successfully created.`, type: 'success' }]);
+          await api.createDirectory(p.connId, resolvePath(args[0], p), true);
+          await p.refresh();
+          setHistory((prev) => [...prev, { text: `Directory "${args[0]}" created.`, type: 'success' }]);
           break;
+        }
 
         case 'rm':
-        case 'del':
+        case 'del': {
           if (args.length === 0) {
             setHistory((prev) => [...prev, { text: 'rm: missing target argument', type: 'error' }]);
             break;
           }
-          const rmTarget = args[0];
-          const delHostId = activePane === 'local' ? 'local' : activeConnection?.connection_id;
-          if (!delHostId) {
+          const p = pane();
+          if (!p.connId) {
             setHistory((prev) => [...prev, { text: 'rm: Active connection missing', type: 'error' }]);
             break;
           }
-
-          const targetParent = activePane === 'local' ? localPath : remotePath;
-          const targetFullPath = rmTarget.startsWith('/') || rmTarget.includes(':')
-            ? rmTarget
-            : joinPath(targetParent, rmTarget, activePane === 'local');
-
-          // Find if directory to set appropriate flag
-          const currentEntries = activePane === 'local' ? localEntries : remoteEntries;
-          const targetEntry = currentEntries.find(e => e.path === targetFullPath || e.name === rmTarget);
-          
-          if (!targetEntry) {
-            setHistory((prev) => [...prev, { text: `rm: "${rmTarget}" not found in active directory`, type: 'error' }]);
+          const full = resolvePath(args[0], p);
+          // Only entries of the current folder are known, so the type
+          // (file or folder) comes from the listing.
+          const target = p.entries.find((e) => e.path === full || e.name === args[0]);
+          if (!target) {
+            setHistory((prev) => [...prev, { text: `rm: "${args[0]}" not found in the current folder`, type: 'error' }]);
             break;
           }
-
-          await api.deleteEntry(delHostId, targetEntry.path, targetEntry.entry_type === 'directory');
-          
-          if (activePane === 'local') {
-            await refreshLocal();
-          } else {
-            await refreshRemote(delHostId);
-          }
-          setHistory((prev) => [...prev, { text: `Successfully deleted "${rmTarget}"`, type: 'success' }]);
+          await api.deleteEntry(p.connId, target.path, target.entry_type === 'directory');
+          await p.refresh();
+          setHistory((prev) => [...prev, { text: `Deleted "${target.name}"`, type: 'success' }]);
           break;
+        }
+
+        case 'mv':
+        case 'move': {
+          if (args.length < 2) {
+            setHistory((prev) => [...prev, { text: 'mv: usage: mv <source> <destination>', type: 'error' }]);
+            break;
+          }
+          const p = pane();
+          if (!p.connId) {
+            setHistory((prev) => [...prev, { text: 'mv: Active connection missing', type: 'error' }]);
+            break;
+          }
+          const src = resolvePath(args[0], p);
+          let dest = resolvePath(args[1], p);
+          // "mv file folder" moves the file into an existing folder.
+          const destDir = p.entries.find((e) => (e.path === dest || e.name === args[1]) && e.entry_type === 'directory');
+          if (destDir) dest = joinPath(destDir.path, src.split(/[/\\]/).pop() || '', p.isLocalFs);
+          await api.renameEntry(p.connId, src, dest);
+          await p.refresh();
+          setHistory((prev) => [...prev, { text: `Moved "${args[0]}" to "${dest}"`, type: 'success' }]);
+          break;
+        }
 
         case 'cat':
-        case 'type':
+        case 'type': {
           if (args.length === 0) {
             setHistory((prev) => [...prev, { text: 'cat: missing filename', type: 'error' }]);
             break;
           }
-          const catFile = args[0];
-          const catHostId = activePane === 'local' ? 'local' : activeConnection?.connection_id;
-          if (!catHostId) {
+          const p = pane();
+          if (!p.connId) {
             setHistory((prev) => [...prev, { text: 'cat: Active connection missing', type: 'error' }]);
             break;
           }
-          const catParent = activePane === 'local' ? localPath : remotePath;
-          const catFullPath = catFile.startsWith('/') || catFile.includes(':')
-            ? catFile
-            : joinPath(catParent, catFile, activePane === 'local');
-
-          setHistory((prev) => [...prev, { text: `Reading file: ${catFile}`, type: 'system' }]);
-          const content = await api.readFileContent(catHostId, catFullPath);
+          const content = await api.readFileContent(p.connId, resolvePath(args[0], p));
           const catLines = content.split('\n');
+          const MAX_LINES = 2000;
           setHistory((prev) => [
             ...prev,
-            ...catLines.map((line) => ({ text: line, type: 'output' as const }))
+            ...catLines.slice(0, MAX_LINES).map((line) => ({ text: line, type: 'output' as const })),
+            ...(catLines.length > MAX_LINES
+              ? [{ text: `… ${catLines.length - MAX_LINES} more lines (open the file in the editor to see all)`, type: 'system' as const }]
+              : []),
           ]);
           break;
+        }
 
-        case 'touch':
+        case 'touch': {
           if (args.length === 0) {
             setHistory((prev) => [...prev, { text: 'touch: missing filename', type: 'error' }]);
             break;
           }
-          const touchFile = args[0];
-          const touchHostId = activePane === 'local' ? 'local' : activeConnection?.connection_id;
-          if (!touchHostId) {
+          const p = pane();
+          if (!p.connId) {
             setHistory((prev) => [...prev, { text: 'touch: Active connection missing', type: 'error' }]);
             break;
           }
-          const touchParent = activePane === 'local' ? localPath : remotePath;
-          const touchFullPath = touchFile.startsWith('/') || touchFile.includes(':')
-            ? touchFile
-            : joinPath(touchParent, touchFile, activePane === 'local');
-
-          await api.writeFileContent(touchHostId, touchFullPath, '');
-          if (activePane === 'local') {
-            await refreshLocal();
-          } else {
-            await refreshRemote(touchHostId);
+          const full = resolvePath(args[0], p);
+          if (p.entries.some((e) => e.path === full || e.name === args[0])) {
+            setHistory((prev) => [...prev, { text: `touch: "${args[0]}" already exists (left unchanged)`, type: 'output' }]);
+            break;
           }
-          setHistory((prev) => [...prev, { text: `File "${touchFile}" successfully created.`, type: 'success' }]);
+          await api.writeFileContent(p.connId, full, '');
+          await p.refresh();
+          setHistory((prev) => [...prev, { text: `File "${args[0]}" created.`, type: 'success' }]);
           break;
+        }
 
-        case 'info':
+        case 'info': {
           if (args.length === 0) {
             setHistory((prev) => [...prev, { text: 'info: missing target filename', type: 'error' }]);
             break;
           }
           const infoTarget = args[0];
-          const infoList = activePane === 'local' ? localEntries : remoteEntries;
-          const infoEntry = infoList.find((e) => e.name.toLowerCase() === infoTarget.toLowerCase() || e.path === infoTarget);
+          const infoEntry = pane().entries.find((e) => e.name.toLowerCase() === infoTarget.toLowerCase() || e.path === infoTarget);
           if (!infoEntry) {
             setHistory((prev) => [...prev, { text: `info: target "${infoTarget}" not found in active directory`, type: 'error' }]);
           } else {
@@ -380,8 +399,9 @@ export function TerminalPanel() {
             ]);
           }
           break;
+        }
 
-        case 'upload':
+        case 'upload': {
           if (!activeConnection) {
             setHistory((prev) => [...prev, { text: 'upload: No active connection', type: 'error' }]);
             break;
@@ -390,16 +410,21 @@ export function TerminalPanel() {
             setHistory((prev) => [...prev, { text: 'upload: missing local file path', type: 'error' }]);
             break;
           }
-          const localSrc = args[0];
+          if (leftConnectionId && !isAbsolutePath(args[0], true)) {
+            setHistory((prev) => [...prev, { text: 'upload: the left pane is on a server; give an absolute local path', type: 'error' }]);
+            break;
+          }
+          const localSrc = isAbsolutePath(args[0], true) ? args[0] : joinPath(localPath, args[0], true);
           const remoteDestName = args[1] || localSrc.split(/[/\\]/).pop() || '';
-          const remoteDestPath = remotePath.endsWith('/') ? remotePath + remoteDestName : `${remotePath}/${remoteDestName}`;
-          
-          setHistory((prev) => [...prev, { text: `Queueing upload for "${localSrc}" to "${remoteDestPath}"`, type: 'system' }]);
-          await api.uploadFile(activeConnection.connection_id, localSrc, remoteDestPath);
-          setHistory((prev) => [...prev, { text: 'Upload job added to transfer queue.', type: 'success' }]);
-          break;
+          const remoteDestPath = isAbsolutePath(remoteDestName, false) ? remoteDestName : joinPath(remotePath, remoteDestName, false);
 
-        case 'download':
+          setHistory((prev) => [...prev, { text: `Queueing upload of "${localSrc}" to "${remoteDestPath}"`, type: 'system' }]);
+          await api.uploadFile(activeConnection.connection_id, localSrc, remoteDestPath);
+          setHistory((prev) => [...prev, { text: 'Upload added to the transfer queue.', type: 'success' }]);
+          break;
+        }
+
+        case 'download': {
           if (!activeConnection) {
             setHistory((prev) => [...prev, { text: 'download: No active connection', type: 'error' }]);
             break;
@@ -408,14 +433,19 @@ export function TerminalPanel() {
             setHistory((prev) => [...prev, { text: 'download: missing remote file path', type: 'error' }]);
             break;
           }
-          const remoteSrc = args[0];
+          if (leftConnectionId && !(args[1] && isAbsolutePath(args[1], true))) {
+            setHistory((prev) => [...prev, { text: 'download: the left pane is on a server; give an absolute local destination', type: 'error' }]);
+            break;
+          }
+          const remoteSrc = isAbsolutePath(args[0], false) ? args[0] : joinPath(remotePath, args[0], false);
           const localDestName = args[1] || remoteSrc.split('/').pop() || '';
-          const localDestPath = localPath.endsWith('\\') ? localPath + localDestName : `${localPath}\\${localDestName}`;
+          const localDestPath = isAbsolutePath(localDestName, true) ? localDestName : joinPath(localPath, localDestName, true);
 
-          setHistory((prev) => [...prev, { text: `Queueing download for "${remoteSrc}" to "${localDestPath}"`, type: 'system' }]);
+          setHistory((prev) => [...prev, { text: `Queueing download of "${remoteSrc}" to "${localDestPath}"`, type: 'system' }]);
           await api.downloadFile(activeConnection.connection_id, remoteSrc, localDestPath);
-          setHistory((prev) => [...prev, { text: 'Download job added to transfer queue.', type: 'success' }]);
+          setHistory((prev) => [...prev, { text: 'Download added to the transfer queue.', type: 'success' }]);
           break;
+        }
 
         default:
           setHistory((prev) => [
@@ -423,8 +453,8 @@ export function TerminalPanel() {
             { text: `Shell error: Command "${commandName}" not found. Type "help" for assistance.`, type: 'error' }
           ]);
       }
-    } catch (err: any) {
-      setHistory((prev) => [...prev, { text: `Execution failed: ${err.toString()}`, type: 'error' }]);
+    } catch (err) {
+      setHistory((prev) => [...prev, { text: `Execution failed: ${err}`, type: 'error' }]);
     }
   };
 
@@ -469,7 +499,7 @@ export function TerminalPanel() {
 
     // Autocomplete file/folder names in active directory
     const partial = tokens.slice(1).join(' ');
-    const entries = activePane === 'local' ? localEntries : remoteEntries;
+    const entries = pane().entries;
     
     const matches = entries
       .filter((entry) => entry.name.toLowerCase().startsWith(partial.toLowerCase()) && entry.name !== '..')
@@ -559,8 +589,8 @@ export function TerminalPanel() {
     const path = promptStr.slice(colonIdx + 1);
 
     return (
-      <span className="inline-flex items-center gap-1.5 mr-2 select-none text-[10px] align-middle">
-        <span className={`px-2 py-0.5 rounded-md font-bold uppercase tracking-wider text-[8px] ${themeStyles.promptBadge}`}>
+      <span className="inline-flex items-center gap-1.5 mr-2 select-none text-[11px] align-middle">
+        <span className={`px-2 py-0.5 rounded-md font-bold uppercase tracking-wider text-[11px] ${themeStyles.promptBadge}`}>
           {label}
         </span>
         <span className={`${themeStyles.pathText} ${isHistory ? 'opacity-70' : ''} truncate max-w-[220px]`} title={path}>
@@ -577,21 +607,21 @@ export function TerminalPanel() {
       <div className="flex items-center justify-between px-3 py-2 bg-[#001721] border-b border-slate-800 shrink-0 select-none text-xs">
         <div className="flex items-center gap-2">
           <Terminal size={14} className="text-[#00b857]" />
-          <span className="font-bold text-[#f9fbfa] uppercase tracking-wider text-[10px]">
+          <span className="font-bold text-[#f9fbfa] uppercase tracking-wider text-[11px]">
             CLI Terminal
           </span>
-          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[8px] font-bold text-slate-400 uppercase">
+          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[11px] font-bold text-slate-400 uppercase">
             {activePane === 'local' ? 'Local System' : 'Remote Host'}
           </span>
         </div>
         <div className="flex items-center gap-3">
           {/* Theme Selector */}
           <div className="flex items-center gap-1.5">
-            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Theme:</span>
+            <span className="text-[11px] text-slate-400 font-bold uppercase tracking-wider">Theme:</span>
             <select
               value={terminalTheme}
               onChange={(e) => setTerminalTheme(e.target.value as ThemeType)}
-              className="bg-[#001e2b] hover:bg-slate-800 text-slate-200 text-[10px] font-bold rounded px-1.5 py-0.5 border border-slate-800 focus:outline-none cursor-pointer"
+              className="bg-[#001e2b] hover:bg-slate-800 text-slate-200 text-[11px] font-bold rounded px-1.5 py-0.5 border border-slate-800 focus:outline-none cursor-pointer"
             >
               <option value="classic">Classic Dev</option>
               <option value="matrix">Matrix Green</option>
@@ -603,7 +633,7 @@ export function TerminalPanel() {
           <button
             type="button"
             onClick={() => setHistory([])}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition-colors bg-transparent border-none cursor-pointer flex items-center gap-1 text-[10px] font-bold"
+            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition-colors bg-transparent border-none cursor-pointer flex items-center gap-1 text-[11px] font-bold"
             title="Clear terminal screen"
           >
             <Trash2 size={11} />
@@ -615,7 +645,7 @@ export function TerminalPanel() {
               setInputVal('help');
               inputRef.current?.focus();
             }}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition-colors bg-transparent border-none cursor-pointer flex items-center gap-1 text-[10px] font-bold"
+            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition-colors bg-transparent border-none cursor-pointer flex items-center gap-1 text-[11px] font-bold"
             title="Show commands help"
           >
             <HelpCircle size={11} />
@@ -675,7 +705,7 @@ export function TerminalPanel() {
             autoCapitalize="off"
             spellCheck="false"
           />
-          <button
+          <button aria-label="Run command" title="Run command"
             type="submit"
             className="p-1 rounded text-slate-500 hover:text-white transition-colors bg-transparent border-none cursor-pointer flex items-center"
           >

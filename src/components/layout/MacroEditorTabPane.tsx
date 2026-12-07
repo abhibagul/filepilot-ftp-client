@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
 import Editor from '@monaco-editor/react';
-import { Play, Save, FileCode, Terminal, HelpCircle, Columns, Rows } from 'lucide-react';
+import { Play, Save, FileCode, Terminal, HelpCircle, Columns, Rows, Square } from 'lucide-react';
 import { useMacroStore, MacroScript } from '../../stores/macroStore';
-import { runMacroInSandbox } from '../../lib/macroSandbox';
+import { runMacroInSandbox, stopAllScripts } from '../../lib/macroSandbox';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { SplitPane } from './SplitPane';
+import { useToastStore } from '../../stores/toastStore';
 
 interface MacroEditorTabPaneProps {
   tab: {
@@ -173,20 +174,20 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
     try {
       const data = JSON.parse(text);
       if (data && data.entry) {
-        const path = data.entry.path.replace(/\\/g, '\\\\');
+        // A JS string literal: escapes backslashes and quotes in the path.
+        const path = JSON.stringify(String(data.entry.path));
         const isDir = data.entry.entry_type === 'directory';
         
-        let connId = 'null';
-        if (data.pane === 'remote') {
-          const currentTab = useFileSystemStore.getState().tabs.find(t => t.id === useFileSystemStore.getState().activeTabId);
-          const rawId = currentTab?.connectionId || '';
-          connId = rawId ? `'${rawId}'` : 'null';
-        }
+        // null is the local disk; the left pane may show a server too.
+        const fs = useFileSystemStore.getState();
+        const currentTab = fs.tabs.find(t => t.id === fs.activeTabId);
+        const rawId = data.pane === 'remote' ? currentTab?.connectionId : fs.leftConnectionId;
+        const connId = rawId ? `'${rawId}'` : 'null';
         
         if (isDir) {
-          insertText = `await fp.list(${connId}, "${path}")`;
+          insertText = `await fp.list(${connId}, ${path})`;
         } else {
-          insertText = `"${path}"`;
+          insertText = path;
         }
       }
     } catch (_) {
@@ -217,14 +218,17 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
     loadScripts();
   }, []);
 
-  // Update editor state based on the tab's macroScriptId
+  // Load the tab's script once (and again only if the tab points at another
+  // script): reloading on every store change would throw away unsaved edits
+  // whenever any macro is saved.
+  const loadedScriptId = useRef<string | null>(null);
   useEffect(() => {
-    if (tab.macroScriptId) {
-      const active = scripts.find(s => s.id === tab.macroScriptId);
-      if (active) {
-        setScriptName(active.name);
-        setCode(active.code);
-      }
+    if (!tab.macroScriptId || loadedScriptId.current === tab.macroScriptId) return;
+    const active = scripts.find(s => s.id === tab.macroScriptId);
+    if (active) {
+      loadedScriptId.current = tab.macroScriptId;
+      setScriptName(active.name);
+      setCode(active.code);
     }
   }, [tab.macroScriptId, scripts]);
 
@@ -267,15 +271,11 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
       code,
     };
     saveScript(updatedScript);
-    // Also update tab title dynamically
-    const store = useFileSystemStore.getState();
-    const currentTab = store.tabs.find(t => t.id === tab.id);
-    if (currentTab) {
-      currentTab.title = `Macro: ${scriptName}`;
-      // Trigger shallow store update to re-render tab bar
-      store.setActiveTabId(tab.id);
-    }
-    alert('Script saved successfully!');
+    // Show the new name on the tab.
+    useFileSystemStore.setState((s) => ({
+      tabs: s.tabs.map((t) => (t.id === tab.id ? { ...t, title: `Macro: ${scriptName}` } : t)),
+    }));
+    useToastStore.getState().addToast('Script saved.', 'success', 2500);
   };
 
   return (
@@ -287,7 +287,7 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
           {/* Toolbar */}
           <div className="px-4 py-2 border-b border-[#113243] bg-[#001017]/30 flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-              <span className="text-[10px] font-black text-white uppercase tracking-wider flex items-center gap-1.5">
+              <span className="text-[11px] font-black text-white uppercase tracking-wider flex items-center gap-1.5">
                 <FileCode className="w-4 h-4 text-[#00b857] animate-pulse" />
                 <span>Editing Macro Script</span>
               </span>
@@ -303,7 +303,7 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
               />
               <button
                 onClick={handleSave}
-                className="p-1.5 rounded-lg bg-[#001721] hover:bg-[#002a3a] text-slate-200 border border-[#113243] hover:border-brand-500/40 font-bold text-[10px] cursor-pointer flex items-center gap-1"
+                className="p-1.5 rounded-lg bg-[#001721] hover:bg-[#002a3a] text-slate-200 border border-[#113243] hover:border-brand-500/40 font-bold text-[11px] cursor-pointer flex items-center gap-1"
               >
                 <Save size={11} className="text-brand-400" />
                 <span>Save Macro</span>
@@ -311,7 +311,7 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
               
               <button
                 onClick={addMacroDocsTab}
-                className="p-1.5 rounded-lg bg-[#001721] hover:bg-[#002a3a] text-slate-200 border border-[#113243] hover:border-[#00b857]/40 font-bold text-[10px] cursor-pointer flex items-center gap-1"
+                className="p-1.5 rounded-lg bg-[#001721] hover:bg-[#002a3a] text-slate-200 border border-[#113243] hover:border-[#00b857]/40 font-bold text-[11px] cursor-pointer flex items-center gap-1"
                 title="Open API Documentation Tab"
               >
                 <HelpCircle size={11} className="text-[#00b857]" />
@@ -367,22 +367,30 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
 
           {/* Run bar */}
           <div className="p-3 border-t border-[#113243] bg-[#001017]/40 flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
               <HelpCircle size={12} className="text-cyan-405" />
               <span>Uses global variable <code>fp</code> (e.g. <code>await fp.list(null, '/')</code>).</span>
             </div>
-            <button
-              onClick={handleRun}
-              disabled={isRunning}
-              className={`px-4 py-1.5 rounded-lg font-black border-none cursor-pointer flex items-center gap-1.5 transition-all text-xs active:scale-98
-                ${isRunning 
-                  ? 'bg-slate-700 text-slate-550 cursor-not-allowed opacity-50' 
-                  : 'bg-[#00b857] text-white hover:bg-[#00a34b] hover:shadow-[0_0_15px_rgba(0,184,87,0.4)]'
-                }`}
-            >
-              <Play size={12} className={isRunning ? 'animate-spin' : ''} />
-              <span>{isRunning ? 'Running Script...' : 'Run Script'}</span>
-            </button>
+            {isRunning ? (
+              <button
+                onClick={() => {
+                  stopAllScripts();
+                  addLog('--- Stopped ---');
+                }}
+                className="px-4 py-1.5 rounded-lg font-bold border-none cursor-pointer flex items-center gap-1.5 text-xs bg-accent-red text-white hover:opacity-90"
+              >
+                <Square size={12} />
+                <span>Stop</span>
+              </button>
+            ) : (
+              <button
+                onClick={handleRun}
+                className="px-4 py-1.5 rounded-lg font-bold border-none cursor-pointer flex items-center gap-1.5 transition-all text-xs bg-[#00b857] text-white hover:bg-[#00a34b]"
+              >
+                <Play size={12} />
+                <span>Run Script</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -392,22 +400,22 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
           <div className="px-4 py-2.5 border-b border-[#113243] bg-[#001721] flex items-center justify-between shrink-0">
             <div className="flex items-center gap-1.5">
               <Terminal size={13} className="text-[#00b857]" />
-              <span className="text-[10px] font-black text-white uppercase tracking-wider">Console Log Output</span>
+              <span className="text-[11px] font-black text-white uppercase tracking-wider">Console Log Output</span>
             </div>
             <button
               onClick={clearLogs}
-              className="text-[9px] font-bold text-slate-400 hover:text-white bg-transparent border-none cursor-pointer"
+              className="text-[11px] font-bold text-slate-400 hover:text-white bg-transparent border-none cursor-pointer"
             >
               Clear
             </button>
           </div>
 
           {/* Logs List */}
-          <div className="flex-1 overflow-y-auto p-3 font-mono text-[10px] space-y-1 scrollbar-thin scrollbar-thumb-[#113243]">
+          <div className="flex-1 overflow-y-auto p-3 font-mono text-[11px] space-y-1 scrollbar-thin scrollbar-thumb-[#113243]">
             {logs.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-slate-650 gap-1.5">
+              <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-1.5">
                 <Terminal size={18} className="opacity-25" />
-                <span className="text-[9px] italic">Console feed is empty</span>
+                <span className="text-[11px] italic">Console feed is empty</span>
               </div>
             ) : (
               logs.map((log, i) => (

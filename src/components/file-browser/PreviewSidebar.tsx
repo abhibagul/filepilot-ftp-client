@@ -38,15 +38,30 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
     setError(null);
     setIsModalOpen(false);
 
+    // Files are read whole, so very large ones are not previewed.
+    const MAX_TEXT = 2 * 1024 * 1024;
+    const MAX_IMAGE = 25 * 1024 * 1024;
+    const size = entry.size || 0;
+    if ((isText && size > MAX_TEXT) || (isImage && size > MAX_IMAGE)) {
+      setLoading(false);
+      setError('File is too large to preview. Open it in the editor or download it instead.');
+      return;
+    }
+
+    // Selection can change before a read finishes: ignore stale results.
+    let cancelled = false;
+
     if (isText) {
       setLoading(true);
       // Read text content
       api.readFileContent(connectionId, entry.path)
         .then((val) => {
+          if (cancelled) return;
           setContent(val.slice(0, 10000)); // Limit to first 10k chars for preview performance
           setLoading(false);
         })
         .catch((err) => {
+          if (cancelled) return;
           setError(String(err));
           setLoading(false);
         });
@@ -55,15 +70,22 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
       // Read binary base64
       api.readFileBinary(connectionId, entry.path)
         .then((b64) => {
-          const mime = ext === 'svg' ? 'image/svg+xml' : `image/${ext}`;
+          if (cancelled) return;
+          const mime = ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' ? 'image/jpeg' : ext === 'ico' ? 'image/x-icon' : `image/${ext}`;
           setImgUrl(`data:${mime};base64,${b64}`);
           setLoading(false);
         })
         .catch((err) => {
+          if (cancelled) return;
           setError(String(err));
           setLoading(false);
         });
+    } else {
+      setLoading(false);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [entry, connectionId]);
 
   if (!entry) return null;
@@ -82,7 +104,7 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
           <Eye size={12} className="text-[#00b857]" />
           <span>File Preview</span>
         </span>
-        <button
+        <button aria-label="Close preview"
           onClick={onClose}
           className="p-0.5 rounded hover:bg-surface-hover text-text-muted hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
         >
@@ -97,10 +119,10 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
           {loading ? (
             <div className="flex flex-col items-center gap-1.5 text-text-muted">
               <Loader2 size={18} className="animate-spin text-[#00b857]" />
-              <span className="text-[10px]">Loading preview...</span>
+              <span className="text-[11px]">Loading preview...</span>
             </div>
           ) : error ? (
-            <div className="text-[10px] text-accent-red text-center px-2">
+            <div className="text-[11px] text-accent-red text-center px-2">
               <span>Preview failed:</span>
               <span className="block mt-1 font-mono break-all opacity-80">{error}</span>
             </div>
@@ -111,13 +133,13 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
               className="max-w-full max-h-[180px] object-contain shadow-sm"
             />
           ) : content ? (
-            <div className="w-full h-[180px] overflow-hidden text-[9px] font-mono text-text-secondary select-text text-left leading-relaxed break-words bg-surface-0 p-2 border border-border/40">
+            <div className="w-full h-[180px] overflow-hidden text-[11px] font-mono text-text-secondary select-text text-left leading-relaxed break-words bg-surface-0 p-2 border border-border/40">
               <pre className="m-0 whitespace-pre-wrap">{content}</pre>
             </div>
           ) : isDirectory ? (
             <div className="flex flex-col items-center gap-1 text-text-muted">
               <File size={28} className="text-[#00b857]" />
-              <span className="font-semibold text-[10px]">Folder</span>
+              <span className="font-semibold text-[11px]">Folder</span>
             </div>
           ) : (
             <div className="flex flex-col items-center gap-1 text-text-muted">
@@ -128,7 +150,7 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
               ) : (
                 <File size={28} className="text-text-muted" />
               )}
-              <span className="text-[10px] uppercase font-bold tracking-wider">{ext || 'unknown'}</span>
+              <span className="text-[11px] uppercase font-bold tracking-wider">{ext || 'unknown'}</span>
             </div>
           )}
 
@@ -136,7 +158,7 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
           {!loading && !error && (imgUrl || content) && (
             <button
               onClick={() => setIsModalOpen(true)}
-              className="absolute bottom-2 right-2 p-1.5 rounded bg-brand-600 hover:bg-brand-700 text-white shadow-lg transition-all border-none cursor-pointer flex items-center justify-center gap-1 font-bold text-[9px]"
+              className="absolute bottom-2 right-2 p-1.5 rounded bg-brand-600 hover:bg-brand-700 text-white shadow-lg transition-all border-none cursor-pointer flex items-center justify-center gap-1 font-bold text-[11px]"
               title="Expand High-Res Preview"
             >
               <Maximize2 size={10} />
@@ -147,32 +169,32 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
 
         {/* Metadata Details */}
         <div className="space-y-2 select-text text-left">
-          <h4 className="font-bold text-text-primary text-[10px] uppercase tracking-wider text-text-muted">Properties</h4>
+          <h4 className="font-bold text-text-primary text-[11px] uppercase tracking-wider text-text-muted">Properties</h4>
           
-          <div className="space-y-1.5 font-mono text-[10px] text-text-secondary bg-surface-3/50 p-2 rounded border border-border/40">
+          <div className="space-y-1.5 font-mono text-[11px] text-text-secondary bg-surface-3/50 p-2 rounded border border-border/40">
             <div>
-              <span className="text-text-muted block text-[9px] uppercase font-bold tracking-wide">Name:</span>
+              <span className="text-text-muted block text-[11px] uppercase font-bold tracking-wide">Name:</span>
               <span className="text-text-primary break-all font-semibold font-sans">{entry.name}</span>
             </div>
             <div>
-              <span className="text-text-muted block text-[9px] uppercase font-bold tracking-wide">Path:</span>
+              <span className="text-text-muted block text-[11px] uppercase font-bold tracking-wide">Path:</span>
               <span className="break-all">{entry.path}</span>
             </div>
             {entry.size !== undefined && (
               <div>
-                <span className="text-text-muted block text-[9px] uppercase font-bold tracking-wide">Size:</span>
+                <span className="text-text-muted block text-[11px] uppercase font-bold tracking-wide">Size:</span>
                 <span>{entry.size.toLocaleString()} bytes</span>
               </div>
             )}
             {entry.modified && (
               <div>
-                <span className="text-text-muted block text-[9px] uppercase font-bold tracking-wide">Modified:</span>
+                <span className="text-text-muted block text-[11px] uppercase font-bold tracking-wide">Modified:</span>
                 <span>{new Date(entry.modified).toLocaleString()}</span>
               </div>
             )}
             {entry.permissions && (
               <div>
-                <span className="text-text-muted block text-[9px] uppercase font-bold tracking-wide">Permissions:</span>
+                <span className="text-text-muted block text-[11px] uppercase font-bold tracking-wide">Permissions:</span>
                 <span>{entry.permissions}</span>
               </div>
             )}

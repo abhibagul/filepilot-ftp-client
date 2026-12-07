@@ -1,684 +1,819 @@
-// FilePilot Sync & Backup Scheduler UI Component
-import { useState, useEffect } from 'react';
+// Scheduled jobs: copy new and changed files between folders on a schedule.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import {
-  Calendar,
-  Clock,
+  CalendarClock,
   Play,
   Pause,
   Trash2,
   Plus,
-  RefreshCw,
+  Pencil,
+  Square,
   X,
   ArrowRight,
-  Folder,
-  AlertCircle,
+  FolderOpen,
+  AlertTriangle,
   CheckCircle2,
+  XCircle,
+  Loader2,
+  Clock,
+  Info,
+  RefreshCw,
 } from 'lucide-react';
-import {
-  listSyncJobs,
-  createSyncJob,
-  deleteSyncJob,
-  toggleSyncJob,
-  type SyncJob,
-} from '../../lib/tauri-api';
+import * as api from '../../lib/tauri-api';
+import type { SyncJob, SyncJobInput, SyncJobFinished, SyncConflictRecord } from '../../lib/tauri-api';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useModalStore } from '../../stores/modalStore';
+import { useToastStore } from '../../stores/toastStore';
+import {
+  DAY_SHORT,
+  DEFAULT_SPEC,
+  HOUR_INTERVALS,
+  MINUTE_INTERVALS,
+  describeSchedule,
+  formatAgo,
+  formatDuration,
+  formatWhen,
+  fromCron,
+  toCron,
+  type Frequency,
+  type ScheduleSpec,
+} from '../../lib/schedule';
+import { formatBytes } from '../../lib/formatters';
+import { FolderPicker } from '../layout/FolderPicker';
+
+const inputCls =
+  'h-8 px-2.5 bg-surface-1 border border-border rounded-md text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:border-brand-500';
+const btnCls =
+  'inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border bg-surface-1 hover:bg-surface-hover text-xs text-text-primary cursor-pointer disabled:opacity-50';
+const iconBtn =
+  'p-1.5 rounded-md text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer disabled:opacity-40';
 
 export function SchedulerTab() {
   const confirm = useModalStore((s) => s.confirm);
+  const toast = useToastStore((s) => s.addToast);
   const [jobs, setJobs] = useState<SyncJob[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [running, setRunning] = useState<Record<string, string>>({});
+  const [conflicts, setConflicts] = useState<SyncConflictRecord[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [editing, setEditing] = useState<SyncJob | 'new' | null>(null);
+  const [reviewing, setReviewing] = useState<SyncJob | null>(null);
+  const [, setTick] = useState(0);
 
-  const fetchJobs = async () => {
-    setLoading(true);
-    setError(null);
+  const refresh = useCallback(async () => {
     try {
-      const res = await listSyncJobs();
-      setJobs(res);
-    } catch (e: any) {
-      setError(e.toString());
+      const [list, run, conf] = await Promise.all([
+        api.listSyncJobs(),
+        api.runningSyncJobs().catch(() => ({})),
+        api.getUnresolvedConflicts().catch(() => []),
+      ]);
+      setJobs(list);
+      setRunning(run);
+      setConflicts(conf);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchJobs();
   }, []);
 
-  const handleToggle = async (id: string, currentEnabled: number) => {
-    try {
-      await toggleSyncJob(id, currentEnabled === 0);
-      fetchJobs();
-    } catch (e: any) {
-      setError(e.toString());
-    }
-  };
+  useEffect(() => {
+    void refresh();
+    // Jobs start in the background on their schedule: keep the list current.
+    const poll = setInterval(() => void refresh(), 5000);
+    // Relative times ("in 5 min") move on.
+    const clock = setInterval(() => setTick((t) => t + 1), 30000);
+    let unlisten: (() => void) | undefined;
+    listen<SyncJobFinished>('sync-job-finished', () => void refresh())
+      .then((u) => (unlisten = u))
+      .catch(() => {});
+    return () => {
+      clearInterval(poll);
+      clearInterval(clock);
+      unlisten?.();
+    };
+  }, [refresh]);
 
-  const handleDelete = async (id: string) => {
-    if (!await confirm('Delete Scheduled Task', 'Are you sure you want to delete this scheduled task?')) return;
+  const conflictsByJob = useMemo(() => {
+    const m: Record<string, SyncConflictRecord[]> = {};
+    for (const c of conflicts) (m[c.job_id] ||= []).push(c);
+    return m;
+  }, [conflicts]);
+
+  const act = async (fn: () => Promise<unknown>, ok?: string) => {
     try {
-      await deleteSyncJob(id);
-      fetchJobs();
-    } catch (e: any) {
-      setError(e.toString());
+      await fn();
+      if (ok) toast(ok, 'success', 2500);
+    } catch (e) {
+      toast(String(e), 'error');
     }
+    void refresh();
   };
 
   return (
-    <div className="flex flex-col h-full overflow-hidden select-none p-3 space-y-3">
-      {/* Header toolbar */}
-      <div className="flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-1.5">
-          <Calendar size={14} className="text-brand-400" />
-          <span className="text-[10px] uppercase font-bold text-text-muted tracking-wider">
-            Scheduled Backups & Syncs
-          </span>
+    <div className="flex flex-col h-full overflow-hidden p-3 gap-3 text-left">
+      <div className="flex items-center justify-between gap-3 shrink-0">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-text-primary">
+            <CalendarClock size={14} className="text-brand-400" /> Scheduled jobs
+          </div>
+          <p className="text-[11px] text-text-muted truncate">
+            Copy new and changed files between folders on a schedule, while FilePilot is running. A run missed while it
+            was closed happens once at the next start.
+          </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={fetchJobs}
-            disabled={loading}
-            className="p-1 rounded hover:bg-surface-3 text-text-secondary hover:text-text-primary transition-colors cursor-pointer border-none bg-transparent"
-            title="Refresh jobs list"
-          >
-            <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button type="button" onClick={() => void refresh()} className={iconBtn} title="Refresh" aria-label="Refresh">
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
           </button>
           <button
-            onClick={() => setShowCreateModal(true)}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-semibold transition-colors cursor-pointer border-none shadow-sm shadow-brand-600/10"
+            type="button"
+            onClick={() => setEditing('new')}
+            className="inline-flex items-center gap-1 h-7 px-3 rounded-md bg-brand-500 hover:bg-brand-400 text-white text-xs font-semibold border-none cursor-pointer"
           >
-            <Plus size={11} />
-            <span>Create Task</span>
+            <Plus size={13} /> New job
           </button>
         </div>
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 p-2 rounded bg-accent-red/10 border border-accent-red/20 text-[10px] text-accent-red shrink-0">
-          <AlertCircle size={12} />
-          <span>{error}</span>
+        <div className="flex items-start gap-2 p-2 rounded-md bg-accent-red/10 border border-accent-red/30 text-xs text-accent-red">
+          <AlertTriangle size={13} className="shrink-0 mt-0.5" /> {error}
         </div>
       )}
 
-      {/* Main List */}
-      <div className="flex-1 overflow-y-auto scrollbar-thin space-y-2">
+      <div className="flex-1 overflow-y-auto space-y-2 min-h-0">
         {loading && jobs.length === 0 ? (
-          <div className="flex items-center justify-center py-8 text-xs text-text-muted">
-            <RefreshCw size={14} className="animate-spin mr-1.5" />
-            Loading scheduled tasks...
+          <div className="flex items-center justify-center py-10 text-xs text-text-muted">
+            <Loader2 size={14} className="animate-spin mr-1.5" /> Loading…
           </div>
         ) : jobs.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-8 text-center text-xs text-text-muted space-y-1.5">
-            <Calendar size={24} className="opacity-25" />
-            <p>No backup or sync jobs scheduled.</p>
-            <p className="text-[10px] opacity-75">Click "Create Task" above to configure periodic directory transfers.</p>
+          <div className="flex flex-col items-center justify-center py-10 text-center gap-2">
+            <CalendarClock size={28} className="text-text-muted opacity-40" />
+            <p className="text-xs text-text-primary font-medium">No scheduled jobs yet</p>
+            <p className="text-[11px] text-text-muted max-w-sm">
+              For example, back up a folder on this computer to your server every night, or copy new files from one
+              server to another every hour.
+            </p>
+            <button type="button" onClick={() => setEditing('new')} className={btnCls}>
+              <Plus size={12} /> Create a job
+            </button>
           </div>
         ) : (
           jobs.map((job) => (
-            <JobRow
+            <JobCard
               key={job.id}
               job={job}
-              onToggle={() => handleToggle(job.id, job.enabled)}
-              onDelete={() => handleDelete(job.id)}
+              running={!!running[job.id]}
+              conflicts={conflictsByJob[job.id]?.length ?? 0}
+              onRun={() => act(() => api.runSyncJobNow(job.id), `Started “${job.name}”. Follow it under Transfers.`)}
+              onCancel={() => act(() => api.cancelSyncJob(job.id))}
+              onToggle={() => act(() => api.toggleSyncJob(job.id, job.enabled === 0))}
+              onEdit={() => setEditing(job)}
+              onReview={() => setReviewing(job)}
+              onDelete={async () => {
+                if (!(await confirm('Delete job', `Delete the job “${job.name}”? Files already copied are not touched.`))) return;
+                void act(() => api.deleteSyncJob(job.id), 'Job deleted.');
+              }}
             />
           ))
         )}
       </div>
 
-      {showCreateModal && (
-        <CreateJobModal
-          onClose={() => setShowCreateModal(false)}
-          onSuccess={() => {
-            setShowCreateModal(false);
-            fetchJobs();
+      {editing && (
+        <JobEditor
+          job={editing === 'new' ? null : editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            void refresh();
           }}
+        />
+      )}
+      {reviewing && (
+        <ConflictReview
+          job={reviewing}
+          conflicts={conflictsByJob[reviewing.id] ?? []}
+          onClose={() => setReviewing(null)}
+          onChanged={() => void refresh()}
         />
       )}
     </div>
   );
 }
 
-function JobRow({
+function useEndpointName() {
+  const profiles = useConnectionStore((s) => s.profiles);
+  return (profileId?: string | null) => {
+    if (!profileId) return { name: 'This computer', missing: false };
+    const p = profiles.find((x) => x.id === profileId);
+    return p ? { name: p.name, missing: false } : { name: 'Deleted connection', missing: true };
+  };
+}
+
+function JobCard({
   job,
+  running,
+  conflicts,
+  onRun,
+  onCancel,
   onToggle,
+  onEdit,
+  onReview,
   onDelete,
 }: {
   job: SyncJob;
+  running: boolean;
+  conflicts: number;
+  onRun: () => void;
+  onCancel: () => void;
   onToggle: () => void;
+  onEdit: () => void;
+  onReview: () => void;
   onDelete: () => void;
 }) {
-  const profiles = useConnectionStore((s) => s.profiles);
-  const srcProfileName = job.source_profile
-    ? profiles.find((p) => p.id === job.source_profile)?.name || 'Remote Server'
-    : 'Local Filesystem';
-  const destProfileName = job.dest_profile
-    ? profiles.find((p) => p.id === job.dest_profile)?.name || 'Remote Server'
-    : 'Local Filesystem';
+  const endpoint = useEndpointName();
+  const src = endpoint(job.source_profile);
+  const dst = endpoint(job.dest_profile);
+  const enabled = job.enabled === 1;
+  const [next, setNext] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!enabled) {
+      setNext(null);
+      return;
+    }
+    api
+      .previewSchedule(job.schedule, 1)
+      .then((r) => !cancelled && setNext(r[0] ?? null))
+      .catch(() => !cancelled && setNext(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [job.schedule, enabled, job.last_run]);
+
+  const status = job.last_status;
+  const StatusIcon = status === 'success' ? CheckCircle2 : status === 'cancelled' ? Square : status ? XCircle : Clock;
+  const statusTone =
+    status === 'success' ? 'text-accent-green' : status === 'partial' ? 'text-accent-amber' : status === 'failed' ? 'text-accent-red' : 'text-text-muted';
 
   return (
-    <div className={`p-3 rounded-lg border bg-surface-2 transition-all flex items-center justify-between gap-4
-                     ${job.enabled === 1 ? 'border-border' : 'border-border/40 opacity-60'}`}>
-      <div className="space-y-1 min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-text-primary truncate">{job.name}</span>
-          <span className="px-1.5 py-0.5 rounded-full bg-surface-3 text-text-secondary text-[9px] font-mono font-medium">
-            {job.schedule}
-          </span>
-          {job.enabled === 1 ? (
-            <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-accent-green/10 text-accent-green text-[9px] font-semibold">
-              <CheckCircle2 size={8} /> Active
+    <div className={`rounded-lg border border-border bg-surface-2 px-3 py-2.5 ${enabled ? '' : 'opacity-70'}`}>
+      <div className="flex items-start gap-3">
+        <div className="flex-1 min-w-0 space-y-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-semibold text-text-primary truncate">{job.name}</span>
+            {running ? (
+              <span className="inline-flex items-center gap-1 px-1.5 rounded-full bg-brand-500/15 text-brand-400 text-[11px] font-medium">
+                <Loader2 size={10} className="animate-spin" /> Running
+              </span>
+            ) : !enabled ? (
+              <span className="px-1.5 rounded-full bg-surface-3 text-text-muted text-[11px] font-medium">Paused</span>
+            ) : null}
+            <span className="text-[11px] text-text-secondary">{describeSchedule(job.schedule)}</span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px] text-text-secondary min-w-0">
+            <span className={`shrink-0 font-medium ${src.missing ? 'text-accent-red' : 'text-text-primary'}`}>{src.name}</span>
+            <span className="font-mono truncate" title={job.source_path}>
+              {job.source_path}
             </span>
+            <ArrowRight size={11} className="shrink-0 text-text-muted" />
+            <span className={`shrink-0 font-medium ${dst.missing ? 'text-accent-red' : 'text-text-primary'}`}>{dst.name}</span>
+            <span className="font-mono truncate" title={job.dest_path}>
+              {job.dest_path}
+            </span>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] text-text-muted flex-wrap">
+            <span className={`inline-flex items-center gap-1 min-w-0 ${statusTone}`} title={job.last_message ?? undefined}>
+              <StatusIcon size={11} className="shrink-0" />
+              {job.last_run ? (
+                <span className="truncate max-w-[480px]">
+                  {formatAgo(job.last_run)}
+                  {job.last_message ? ` · ${job.last_message}` : ''}
+                  {job.last_duration_ms ? ` · ${formatDuration(job.last_duration_ms)}` : ''}
+                </span>
+              ) : (
+                <span>Not run yet</span>
+              )}
+            </span>
+            {enabled && next && !running && <span>Next: {formatWhen(next)}</span>}
+            {conflicts > 0 && (
+              <button
+                type="button"
+                onClick={onReview}
+                className="inline-flex items-center gap-1 text-accent-amber hover:underline bg-transparent border-none cursor-pointer p-0 text-[11px]"
+              >
+                <AlertTriangle size={11} /> {conflicts} conflict{conflicts !== 1 ? 's' : ''} — review
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-0.5 shrink-0">
+          {running ? (
+            <button type="button" onClick={onCancel} className={`${iconBtn} hover:text-accent-red`} title="Stop this run" aria-label="Stop this run">
+              <Square size={13} />
+            </button>
           ) : (
-            <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-text-muted/10 text-text-muted text-[9px] font-semibold">
-              <Clock size={8} /> Paused
-            </span>
+            <button type="button" onClick={onRun} className={`${iconBtn} hover:text-accent-green`} title="Run now" aria-label="Run now">
+              <Play size={13} />
+            </button>
           )}
+          <button type="button" onClick={onEdit} className={iconBtn} title="Edit" aria-label="Edit">
+            <Pencil size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={onToggle}
+            className={iconBtn}
+            title={enabled ? 'Pause the schedule' : 'Resume the schedule'}
+            aria-label={enabled ? 'Pause the schedule' : 'Resume the schedule'}
+          >
+            {enabled ? <Pause size={13} /> : <CalendarClock size={13} />}
+          </button>
+          <button type="button" onClick={onDelete} className={`${iconBtn} hover:text-accent-red`} title="Delete" aria-label="Delete">
+            <Trash2 size={13} />
+          </button>
         </div>
-
-        {/* Paths Details */}
-        <div className="flex items-center gap-2 text-[10px] text-text-muted font-medium truncate">
-          <span className="flex items-center gap-1 text-text-secondary">
-            <Folder size={10} className="text-text-muted" />
-            <span className="font-semibold text-brand-400">{srcProfileName}:</span>
-            <span className="truncate">{job.source_path}</span>
-          </span>
-          <ArrowRight size={10} className="shrink-0" />
-          <span className="flex items-center gap-1 text-text-secondary">
-            <Folder size={10} className="text-text-muted" />
-            <span className="font-semibold text-brand-400">{destProfileName}:</span>
-            <span className="truncate">{job.dest_path}</span>
-          </span>
-        </div>
-
-        {/* Last Run Info */}
-        <div className="text-[9px] text-text-muted flex items-center gap-1">
-          <Clock size={9} />
-          <span>Last Run: {job.last_run ? new Date(job.last_run).toLocaleString() : 'Never'}</span>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-1 shrink-0">
-        <button
-          onClick={onToggle}
-          className={`p-1.5 rounded-lg hover:bg-surface-hover transition-colors cursor-pointer border-none bg-transparent
-                      ${job.enabled === 1 ? 'text-accent-amber hover:text-accent-amber' : 'text-accent-green hover:text-accent-green'}`}
-          title={job.enabled === 1 ? 'Pause Task' : 'Activate Task'}
-        >
-          {job.enabled === 1 ? <Pause size={12} /> : <Play size={12} />}
-        </button>
-        <button
-          onClick={onDelete}
-          className="p-1.5 rounded-lg hover:bg-surface-hover text-text-muted hover:text-accent-red transition-colors cursor-pointer border-none bg-transparent"
-          title="Delete Task"
-        >
-          <Trash2 size={12} />
-        </button>
       </div>
     </div>
   );
 }
 
-function CreateJobModal({
-  onClose,
-  onSuccess,
-}: {
-  onClose: () => void;
-  onSuccess: () => void;
-}) {
+// ── Editor ───────────────────────────────────────────────────────────────
+
+function JobEditor({ job, onClose, onSaved }: { job: SyncJob | null; onClose: () => void; onSaved: () => void }) {
   const profiles = useConnectionStore((s) => s.profiles);
-  const [name, setName] = useState('');
-  const [direction, setDirection] = useState('upload'); // upload | download
-  const [remoteProfile, setRemoteProfile] = useState('');
-  const [sourcePath, setSourcePath] = useState('');
-  const [destPath, setDestPath] = useState('');
-  const [schedule, setSchedule] = useState('0 2 * * *'); // default daily 2 AM
+  const initialOptions = job ? api.jobOptions(job) : api.DEFAULT_JOB_OPTIONS;
+  const [name, setName] = useState(job?.name ?? '');
+  const [srcProfile, setSrcProfile] = useState<string>(job?.source_profile ?? '');
+  const [srcPath, setSrcPath] = useState(job?.source_path ?? '');
+  const [dstProfile, setDstProfile] = useState<string>(job?.dest_profile ?? (job ? '' : profiles[0]?.id ?? ''));
+  const [dstPath, setDstPath] = useState(job?.dest_path ?? '');
+  const [spec, setSpec] = useState<ScheduleSpec>(job ? fromCron(job.schedule) : DEFAULT_SPEC);
+  const [skipUnchanged, setSkipUnchanged] = useState(initialOptions.skip_unchanged);
+  const [concurrency, setConcurrency] = useState(initialOptions.concurrency);
+  const [exclude, setExclude] = useState(initialOptions.exclude.join(', '));
+  const [nextRuns, setNextRuns] = useState<string[]>([]);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [picker, setPicker] = useState<{ side: 'src' | 'dst'; connectionId: string | null } | null>(null);
+  const [connecting, setConnecting] = useState<'src' | 'dst' | null>(null);
+  const opened = useRef<Set<string>>(new Set());
 
-  // visual cron builder helper states
-  const [showHelper, setShowHelper] = useState(false);
-  const [helperFrequency, setHelperFrequency] = useState('daily'); // minutes | hours | daily | weekly | monthly
-  const [helperMinute, setHelperMinute] = useState('0');
-  const [helperHour, setHelperHour] = useState('2');
-  const [helperDayOfWeek, setHelperDayOfWeek] = useState('0'); // 0 = Sunday
-  const [helperDayOfMonth, setHelperDayOfMonth] = useState('1');
-  const [helperInterval, setHelperInterval] = useState('5'); // for minutes/hours intervals
-
+  const cron = toCron(spec);
   useEffect(() => {
-    if (!showHelper) return;
-    let expr = '';
-    if (helperFrequency === 'minutes') {
-      expr = `*/${helperInterval} * * * *`;
-    } else if (helperFrequency === 'hours') {
-      expr = `${helperMinute} */${helperInterval} * * *`;
-    } else if (helperFrequency === 'daily') {
-      expr = `${helperMinute} ${helperHour} * * *`;
-    } else if (helperFrequency === 'weekly') {
-      expr = `${helperMinute} ${helperHour} * * ${helperDayOfWeek}`;
-    } else if (helperFrequency === 'monthly') {
-      expr = `${helperMinute} ${helperHour} ${helperDayOfMonth} * *`;
-    }
-    setSchedule(expr);
-  }, [showHelper, helperFrequency, helperMinute, helperHour, helperDayOfWeek, helperDayOfMonth, helperInterval]);
+    let cancelled = false;
+    const t = setTimeout(() => {
+      api
+        .previewSchedule(cron, 3)
+        .then((r) => {
+          if (cancelled) return;
+          setNextRuns(r);
+          setScheduleError(null);
+        })
+        .catch((e) => {
+          if (cancelled) return;
+          setNextRuns([]);
+          setScheduleError(String(e));
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [cron]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) return setError('Please specify a task name.');
-    if (!sourcePath.trim()) return setError('Please specify a source directory path.');
-    if (!destPath.trim()) return setError('Please specify a destination directory path.');
-    if (!schedule.trim()) return setError('Please specify a cron expression.');
+  const close = () => {
+    for (const id of opened.current) useConnectionStore.getState().disconnect(id).catch(() => {});
+    onClose();
+  };
 
+  const browse = async (side: 'src' | 'dst') => {
+    const profileId = side === 'src' ? srcProfile : dstProfile;
+    if (!profileId) return setPicker({ side, connectionId: null });
+    const profile = profiles.find((p) => p.id === profileId);
+    if (!profile) return setError('That connection no longer exists.');
+    setConnecting(side);
     setError(null);
-    setSubmitting(true);
     try {
-      // Determine profiles based on direction
-      const sourceProfile = direction === 'upload' ? null : remoteProfile || null;
-      const destProfile = direction === 'upload' ? remoteProfile || null : null;
-
-      await createSyncJob(
-        name,
-        sourceProfile,
-        sourcePath,
-        destProfile,
-        destPath,
-        direction,
-        schedule
-      );
-      onSuccess();
-    } catch (err: any) {
-      setError(err.toString());
+      const { connectionId, opened: isNew } = await useConnectionStore.getState().connectInBackground(profile);
+      if (isNew) opened.current.add(connectionId);
+      setPicker({ side, connectionId });
+    } catch (e) {
+      setError(`Could not connect to ${profile.name}: ${e}`);
     } finally {
-      setSubmitting(false);
+      setConnecting(null);
     }
   };
 
-  const selectPreset = (preset: string) => {
-    setSchedule(preset);
+  const save = async () => {
+    setError(null);
+    if (scheduleError) return setError(scheduleError);
+    const input: SyncJobInput = {
+      name: name.trim() || `${srcPath.split(/[/\\]/).filter(Boolean).pop() || 'Folder'} backup`,
+      source_profile: srcProfile || null,
+      source_path: srcPath.trim(),
+      dest_profile: dstProfile || null,
+      dest_path: dstPath.trim(),
+      schedule: cron,
+      options: {
+        skip_unchanged: skipUnchanged,
+        concurrency,
+        exclude: exclude
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+      },
+    };
+    setSaving(true);
+    try {
+      if (job) await api.updateSyncJob(job.id, input);
+      else await api.createSyncJob(input);
+      for (const id of opened.current) useConnectionStore.getState().disconnect(id).catch(() => {});
+      onSaved();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const endpointRow = (side: 'src' | 'dst') => {
+    const profile = side === 'src' ? srcProfile : dstProfile;
+    const setProfile = side === 'src' ? setSrcProfile : setDstProfile;
+    const path = side === 'src' ? srcPath : dstPath;
+    const setPath = side === 'src' ? setSrcPath : setDstPath;
+    return (
+      <div className="flex gap-2">
+        <select
+          value={profile}
+          onChange={(e) => {
+            setProfile(e.target.value);
+            setPath('');
+          }}
+          aria-label={side === 'src' ? 'Copy from' : 'Copy to'}
+          className={`${inputCls} w-44 shrink-0`}
+        >
+          <option value="">This computer</option>
+          {profiles.length > 0 && (
+            <optgroup label="Saved connections">
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {profile && !profiles.some((p) => p.id === profile) && <option value={profile}>Deleted connection</option>}
+        </select>
+        <input
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+          placeholder={profile ? '/path/on/server' : 'C:\\Users\\me\\Documents'}
+          aria-label={side === 'src' ? 'Source folder' : 'Destination folder'}
+          className={`${inputCls} flex-1 min-w-0 font-mono`}
+        />
+        <button type="button" onClick={() => browse(side)} disabled={connecting !== null} className={`${btnCls} h-8`}>
+          {connecting === side ? <Loader2 size={12} className="animate-spin" /> : <FolderOpen size={12} />} Browse
+        </button>
+      </div>
+    );
+  };
+
+  const setFrequency = (frequency: Frequency) =>
+    setSpec((s) => ({
+      ...s,
+      frequency,
+      every: frequency === 'minutes' ? 15 : frequency === 'hourly' ? 1 : s.every,
+      cron: frequency === 'custom' ? toCron(s) : s.cron,
+    }));
+
+  const numberSelect = (value: number, onChange: (n: number) => void, options: number[], label: (n: number) => string, aria: string) => (
+    <select value={value} onChange={(e) => onChange(Number(e.target.value))} aria-label={aria} className={`${inputCls} w-auto`}>
+      {options.map((n) => (
+        <option key={n} value={n}>
+          {label(n)}
+        </option>
+      ))}
+    </select>
+  );
+  const range = (n: number, start = 0) => Array.from({ length: n }, (_, i) => i + start);
+  const two = (n: number) => String(n).padStart(2, '0');
+  const timeInputs = (
+    <span className="inline-flex items-center gap-1">
+      at
+      {numberSelect(spec.hour, (hour) => setSpec((s) => ({ ...s, hour })), range(24), two, 'Hour')}
+      :
+      {numberSelect(spec.minute, (minute) => setSpec((s) => ({ ...s, minute })), range(60), two, 'Minute')}
+    </span>
+  );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-
-      {/* Modal Box */}
-      <form
-        onSubmit={handleSubmit}
-        className="relative w-full max-w-md bg-[#001721] border border-slate-800 rounded-xl shadow-2xl overflow-hidden animate-fade-in text-xs flex flex-col max-h-[90vh] text-slate-200"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800/80 bg-[#001017] shrink-0">
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 rounded-lg bg-[#00b857]/10 text-[#00b857]">
-              <Calendar size={15} />
-            </div>
-            <span className="font-bold text-white text-xs uppercase tracking-wider">Create Scheduled Backup Task</span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded-lg hover:bg-slate-850 text-slate-400 hover:text-white transition-colors cursor-pointer border-none bg-transparent"
-          >
-            <X size={15} />
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/60" onClick={close} />
+      <div className="relative w-full max-w-2xl max-h-[90vh] flex flex-col rounded-xl border border-border bg-surface-1 shadow-2xl text-left">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-border">
+          <h3 className="text-sm font-semibold text-text-primary">{job ? 'Edit job' : 'New scheduled job'}</h3>
+          <button type="button" onClick={close} aria-label="Close" className={iconBtn}>
+            <X size={16} />
           </button>
         </div>
 
-        {/* Scrollable Body */}
-        <div className="p-5 space-y-4 overflow-y-auto scrollbar-thin">
-          {error && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-red-950/40 border border-red-900/50 text-red-400 animate-fade-in text-left">
-              <AlertCircle size={14} className="shrink-0 mt-0.5" />
-              <p className="text-xs leading-relaxed">{error}</p>
-            </div>
-          )}
+        <div className="p-5 space-y-4 overflow-y-auto">
+          <label className="block space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Name</span>
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nightly website backup" className={`${inputCls} w-full`} />
+          </label>
 
-          {/* Task Name */}
-          <div>
-            <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
-              Task Name
-            </label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Daily WebDAV Backup"
-              className="w-full px-3 py-2 bg-[#001017] border border-slate-800 hover:border-slate-700 rounded-lg text-white placeholder-slate-600 focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20 transition-all duration-150 shadow-inner"
-              required
-            />
+          <div className="space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Copy from</span>
+            {endpointRow('src')}
+          </div>
+          <div className="space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Copy to</span>
+            {endpointRow('dst')}
+            <p className="text-[11px] text-text-muted">
+              The contents of the source folder go into this folder. Files are never deleted from the destination; a file
+              it already has is overwritten only when the source copy changed (the old copy is kept in FilePilot’s backups).
+            </p>
           </div>
 
-          {/* Direction & Remote Profile */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
-                Direction
-              </label>
-              <select
-                value={direction}
-                onChange={(e) => setDirection(e.target.value)}
-                className="w-full px-3 py-2 bg-[#001017] border border-slate-800 hover:border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20 transition-all duration-150"
-              >
-                <option value="upload" className="bg-[#001721] text-slate-200">Local → Remote (Upload)</option>
-                <option value="download" className="bg-[#001721] text-slate-200">Remote → Local (Download)</option>
-              </select>
+          <div className="space-y-2 pt-3 border-t border-border">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">When</span>
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  ['minutes', 'Every few minutes'],
+                  ['hourly', 'Hourly'],
+                  ['daily', 'Daily'],
+                  ['weekly', 'Weekly'],
+                  ['monthly', 'Monthly'],
+                  ['custom', 'Custom (cron)'],
+                ] as [Frequency, string][]
+              ).map(([f, label]) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setFrequency(f)}
+                  className={`h-7 px-2.5 rounded-md text-xs border cursor-pointer ${
+                    spec.frequency === f
+                      ? 'bg-brand-500/15 border-brand-500 text-brand-400 font-semibold'
+                      : 'bg-surface-1 border-border text-text-secondary hover:text-text-primary'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
+            <div className="flex items-center gap-2 flex-wrap text-xs text-text-secondary">
+              {spec.frequency === 'minutes' && (
+                <>
+                  Every
+                  {numberSelect(spec.every, (every) => setSpec((s) => ({ ...s, every })), MINUTE_INTERVALS, (n) => String(n), 'Minutes')}
+                  minutes
+                </>
+              )}
+              {spec.frequency === 'hourly' && (
+                <>
+                  Every
+                  {numberSelect(spec.every, (every) => setSpec((s) => ({ ...s, every })), HOUR_INTERVALS, (n) => String(n), 'Hours')}
+                  hour(s) at minute
+                  {numberSelect(spec.minute, (minute) => setSpec((s) => ({ ...s, minute })), range(60), two, 'Minute')}
+                </>
+              )}
+              {spec.frequency === 'daily' && <>Every day {timeInputs}</>}
+              {spec.frequency === 'weekly' && (
+                <>
+                  <span className="inline-flex gap-1">
+                    {DAY_SHORT.map((d, i) => {
+                      const on = spec.days.includes(i);
+                      return (
+                        <button
+                          key={d}
+                          type="button"
+                          aria-pressed={on}
+                          onClick={() =>
+                            setSpec((s) => ({ ...s, days: on ? s.days.filter((x) => x !== i) : [...s.days, i] }))
+                          }
+                          className={`h-7 w-10 rounded-md text-xs border cursor-pointer ${
+                            on ? 'bg-brand-500 border-brand-500 text-white font-semibold' : 'bg-surface-1 border-border text-text-secondary'
+                          }`}
+                        >
+                          {d}
+                        </button>
+                      );
+                    })}
+                  </span>
+                  {timeInputs}
+                </>
+              )}
+              {spec.frequency === 'monthly' && (
+                <>
+                  On day
+                  {numberSelect(spec.dayOfMonth, (dayOfMonth) => setSpec((s) => ({ ...s, dayOfMonth })), range(31, 1), String, 'Day of month')}
+                  {timeInputs}
+                </>
+              )}
+              {spec.frequency === 'custom' && (
+                <span className="flex items-center gap-2 w-full">
+                  <input
+                    value={spec.cron}
+                    onChange={(e) => setSpec((s) => ({ ...s, cron: e.target.value }))}
+                    placeholder="0 2 * * 1-5"
+                    aria-label="Cron expression"
+                    className={`${inputCls} w-48 font-mono`}
+                  />
+                  <span className="text-[11px] text-text-muted">minute hour day-of-month month day-of-week (0 = Sunday)</span>
+                </span>
+              )}
+            </div>
+            {scheduleError ? (
+              <p className="text-[11px] text-accent-red">{scheduleError}</p>
+            ) : nextRuns.length > 0 ? (
+              <p className="text-[11px] text-text-muted">
+                {describeSchedule(cron)} · next runs: {nextRuns.map((r) => formatWhen(r)).join(', ')}
+              </p>
+            ) : null}
+          </div>
 
-            {/* Remote Profile */}
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
-                Remote Profile
-              </label>
-              <select
-                value={remoteProfile}
-                onChange={(e) => setRemoteProfile(e.target.value)}
-                className="w-full px-3 py-2 bg-[#001017] border border-slate-800 hover:border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20 transition-all duration-150"
-                required
-              >
-                <option value="" className="bg-[#001721] text-slate-400">-- Select Remote Profile --</option>
-                {profiles.map((p) => (
-                  <option key={p.id} value={p.id} className="bg-[#001721] text-slate-200">
-                    {p.name} ({p.protocol.toUpperCase()})
+          <div className="space-y-2 pt-3 border-t border-border">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Options</span>
+            <label className="flex items-start gap-2 text-xs text-text-primary cursor-pointer">
+              <input type="checkbox" checked={skipUnchanged} onChange={(e) => setSkipUnchanged(e.target.checked)} className="accent-[#00b857] mt-0.5" />
+              <span>
+                Only copy new and changed files
+                <span className="block text-[11px] text-text-muted">Files the destination already has (same size, not older) are left alone.</span>
+              </span>
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs text-text-primary">Leave out</span>
+              <input
+                value={exclude}
+                onChange={(e) => setExclude(e.target.value)}
+                placeholder="node_modules, .git, *.tmp, ~$*"
+                className={`${inputCls} w-full font-mono`}
+              />
+              <span className="block text-[11px] text-text-muted">
+                Names or patterns, separated by commas. <code>*.log</code> matches any .log file; <code>/build</code> only the
+                build folder at the top.
+              </span>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-text-primary">
+              Files at once
+              <select value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} className={`${inputCls} w-auto`}>
+                {[1, 2, 4, 8].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
                   </option>
                 ))}
               </select>
-            </div>
-          </div>
-
-          {/* Source Folder Path */}
-          <div>
-            <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
-              Source Folder Path
             </label>
-            <input
-              type="text"
-              value={sourcePath}
-              onChange={(e) => setSourcePath(e.target.value)}
-              placeholder={direction === 'upload' ? 'C:/Users/abbyb/documents' : '/var/www/html'}
-              className="w-full px-3 py-2 bg-[#001017] border border-slate-800 hover:border-slate-700 rounded-lg text-white placeholder-slate-650 focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20 transition-all duration-150 font-mono shadow-inner text-xs"
-              required
-            />
           </div>
 
-          {/* Destination Folder Path */}
-          <div>
-            <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
-              Destination Folder Path
-            </label>
-            <input
-              type="text"
-              value={destPath}
-              onChange={(e) => setDestPath(e.target.value)}
-              placeholder={direction === 'upload' ? '/backup/documents' : 'C:/Backup/remote_files'}
-              className="w-full px-3 py-2 bg-[#001017] border border-slate-800 hover:border-slate-700 rounded-lg text-white placeholder-slate-650 focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20 transition-all duration-150 font-mono shadow-inner text-xs"
-              required
-            />
-          </div>
-
-          {/* Cron Schedule */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                Cron Schedule
-              </label>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowHelper(!showHelper);
-                }}
-                className="text-[10px] text-[#00b857] hover:underline font-bold bg-transparent border-none cursor-pointer"
-              >
-                {showHelper ? 'Hide Preset Builder' : 'Use Preset Builder'}
-              </button>
+          {error && (
+            <div className="flex gap-1.5 text-xs text-accent-red">
+              <Info size={13} className="shrink-0 mt-0.5" />
+              <span className="break-words">{error}</span>
             </div>
-            <input
-              type="text"
-              value={schedule}
-              onChange={(e) => setSchedule(e.target.value)}
-              placeholder="* * * * *"
-              className="w-full px-3 py-2 bg-[#001017] border border-slate-800 hover:border-slate-700 rounded-lg text-white focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20 transition-all duration-150 font-mono text-center font-bold text-sm tracking-widest shadow-inner"
-              required
-            />
-            
-            {showHelper ? (
-              <div className="grid grid-cols-2 gap-2 mt-2 p-3 bg-[#001017] border border-slate-800 rounded-lg text-left">
-                <div className="col-span-2">
-                  <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Frequency</label>
-                  <select
-                    value={helperFrequency}
-                    onChange={(e) => setHelperFrequency(e.target.value)}
-                    className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20"
-                  >
-                    <option value="minutes" className="bg-[#001721] text-slate-200">Every X Minutes</option>
-                    <option value="hours" className="bg-[#001721] text-slate-200">Every X Hours</option>
-                    <option value="daily" className="bg-[#001721] text-slate-200">Daily</option>
-                    <option value="weekly" className="bg-[#001721] text-slate-200">Weekly</option>
-                    <option value="monthly" className="bg-[#001721] text-slate-200">Monthly</option>
-                  </select>
-                </div>
-
-                {helperFrequency === 'minutes' && (
-                  <div className="col-span-2">
-                    <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Interval (Minutes)</label>
-                    <select
-                      value={helperInterval}
-                      onChange={(e) => setHelperInterval(e.target.value)}
-                      className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857]"
-                    >
-                      <option value="1" className="bg-[#001721] text-slate-200">Every Minute (* * * * *)</option>
-                      <option value="5" className="bg-[#001721] text-slate-200">Every 5 Minutes (*/5 * * * *)</option>
-                      <option value="10" className="bg-[#001721] text-slate-200">Every 10 Minutes (*/10 * * * *)</option>
-                      <option value="15" className="bg-[#001721] text-slate-200">Every 15 Minutes (*/15 * * * *)</option>
-                      <option value="30" className="bg-[#001721] text-slate-200">Every 30 Minutes (*/30 * * * *)</option>
-                    </select>
-                  </div>
-                )}
-
-                {helperFrequency === 'hours' && (
-                  <>
-                    <div>
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Interval (Hours)</label>
-                      <select
-                        value={helperInterval}
-                        onChange={(e) => setHelperInterval(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857]"
-                      >
-                        <option value="1" className="bg-[#001721] text-slate-200">Every Hour</option>
-                        <option value="2" className="bg-[#001721] text-slate-200">Every 2 Hours</option>
-                        <option value="4" className="bg-[#001721] text-slate-200">Every 4 Hours</option>
-                        <option value="8" className="bg-[#001721] text-slate-200">Every 8 Hours</option>
-                        <option value="12" className="bg-[#001721] text-slate-200">Every 12 Hours</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">At Minute</label>
-                      <select
-                        value={helperMinute}
-                        onChange={(e) => setHelperMinute(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857]"
-                      >
-                        <option value="0" className="bg-[#001721] text-slate-200">:00</option>
-                        <option value="5" className="bg-[#001721] text-slate-200">:05</option>
-                        <option value="10" className="bg-[#001721] text-slate-200">:10</option>
-                        <option value="15" className="bg-[#001721] text-slate-200">:15</option>
-                        <option value="30" className="bg-[#001721] text-slate-200">:30</option>
-                        <option value="45" className="bg-[#001721] text-slate-200">:45</option>
-                      </select>
-                    </div>
-                  </>
-                )}
-
-                {helperFrequency === 'daily' && (
-                  <>
-                    <div>
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Hour (0-23)</label>
-                      <select
-                        value={helperHour}
-                        onChange={(e) => setHelperHour(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857]"
-                      >
-                        {Array.from({ length: 24 }).map((_, h) => (
-                          <option key={h} value={String(h)} className="bg-[#001721] text-slate-200">{String(h).padStart(2, '0')}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Minute (0-59)</label>
-                      <select
-                        value={helperMinute}
-                        onChange={(e) => setHelperMinute(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857]"
-                      >
-                        {Array.from({ length: 60 }).map((_, m) => (
-                          <option key={m} value={String(m)} className="bg-[#001721] text-slate-200">{String(m).padStart(2, '0')}</option>
-                        ))}
-                      </select>
-                    </div>
-                  </>
-                )}
-
-                {helperFrequency === 'weekly' && (
-                  <>
-                    <div className="col-span-2">
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Day of Week</label>
-                      <select
-                        value={helperDayOfWeek}
-                        onChange={(e) => setHelperDayOfWeek(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857]"
-                      >
-                        <option value="0" className="bg-[#001721] text-slate-200">Sunday</option>
-                        <option value="1" className="bg-[#001721] text-slate-200">Monday</option>
-                        <option value="2" className="bg-[#001721] text-slate-200">Tuesday</option>
-                        <option value="3" className="bg-[#001721] text-slate-200">Wednesday</option>
-                        <option value="4" className="bg-[#001721] text-slate-200">Thursday</option>
-                        <option value="5" className="bg-[#001721] text-slate-200">Friday</option>
-                        <option value="6" className="bg-[#001721] text-slate-200">Saturday</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Hour</label>
-                      <select
-                        value={helperHour}
-                        onChange={(e) => setHelperHour(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857]"
-                      >
-                        {Array.from({ length: 24 }).map((_, h) => (
-                          <option key={h} value={String(h)} className="bg-[#001721] text-slate-200">{String(h).padStart(2, '0')}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Minute</label>
-                      <select
-                        value={helperMinute}
-                        onChange={(e) => setHelperMinute(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857]"
-                      >
-                        {Array.from({ length: 60 }).map((_, m) => (
-                          <option key={m} value={String(m)} className="bg-[#001721] text-slate-200">{String(m).padStart(2, '0')}</option>
-                        ))}
-                      </select>
-                    </div>
-                  </>
-                )}
-
-                {helperFrequency === 'monthly' && (
-                  <>
-                    <div className="col-span-2">
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Day of Month</label>
-                      <select
-                        value={helperDayOfMonth}
-                        onChange={(e) => setHelperDayOfMonth(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857] font-mono"
-                      >
-                        {Array.from({ length: 31 }).map((_, d) => (
-                          <option key={d + 1} value={String(d + 1)} className="bg-[#001721] text-slate-200">{d + 1}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Hour</label>
-                      <select
-                        value={helperHour}
-                        onChange={(e) => setHelperHour(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857] font-mono"
-                      >
-                        {Array.from({ length: 24 }).map((_, h) => (
-                          <option key={h} value={String(h)} className="bg-[#001721] text-slate-200">{String(h).padStart(2, '0')}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[9px] font-bold text-slate-400 uppercase mb-1">Minute</label>
-                      <select
-                        value={helperMinute}
-                        onChange={(e) => setHelperMinute(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#001a26] border border-slate-800 rounded text-xs text-slate-200 focus:outline-none focus:border-[#00b857] font-mono"
-                      >
-                        {Array.from({ length: 60 }).map((_, m) => (
-                          <option key={m} value={String(m)} className="bg-[#001721] text-slate-200">{String(m).padStart(2, '0')}</option>
-                        ))}
-                      </select>
-                    </div>
-                  </>
-                )}
-              </div>
-            ) : (
-              /* Presets */
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => selectPreset('*/5 * * * *')}
-                  className="px-2.5 py-1.5 bg-[#001017] hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white rounded-md text-[9px] font-bold cursor-pointer transition-colors"
-                >
-                  Every 5m
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectPreset('0 * * * *')}
-                  className="px-2.5 py-1.5 bg-[#001017] hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white rounded-md text-[9px] font-bold cursor-pointer transition-colors"
-                >
-                  Hourly
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectPreset('0 2 * * *')}
-                  className="px-2.5 py-1.5 bg-[#001017] hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white rounded-md text-[9px] font-bold cursor-pointer transition-colors"
-                >
-                  Daily (2 AM)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectPreset('0 0 * * 0')}
-                  className="px-2.5 py-1.5 bg-[#001017] hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white rounded-md text-[9px] font-bold cursor-pointer transition-colors"
-                >
-                  Weekly (Sun)
-                </button>
-              </div>
-            )}
-          </div>
+          )}
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-slate-800/80 bg-[#001017] shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:bg-slate-850 hover:text-white transition-colors border-none bg-transparent cursor-pointer"
-          >
+        <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-border">
+          <button type="button" onClick={close} className={`${btnCls} h-8 px-3`}>
             Cancel
           </button>
           <button
-            type="submit"
-            disabled={submitting}
-            className="px-5 py-1.5 rounded-lg bg-[#00b857] hover:bg-[#009b46] text-white font-bold transition-all disabled:opacity-50 border-none cursor-pointer shadow-md hover:shadow-[#00b857]/10 uppercase tracking-wide text-[10px]"
+            type="button"
+            onClick={save}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 h-8 px-4 rounded-md bg-brand-500 hover:bg-brand-400 text-white text-xs font-semibold border-none cursor-pointer disabled:opacity-50"
           >
-            {submitting ? 'Creating...' : 'Create Task'}
+            {saving && <Loader2 size={13} className="animate-spin" />}
+            {job ? 'Save changes' : 'Create job'}
           </button>
         </div>
-      </form>
+      </div>
+
+      {picker && (
+        <FolderPicker
+          connectionId={picker.connectionId}
+          initialPath={picker.side === 'src' ? srcPath : dstPath}
+          title={picker.side === 'src' ? 'Choose the folder to copy' : 'Choose the destination folder'}
+          onPick={(p) => {
+            if (picker.side === 'src') setSrcPath(p);
+            else setDstPath(p);
+            setPicker(null);
+          }}
+          onClose={() => setPicker(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+// ── Conflicts ────────────────────────────────────────────────────────────
+
+function ConflictReview({
+  job,
+  conflicts,
+  onClose,
+  onChanged,
+}: {
+  job: SyncJob;
+  conflicts: SyncConflictRecord[];
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const toast = useToastStore((s) => s.addToast);
+  const endpoint = useEndpointName();
+  const [busy, setBusy] = useState(false);
+  const srcName = endpoint(job.source_profile).name;
+  const dstName = endpoint(job.dest_profile).name;
+
+  const resolve = async (items: SyncConflictRecord[], resolution: 'source' | 'dest') => {
+    setBusy(true);
+    let failed = 0;
+    for (const c of items) {
+      try {
+        await api.resolveSyncConflict(c.id, resolution);
+      } catch {
+        failed++;
+      }
+    }
+    setBusy(false);
+    if (failed) toast(`${failed} conflict(s) could not be resolved.`, 'error');
+    onChanged();
+    if (items.length === conflicts.length) onClose();
+  };
+
+  const side = (size?: number | null, mtime?: string | null) => (
+    <span className="text-text-muted">
+      {size != null ? formatBytes(size) : '—'}
+      {mtime ? ` · ${new Date(mtime).toLocaleString()}` : ''}
+    </span>
+  );
+
+  return (
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
+      <div className="relative w-full max-w-3xl max-h-[85vh] flex flex-col rounded-xl border border-border bg-surface-1 shadow-2xl text-left">
+        <div className="flex items-start justify-between gap-3 px-5 py-3.5 border-b border-border">
+          <div>
+            <h3 className="text-sm font-semibold text-text-primary">Conflicts in “{job.name}”</h3>
+            <p className="text-xs text-text-muted">
+              These files changed on both sides since the last run, so the job left them alone. Choose which copy to keep;
+              it is applied on the next run.
+            </p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className={iconBtn}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto divide-y divide-border">
+          {conflicts.length === 0 ? (
+            <p className="p-5 text-xs text-text-muted">No conflicts left.</p>
+          ) : (
+            conflicts.map((c) => (
+              <div key={c.id} className="px-5 py-2.5 text-xs flex items-center gap-3">
+                <div className="flex-1 min-w-0 space-y-0.5">
+                  <div className="font-mono text-text-primary truncate" title={c.file_path}>
+                    {c.file_path}
+                  </div>
+                  <div className="text-[11px]">
+                    <span className="text-text-secondary">{srcName}: </span>
+                    {side(c.local_size, c.local_mtime)}
+                  </div>
+                  <div className="text-[11px]">
+                    <span className="text-text-secondary">{dstName}: </span>
+                    {side(c.remote_size, c.remote_mtime)}
+                  </div>
+                </div>
+                <button type="button" disabled={busy} onClick={() => resolve([c], 'source')} className={btnCls}>
+                  Use {srcName}’s copy
+                </button>
+                <button type="button" disabled={busy} onClick={() => resolve([c], 'dest')} className={btnCls}>
+                  Keep {dstName}’s copy
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+        {conflicts.length > 1 && (
+          <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-border">
+            <span className="text-[11px] text-text-muted mr-auto">For all {conflicts.length}:</span>
+            <button type="button" disabled={busy} onClick={() => resolve(conflicts, 'source')} className={btnCls}>
+              Use the source copies
+            </button>
+            <button type="button" disabled={busy} onClick={() => resolve(conflicts, 'dest')} className={btnCls}>
+              Keep the destination copies
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

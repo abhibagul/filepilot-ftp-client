@@ -1,7 +1,14 @@
 import { create } from 'zustand';
+import { emitAutomationEvent } from '../lib/automationBus';
+import { listen } from '@tauri-apps/api/event';
 import type { TransferProgress } from '../types/transfer';
 import * as api from '../lib/tauri-api';
+import type { FolderTransferReport } from '../lib/tauri-api';
 import { useConnectionStore } from './connectionStore';
+import { useToastStore } from './toastStore';
+
+const notify = (msg: string, type: 'info' | 'success' | 'error' = 'info') =>
+  useToastStore.getState().addToast(msg, type, type === 'error' ? 6000 : 3500);
 
 function escapeXml(unsafe: string): string {
   return unsafe.replace(/[<>&'"]/g, (c) => {
@@ -42,6 +49,9 @@ interface TransferState {
   speedHistory: number[];
   lastSampleTime: number;
 
+  /** What finished folder transfers did, by transfer ID. */
+  reports: Record<string, FolderTransferReport>;
+
   // Offline Sync Queue state
   offlineQueue: OfflineTransferItem[];
   isOnline: boolean;
@@ -54,6 +64,7 @@ interface TransferState {
   resumeTransfer: (id: string) => Promise<void>;
   cancelTransfer: (id: string) => Promise<void>;
   setTransferLimit: (id: string, limit: number) => Promise<void>;
+  loadGlobalLimit: () => Promise<void>;
   setGlobalLimit: (limit: number) => Promise<void>;
   exportQueue: () => Promise<void>;
   importQueue: () => Promise<void>;
@@ -63,6 +74,29 @@ interface TransferState {
   addToOfflineQueue: (is_upload: boolean, local_path: string, remote_path: string, connection_id: string, total_bytes?: number) => void;
   removeFromOfflineQueue: (id: string) => void;
   processOfflineQueue: () => Promise<void>;
+}
+
+/**
+ * Resolve when the transfer `id` has finished (completed, failed or
+ * cancelled). The transfer commands return as soon as a transfer is queued, so
+ * work that needs the result on disk must wait for this.
+ */
+export function waitForTransfer(id: string): Promise<TransferProgress> {
+  return new Promise((resolve) => {
+    const finished = () => useTransferStore.getState().history.find((h) => h.id === id);
+    const done = finished();
+    if (done) {
+      resolve(done);
+      return;
+    }
+    const unsubscribe = useTransferStore.subscribe(() => {
+      const t = finished();
+      if (t) {
+        unsubscribe();
+        resolve(t);
+      }
+    });
+  });
 }
 
 export const useTransferStore = create<TransferState>((set, get) => ({
@@ -76,6 +110,8 @@ export const useTransferStore = create<TransferState>((set, get) => ({
   speedHistory: [],
   lastSampleTime: 0,
   
+  reports: {},
+
   // Offline initial state
   offlineQueue: [],
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -90,10 +126,31 @@ export const useTransferStore = create<TransferState>((set, get) => ({
 
       const prev = state.transfers.get(progress.id);
       const wasActive = prev && prev.status !== 'completed' && prev.status !== 'failed' && prev.status !== 'cancelled';
-      const isNewCompletion = !prev && (progress.status === 'completed' || progress.status === 'failed' || progress.status === 'cancelled');
+      // A finish event for a transfer we never saw running (e.g. a tiny
+      // file) still counts, but not a repeated one already in history.
+      const alreadyRecorded = state.history.some((h) => h.id === progress.id);
+      const isNewCompletion = !prev && !alreadyRecorded && isFinishing;
 
       if (isFinishing) {
         transfers.delete(progress.id);
+        if ((wasActive || isNewCompletion) && progress.status !== 'cancelled') {
+          // Run automations after this update (not inside it).
+          const p = progress;
+          const file = p.source_path.split(/[/\\]/).filter(Boolean).pop() ?? '';
+          setTimeout(() =>
+            emitAutomationEvent({
+              type: p.status === 'completed' ? (p.is_upload ? 'upload_completed' : 'download_completed') : 'transfer_failed',
+              transferId: p.id,
+              file,
+              path: p.is_upload ? p.dest_path : p.source_path,
+              localPath: p.is_upload ? p.source_path : p.dest_path,
+              remotePath: p.is_upload ? p.dest_path : p.source_path,
+              size: p.total_bytes ?? p.transferred_bytes,
+              error: p.error ?? null,
+              connectionId: p.connection_id ?? null,
+            })
+          );
+        }
         if (wasActive || isNewCompletion) {
           if (progress.status === 'completed') {
             nextSuccessfulCount += 1;
@@ -146,7 +203,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     });
   },
 
-  clearHistory: () => set({ history: [], successfulCount: 0, failedCount: 0 }),
+  clearHistory: () => set({ history: [], successfulCount: 0, failedCount: 0, reports: {} }),
 
   pauseTransfer: async (id: string) => {
     try {
@@ -199,6 +256,14 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     }
   },
 
+  loadGlobalLimit: async () => {
+    try {
+      set({ globalSpeedLimit: await api.getGlobalSpeedLimit() });
+    } catch {
+      // Older backend or not ready yet: keep "no limit".
+    }
+  },
+
   setGlobalLimit: async (limit: number) => {
     try {
       await api.setGlobalSpeedLimit(limit);
@@ -211,15 +276,18 @@ export const useTransferStore = create<TransferState>((set, get) => ({
   exportQueue: async () => {
     const { transfers } = get();
     if (transfers.size === 0) {
-      alert('The transfer queue is empty.');
+      notify('The transfer queue is empty.');
       return;
     }
 
     let xml = '<?xml version="1.0" encoding="UTF-8"?>\n<FilePilot>\n  <Queue>\n';
     for (const t of transfers.values()) {
+      // Uploads go local → remote, downloads remote → local.
+      const localFile = t.is_upload ? t.source_path : t.dest_path;
+      const remoteFile = t.is_upload ? t.dest_path : t.source_path;
       xml += `    <Transfer direction="${t.is_upload ? 'upload' : 'download'}">\n`;
-      xml += `      <LocalFile>${escapeXml(t.source_path)}</LocalFile>\n`;
-      xml += `      <RemoteFile>${escapeXml(t.dest_path)}</RemoteFile>\n`;
+      xml += `      <LocalFile>${escapeXml(localFile)}</LocalFile>\n`;
+      xml += `      <RemoteFile>${escapeXml(remoteFile)}</RemoteFile>\n`;
       if (t.total_bytes) {
         xml += `      <Size>${t.total_bytes}</Size>\n`;
       }
@@ -230,17 +298,17 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     try {
       const saved = await api.exportQueueToXml(xml);
       if (saved) {
-        alert('Transfer queue exported successfully.');
+        notify('Transfer queue exported.', 'success');
       }
     } catch (err) {
-      alert('Failed to export queue: ' + err);
+      notify('Failed to export queue: ' + err, 'error');
     }
   },
 
   importQueue: async () => {
     const activeConnection = useConnectionStore.getState().activeConnection;
     if (!activeConnection) {
-      alert('Please connect to a server first before importing a transfer queue.');
+      notify('Connect to a server first: imported transfers run on the right-hand connection.', 'error');
       return;
     }
 
@@ -252,11 +320,12 @@ export const useTransferStore = create<TransferState>((set, get) => ({
       const doc = parser.parseFromString(xml, 'text/xml');
       const transferNodes = doc.getElementsByTagName('Transfer');
       if (transferNodes.length === 0) {
-        alert('No transfer items found in the XML file.');
+        notify('No transfer items found in the XML file.', 'error');
         return;
       }
 
       let count = 0;
+      const failures: string[] = [];
       for (let i = 0; i < transferNodes.length; i++) {
         const node = transferNodes[i];
         const direction = node.getAttribute('direction');
@@ -265,18 +334,26 @@ export const useTransferStore = create<TransferState>((set, get) => ({
 
         if (!localFile || !remoteFile) continue;
 
-        if (direction === 'upload') {
-          await api.uploadFile(activeConnection.connection_id, localFile, remoteFile);
-          count++;
-        } else if (direction === 'download') {
-          await api.downloadFile(activeConnection.connection_id, remoteFile, localFile);
-          count++;
+        try {
+          if (direction === 'upload') {
+            await api.uploadFile(activeConnection.connection_id, localFile, remoteFile);
+            count++;
+          } else if (direction === 'download') {
+            await api.downloadFile(activeConnection.connection_id, remoteFile, localFile);
+            count++;
+          }
+        } catch (err) {
+          failures.push(`${localFile}: ${err}`);
         }
       }
 
-      alert(`Successfully imported and started ${count} transfer(s).`);
+      if (failures.length > 0) {
+        notify(`Started ${count} transfer(s); ${failures.length} could not start. First error: ${failures[0]}`, 'error');
+      } else {
+        notify(`Imported and started ${count} transfer(s).`, 'success');
+      }
     } catch (err) {
-      alert('Failed to import queue: ' + err);
+      notify('Failed to import queue: ' + err, 'error');
     }
   },
 
@@ -311,7 +388,9 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     const { offlineQueue } = get();
     if (offlineQueue.length === 0) return;
 
-    // Run queued transfers sequentially
+    // Run queued transfers sequentially. Only items that started are removed:
+    // failures stay queued for the next attempt, and items queued meanwhile
+    // are kept.
     for (const item of offlineQueue) {
       try {
         if (item.is_upload) {
@@ -319,11 +398,30 @@ export const useTransferStore = create<TransferState>((set, get) => ({
         } else {
           await api.downloadFile(item.connection_id, item.remote_path, item.local_path);
         }
+        get().removeFromOfflineQueue(item.id);
       } catch (err) {
         console.error(`Failed to execute offline sync for ${item.file_name}:`, err);
       }
     }
-
-    set({ offlineQueue: [] });
   },
 }));
+
+let reportsListening = false;
+
+/** Keep the reports of folder transfers (one "transfer-report" event each). */
+export function startTransferReportListener(): void {
+  if (reportsListening) return;
+  reportsListening = true;
+  listen<{ id: string; report: FolderTransferReport }>('transfer-report', (event) => {
+    const { id, report } = event.payload;
+    useTransferStore.setState((s) => {
+      // Keep the 100 most recent reports.
+      const keys = Object.keys(s.reports);
+      const reports = { ...s.reports, [id]: report };
+      if (keys.length >= 100) delete reports[keys[0]];
+      return { reports };
+    });
+  }).catch(() => {
+    reportsListening = false;
+  });
+}

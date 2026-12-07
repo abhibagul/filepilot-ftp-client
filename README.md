@@ -4,17 +4,21 @@
 [![React](https://img.shields.io/badge/UI-React%20%26%20TypeScript-blue.svg?logo=react)](https://react.dev/)
 [![Rust](https://img.shields.io/badge/Core-Rust-brown.svg?logo=rust)](https://www.rust-lang.org/)
 
-FilePilot is a modern, high-performance desktop file transfer client and CLI suite. Built on Tauri, React, and Rust, FilePilot delivers a secure and responsive split-pane file transfer experience for SFTP, FTP, FTPS, WebDAV, and S3 protocols.
+FilePilot is a modern, high-performance desktop file transfer client and CLI suite. Built on Tauri, React, and Rust, FilePilot delivers a secure and responsive split-pane file transfer experience for SFTP, FTP, FTPS, WebDAV, all major cloud object stores, and Google Drive, Dropbox and OneDrive.
 
 ---
 
 ## ✨ Features
 
-* **Multi-Backend support:** Integrated support for **SFTP** (via `russh`), **FTP/FTPS** (via `suppaftp`), and **S3 / WebDAV** (via `opendal`).
+* **Multi-Backend support:** Integrated support for **SFTP** (via `russh`), **FTP/FTPS** (explicit and implicit TLS, via `suppaftp`), and **WebDAV / cloud object storage** (via `opendal`).
+* **Cloud storage:** Native APIs for **Amazon S3**, **Alibaba Cloud OSS** (public, internal/VPC and accelerated endpoints), **Tencent COS**, **Huawei OBS**, **Google Cloud Storage** and **Azure Blob Storage**, plus presets for S3-compatible services: Cloudflare R2, Backblaze B2, Wasabi, DigitalOcean Spaces, Scaleway, Akamai/Linode, IDrive e2, Storj, Oracle Cloud and MinIO/Ceph. Multipart uploads, storage classes, server-side encryption (SSE-S3/KMS) and pre-signed share links.
+* **Personal drives:** **Google Drive**, **Dropbox** and **Microsoft OneDrive** (personal and work/school) with browser sign-in (OAuth 2.0 + PKCE). Large files use each service's resumable upload sessions, in chunks, so memory use stays flat for any file size. Tokens are renewed automatically.
+* **Safe transfers:** Uploads go to a temporary name and are renamed into place when complete; interrupted transfers resume where the protocol allows it.
+* **SSH host key verification:** Trust-on-first-use with a warning when a server's key changes.
 * **High-Performance Transfer Queue:** Fully async, multi-threaded transfer scheduling, queuing, and background workers written in Rust.
 * **Modern GUI:** Clean, responsive dual-pane interface built with React, TypeScript, Vite, and Tailwind CSS.
 * **Enterprise Profile Sync:** Seamless synchronization with corporate Vault microservices (`filepilot-enterprise-vault`) to fetch Connection Profiles securely over the intranet.
-* **Command Line Interface (CLI):** Companion CLI companion tool (`cli` crate) sharing the core configuration and profiles for headless environments.
+* **Command Line Interface (CLI):** `filepilot-cli` lists, downloads, uploads, moves and deletes files using the profiles saved in the app (same keychain entries and known hosts), for scripts and headless use.
 * **Security & Encryption:** Local configuration and credentials stored with hardware-backed encryption using standard system keychains.
 
 ---
@@ -56,10 +60,14 @@ Ensure you have the following installed on your machine:
    This command starts the Vite local server and compiles/opens the Tauri desktop app shell.
 
 3. **Run the CLI Companion:**
-   To run the CLI tool, invoke it through Cargo:
    ```bash
-   cargo run --bin filepilot-cli -- --help
+   cargo run -p filepilot-cli -- --help
+   cargo run -p filepilot-cli -- profiles
+   cargo run -p filepilot-cli -- ls "My server" /var/www -l
+   cargo run -p filepilot-cli -- get "My server" /var/www/site.zip ./
+   cargo run -p filepilot-cli -- put "My bucket" ./build /releases/
    ```
+   Profiles are named as in the app (or by id). If the app has a master password, the CLI asks for it, or reads it from `FILEPILOT_MASTER_PASSWORD`. Build a release binary with `cargo build -p filepilot-cli --release`.
 
 ### Production Build
 
@@ -69,6 +77,23 @@ npm run tauri build
 ```
 The compiled bundles (MSI/EXE for Windows, DMG/APP for macOS, DEB/AppImage for Linux) will be located in:
 `src-tauri/target/release/bundle/`
+
+### Google Drive, Dropbox and OneDrive sign-in
+
+Each service needs an OAuth app ("client ID") registered by whoever distributes FilePilot. There are three ways to provide one:
+
+1. **Built into the build** (recommended for releases): set these environment variables when compiling:
+   `FILEPILOT_GDRIVE_CLIENT_ID`, `FILEPILOT_GDRIVE_CLIENT_SECRET`, `FILEPILOT_DROPBOX_CLIENT_ID` (optionally `FILEPILOT_DROPBOX_CLIENT_SECRET`), `FILEPILOT_ONEDRIVE_CLIENT_ID`.
+2. **Per user**: in *Quick Connect → Cloud → Google Drive / Dropbox / OneDrive → Advanced*, enter a client ID (and secret) and tick *Use this app for all … connections*.
+3. **Per connection**: the same fields with that box unticked.
+
+Registering the apps:
+
+* **Google**: Google Cloud Console → enable the *Google Drive API* → *APIs & Services → Credentials → Create credentials → OAuth client ID*, type **Desktop app**. Copy the client ID and secret. Publish the consent screen (or add test users) so others can sign in.
+* **Dropbox**: App Console → *Create app* → *Scoped access*, *Full Dropbox*. Under *Permissions* enable `files.metadata.read/write`, `files.content.read/write` and `account_info.read`; under *OAuth 2 → Redirect URIs* add `http://localhost:53682/`.
+* **Microsoft**: Entra admin center → *App registrations → New registration*, supported accounts *any organizational directory and personal Microsoft accounts*, platform **Mobile and desktop applications** with redirect URI `http://localhost`. Enable *Allow public client flows*. Add the delegated Graph permissions `Files.ReadWrite.All`, `User.Read` and `offline_access`.
+
+Only the refresh token is stored, in the OS keychain (encrypted with the master password when one is set). FilePilot never sees the account password. Revoke access at any time from the account's security page. For testing, *Advanced → Use an access token instead of signing in* accepts a short-lived access token.
 
 ---
 

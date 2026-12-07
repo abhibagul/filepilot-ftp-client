@@ -5,9 +5,10 @@ import type { RemoteEntry } from '../../types/file';
 import { FileRow } from './FileRow';
 import { BatchRenameModal } from './BatchRenameModal';
 import { PropertiesModal } from './PropertiesModal';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useFileSystemStore, joinPath } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
-import { useTransferStore } from '../../stores/transferStore';
+import { useToastStore } from '../../stores/toastStore';
+import { captureDrop, isOsFileDrag, stageDrop } from '../../lib/osDrop';
 import { useModalStore } from '../../stores/modalStore';
 import * as api from '../../lib/tauri-api';
 
@@ -34,6 +35,9 @@ export function FileList({
   const [isDragOver, setIsDragOver] = useState(false);
 
   const { localPath, remotePath, compareActive, draggedItem, setDraggedItem, leftConnectionId } = useFileSystemStore();
+  // Local Windows permissions are just read-only or not ("drw-" on every
+  // row): the column only matters for servers and Unix systems.
+  const showPerms = !(pane === 'local' && !leftConnectionId && navigator.userAgent.includes('Windows'));
   const activeConnection = useConnectionStore((s) => s.activeConnection);
   const opposingEntries = useFileSystemStore((s) => pane === 'local' ? s.remoteEntries : s.localEntries);
 
@@ -74,7 +78,7 @@ export function FileList({
       const createDirectory = useFileSystemStore.getState().createDirectory;
       await createDirectory(connId, name);
     } catch (err: any) {
-      alert('Failed to create folder: ' + err.toString());
+      useToastStore.getState().addToast('Failed to create folder: ' + err, 'error', 6000);
     }
   };
 
@@ -88,7 +92,7 @@ export function FileList({
       const createFile = useFileSystemStore.getState().createFile;
       await createFile(connId, name);
     } catch (err: any) {
-      alert('Failed to create file: ' + err.toString());
+      useToastStore.getState().addToast('Failed to create file: ' + err, 'error', 6000);
     }
   };
 
@@ -119,6 +123,14 @@ export function FileList({
   const [startPos, setStartPos] = useState<{ x: number; y: number } | null>(null);
   const [currentPos, setCurrentPos] = useState<{ x: number; y: number } | null>(null);
   const lastSelectedIndexRef = useRef<number | null>(null);
+  // Selection when a Ctrl+drag started: the rectangle adds to it, and rows it
+  // leaves again drop out.
+  const marqueeBaseRef = useRef<Set<string>>(new Set());
+
+  // A new listing invalidates the shift-click anchor.
+  useEffect(() => {
+    lastSelectedIndexRef.current = null;
+  }, [entries]);
 
   useEffect(() => {
     if (isSelecting) {
@@ -183,11 +195,15 @@ export function FileList({
     setCurrentPos({ x: startX, y: startY });
     
     if (!e.ctrlKey && !e.metaKey) {
+      marqueeBaseRef.current = new Set();
       if (pane === 'local') {
         useFileSystemStore.getState().clearLocalSelection();
       } else {
         useFileSystemStore.getState().clearRemoteSelection();
       }
+    } else {
+      const store = useFileSystemStore.getState();
+      marqueeBaseRef.current = new Set(pane === 'local' ? store.selectedLocalPaths : store.selectedRemotePaths);
     }
   };
 
@@ -226,10 +242,9 @@ export function FileList({
       }
     });
 
-    const overwrite = !e.ctrlKey && !e.metaKey;
     if (pane === 'local') {
       const store = useFileSystemStore.getState();
-      const next = new Set(overwrite ? [] : store.selectedLocalPaths);
+      const next = new Set(marqueeBaseRef.current);
       selectedPaths.forEach(p => next.add(p));
       useFileSystemStore.setState({
         tabs: store.tabs.map(t => t.id === store.activeTabId ? { ...t, selectedLocalPaths: next } : t),
@@ -237,7 +252,7 @@ export function FileList({
       });
     } else {
       const store = useFileSystemStore.getState();
-      const next = new Set(overwrite ? [] : store.selectedRemotePaths);
+      const next = new Set(marqueeBaseRef.current);
       selectedPaths.forEach(p => next.add(p));
       useFileSystemStore.setState({
         tabs: store.tabs.map(t => t.id === store.activeTabId ? { ...t, selectedRemotePaths: next } : t),
@@ -266,7 +281,7 @@ export function FileList({
   const renderSortArrow = (column: 'name' | 'size' | 'modified' | 'perms') => {
     if (sortColumn !== column) return null;
     return (
-      <span className="inline-block ml-1 text-brand-500 font-extrabold text-[8px]">
+      <span className="inline-block ml-1 text-brand-500 font-extrabold text-[11px]">
         {sortDirection === 'asc' ? '▲' : '▼'}
       </span>
     );
@@ -284,7 +299,7 @@ export function FileList({
 
     let comparison = 0;
     if (sortColumn === 'name') {
-      comparison = a.name.localeCompare(b.name);
+      comparison = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
     } else if (sortColumn === 'size') {
       const aSize = a.size || 0;
       const bSize = b.size || 0;
@@ -313,7 +328,7 @@ export function FileList({
     return path === '/' || path === '.' || path === '';
   };
 
-  const showParentRow = !isRootPath(pane === 'local' ? localPath : remotePath, pane === 'local');
+  const showParentRow = !isRootPath(pane === 'local' ? localPath : remotePath, pane === 'local' && !leftConnectionId);
   const displayEntries = showParentRow
     ? [
         {
@@ -335,17 +350,8 @@ export function FileList({
 
   const getFilename = (path: string) => path.split(/[/\\]/).pop() || '';
 
-  const joinPath = (dir: string, name: string, isLocal: boolean) => {
-    const isWindows = isLocal && (dir.includes('\\') || (typeof navigator !== 'undefined' && navigator.userAgent.includes('Windows')));
-    if (isWindows) {
-      return dir.endsWith('\\') ? dir + name : dir + '\\' + name;
-    }
-    return dir.endsWith('/') ? dir + name : dir + '/' + name;
-  };
-
   const handleDragEnter = (e: React.DragEvent) => {
     e.preventDefault();
-    console.log('[DRAGENTER] Entered pane:', pane, 'activeConnection:', activeConnection?.connection_id);
     if (e.dataTransfer) {
       e.dataTransfer.dropEffect = 'copy';
     }
@@ -363,182 +369,76 @@ export function FileList({
 
   const handleDragLeave = (e: React.DragEvent) => {
     e.preventDefault();
-    dragCounter.current--;
-    console.log('[DRAGLEAVE] Left pane:', pane, 'counter:', dragCounter.current);
+    dragCounter.current = Math.max(0, dragCounter.current - 1);
     if (dragCounter.current === 0) {
       setIsDragOver(false);
     }
   };
 
   const handleDrop = async (e: React.DragEvent) => {
-    console.log('[DROP] Dropped on pane:', pane);
     e.preventDefault();
     dragCounter.current = 0;
     setIsDragOver(false);
 
-    try {
-      // Check for files dropped from the OS (outside the app)
-      const filesFromOS = e.dataTransfer.files;
-      if (filesFromOS && filesFromOS.length > 0) {
-        console.log('[DROP] Detected files dropped from OS:', filesFromOS.length);
-        const targetConn = pane === 'local' ? leftConnectionId : (activeConnection?.connection_id || null);
-        if (!targetConn && pane === 'remote') {
-          console.warn('[DROP] No active connection for OS drop.');
-          return;
-        }
-
-        const files = Array.from(filesFromOS).map((file) => {
-          const filePath = (file as any).path || file.name;
-          return {
-            name: file.name,
-            path: filePath,
-            size: file.size,
-          };
-        });
-
-        const isOnline = useTransferStore.getState().isOnline;
-        const addToOfflineQueue = useTransferStore.getState().addToOfflineQueue;
-
+    // Files dropped from the operating system (Explorer / Finder).
+    if (isOsFileDrag(e.dataTransfer)) {
+      const captured = captureDrop(e.dataTransfer);
+      setDraggedItem(null);
+      if (captured.length === 0) return;
+      if (pane === 'remote' && !activeConnection) {
+        useToastStore.getState().addToast('Connect to a server before dropping files on the remote pane.', 'warning', 5000);
+        return;
+      }
+      const toast = useToastStore.getState();
+      toast.addToast(`Preparing ${captured.length} dropped item(s)…`, 'info', 3000);
+      try {
+        const staged = await stageDrop(captured);
+        const files = staged.map((f) => ({ name: f.name, path: f.path, size: f.size }));
         if (pane === 'remote') {
-          console.log('[DROP] Uploading OS files to remote:', files);
-          if (!isOnline) {
-            const queueConnId = activeConnection?.connection_id || '';
-            for (const file of files) {
-              const dest = joinPath(remotePath, file.name, false);
-              addToOfflineQueue(true, file.path, dest, queueConnId);
-            }
-            alert('Offline: OS files upload queued in offline sync queue.');
-          } else {
-            window.dispatchEvent(new CustomEvent('trigger-transfer-queue', {
-              detail: { isUpload: true, files }
-            }));
-          }
+          // Same path as an upload from the left pane: conflict checks,
+          // offline queue and the transfer panel all apply.
+          window.dispatchEvent(new CustomEvent('trigger-transfer-queue', { detail: { isUpload: true, files } }));
         } else if (leftConnectionId) {
-          console.log('[DROP] Uploading OS files to left remote:', files);
-          if (!isOnline) {
-            for (const file of files) {
-              const dest = joinPath(localPath, file.name, false);
-              addToOfflineQueue(true, file.path, dest, leftConnectionId);
-            }
-            alert('Offline: OS files upload queued in offline sync queue.');
-          } else {
-            for (const file of files) {
-              const dest = joinPath(localPath, file.name, false);
-              api.uploadFile(leftConnectionId, file.path, dest).catch(console.error);
-            }
-            const refreshLocal = useFileSystemStore.getState().refreshLocal;
-            refreshLocal().catch(console.error);
+          for (const f of files) {
+            await api.migrateFolders(null, f.path, leftConnectionId, joinPath(localPath, f.name, false), false);
           }
-        }
-        setDraggedItem(null);
-        return;
-      }
-
-      const dragDataStr = e.dataTransfer.getData('application/json') || e.dataTransfer.getData('text/plain');
-      console.log('[DROP] dataTransfer payload string:', dragDataStr);
-      console.log('[DROP] Store draggedItem payload:', draggedItem);
-
-      let dragData: { pane: 'local' | 'remote'; entry: RemoteEntry } | null = null;
-
-      if (dragDataStr) {
-        try {
-          dragData = JSON.parse(dragDataStr);
-        } catch (err) {
-          console.warn('[DROP] Failed to parse payload from dataTransfer:', err);
-        }
-      }
-
-      if (!dragData && draggedItem) {
-        dragData = draggedItem;
-        console.log('[DROP] Falling back to memory store draggedItem');
-      }
-
-      console.log('[DROP] Final dragData resolved:', dragData);
-      if (!dragData) {
-        console.warn('[DROP] No dragData found. Ignoring drop.');
-        return;
-      }
-      
-      // Only handle drag & drops across opposite panes
-      if (dragData.pane === pane) {
-        console.warn('[DROP] Dropped on the same pane. Ignoring.');
-        return;
-      }
-      if (!activeConnection && !leftConnectionId) {
-        console.warn('[DROP] No active connection. Ignoring.');
-        return;
-      }
-
-      const name = getFilename(dragData.entry.path);
-      const isOnline = useTransferStore.getState().isOnline;
-      const addToOfflineQueue = useTransferStore.getState().addToOfflineQueue;
-      console.log('[DROP] Drag source path:', dragData.entry.path, 'filename:', name, 'isOnline:', isOnline);
-
-      if (!isOnline) {
-        const queueConnId = pane === 'remote' ? (activeConnection?.connection_id || '') : (leftConnectionId || '');
-        if (pane === 'remote') {
-          // Dragged local, dropped remote => Upload
-          const dest = joinPath(remotePath, name, false);
-          console.log('[DROP] Offline upload destination:', dest);
-          addToOfflineQueue(true, dragData.entry.path, dest, queueConnId);
         } else {
-          // Dragged remote, dropped local => Download
-          const dest = joinPath(localPath, name, !leftConnectionId);
-          console.log('[DROP] Offline download destination:', dest);
-          addToOfflineQueue(false, dest, dragData.entry.path, queueConnId);
+          await api.copyLocalFiles(files.map((f) => f.path), localPath);
+          await useFileSystemStore.getState().refreshLocal();
         }
-        alert('Offline: Drag and drop transfer queued. It will sync automatically when connection is restored.');
-        setDraggedItem(null);
-        return;
+      } catch (err) {
+        toast.addToast(`Drop failed: ${err}`, 'error', 8000);
       }
-
-      const isUpload = pane === 'remote';
-      let files = [{
-        name,
-        path: dragData.entry.path,
-        size: dragData.entry.size || 0
-      }];
-
-      // If the dropped item is part of the active selection, transfer all selected files in a single batch!
-      if (isUpload) {
-        const selectedLocalPaths = useFileSystemStore.getState().selectedLocalPaths;
-        const localEntries = useFileSystemStore.getState().localEntries;
-        if (selectedLocalPaths.has(dragData.entry.path)) {
-          files = Array.from(selectedLocalPaths).map(path => {
-            const entry = localEntries.find(e => e.path === path);
-            if (!entry) return null;
-            return {
-              name: getFilename(entry.path),
-              path: entry.path,
-              size: entry.size || 0
-            };
-          }).filter((f): f is { name: string; path: string; size: number } => !!f);
-        }
-      } else {
-        const selectedRemotePaths = useFileSystemStore.getState().selectedRemotePaths;
-        const remoteEntries = useFileSystemStore.getState().remoteEntries;
-        if (selectedRemotePaths.has(dragData.entry.path)) {
-          files = Array.from(selectedRemotePaths).map(path => {
-            const entry = remoteEntries.find(e => e.path === path);
-            if (!entry) return null;
-            return {
-              name: getFilename(entry.path),
-              path: entry.path,
-              size: entry.size || 0
-            };
-          }).filter((f): f is { name: string; path: string; size: number } => !!f);
-        }
-      }
-
-      console.log('[DROP] Dispatching trigger-transfer-queue. isUpload:', isUpload, 'files count:', files.length, 'files:', files);
-      window.dispatchEvent(new CustomEvent('trigger-transfer-queue', {
-        detail: { isUpload, files }
-      }));
-      setDraggedItem(null);
-    } catch (err) {
-      console.error('[DROP] Drag drop transfer failed:', err);
-      setDraggedItem(null);
+      return;
     }
+
+    // A row dragged from the other pane.
+    let dragData: { pane: 'local' | 'remote'; entry: RemoteEntry } | null = null;
+    const dragDataStr = e.dataTransfer.getData('application/json') || e.dataTransfer.getData('text/plain');
+    if (dragDataStr) {
+      try {
+        const parsed = JSON.parse(dragDataStr);
+        if (parsed && parsed.entry && (parsed.pane === 'local' || parsed.pane === 'remote')) dragData = parsed;
+      } catch {
+        // Not one of our rows (e.g. text dragged from elsewhere).
+      }
+    }
+    if (!dragData && draggedItem) dragData = draggedItem;
+    setDraggedItem(null);
+    if (!dragData || dragData.pane === pane) return;
+    if (!activeConnection && !leftConnectionId) return;
+
+    const isUpload = pane === 'remote';
+    const store = useFileSystemStore.getState();
+    const sourceSelection = isUpload ? store.selectedLocalPaths : store.selectedRemotePaths;
+    const sourceEntries = isUpload ? store.localEntries : store.remoteEntries;
+    // Dragging one item of a selection transfers the whole selection.
+    const sources = sourceSelection.has(dragData.entry.path)
+      ? sourceEntries.filter((en) => sourceSelection.has(en.path))
+      : [dragData.entry];
+    const files = sources.map((en) => ({ name: getFilename(en.path) || en.name, path: en.path, size: en.size || 0 }));
+
+    window.dispatchEvent(new CustomEvent('trigger-transfer-queue', { detail: { isUpload, files } }));
   };
 
   if (loading) {
@@ -560,7 +460,7 @@ export function FileList({
             <FolderOpen size={20} className="text-accent-red" />
           </div>
           <p className="text-xs text-text-primary font-medium">Error loading directory</p>
-          <p className="text-[10px] text-text-muted">{error}</p>
+          <p className="text-[11px] text-text-muted">{error}</p>
         </div>
       </div>
     );
@@ -654,28 +554,28 @@ export function FileList({
         <div className="w-[14px] shrink-0" /> {/* Icon spacer */}
         <div
           onClick={() => handleHeaderClick('name')}
-          className="flex-1 text-[10px] font-semibold text-text-muted uppercase tracking-wider hover:text-text-primary cursor-pointer transition-colors flex items-center"
+          className="flex-1 text-[11px] font-semibold text-text-muted uppercase tracking-wider hover:text-text-primary cursor-pointer transition-colors flex items-center"
         >
           Name {renderSortArrow('name')}
         </div>
         <div
           onClick={() => handleHeaderClick('size')}
-          className="w-20 text-right text-[10px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hover:text-text-primary cursor-pointer transition-colors flex items-center justify-end"
+          className="w-20 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hover:text-text-primary cursor-pointer transition-colors flex items-center justify-end"
         >
           Size {renderSortArrow('size')}
         </div>
         <div
           onClick={() => handleHeaderClick('modified')}
-          className="w-32 text-right text-[10px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden lg:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors"
+          className="w-32 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden lg:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors"
         >
           Modified {renderSortArrow('modified')}
         </div>
-        <div
+        {showPerms && <div
           onClick={() => handleHeaderClick('perms')}
-          className="w-20 text-right text-[10px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden xl:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors"
+          className="w-20 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden xl:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors"
         >
           Perms {renderSortArrow('perms')}
-        </div>
+        </div>}
       </div>
 
       {/* Virtualized rows */}

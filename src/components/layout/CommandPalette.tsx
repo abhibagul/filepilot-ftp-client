@@ -8,6 +8,8 @@ import { useConnectionStore } from '../../stores/connectionStore';
 import { useModalStore } from '../../stores/modalStore';
 import * as api from '../../lib/tauri-api';
 import { useThemeStore } from '../../stores/themeStore';
+import { useToastStore } from '../../stores/toastStore';
+import { openProfile } from '../../lib/openProfile';
 
 interface PaletteItem {
   id: string;
@@ -51,9 +53,9 @@ export function CommandPalette() {
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
   const profiles = useConnectionStore((s) => s.profiles);
-  const connect = useConnectionStore((s) => s.connect);
   const disconnect = useConnectionStore((s) => s.disconnect);
   const { prompt } = useModalStore();
+  const notify = useToastStore.getState().addToast;
 
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -139,8 +141,9 @@ export function CommandPalette() {
       icon: ShieldCheck,
       action: () => {
         const store = useFileSystemStore.getState();
-        store.setEncryptionEnabled(!store.encryptionEnabled);
-        alert(`Encryption ${!store.encryptionEnabled ? 'Enabled' : 'Disabled'}`);
+        const next = !store.encryptionEnabled;
+        store.setEncryptionEnabled(next);
+        notify(`Encrypted transfers ${next ? 'enabled' : 'disabled'}.`, 'info');
       },
     },
     {
@@ -151,19 +154,16 @@ export function CommandPalette() {
       action: async () => {
         const name = await prompt('Create Directory', 'Enter new directory name:');
         if (!name) return;
+        // The store joins the name onto the pane's folder and refreshes it.
+        const connectionId = activePane === 'local' ? (leftConnectionId || 'local') : (activeConnection?.connection_id || '');
+        if (!connectionId) {
+          notify('Connect to a server first.', 'warning');
+          return;
+        }
         try {
-          const isLocal = activePane === 'local';
-          const connectionId = isLocal ? 'local' : (activeConnection?.connection_id || '');
-          const parentPath = isLocal ? localPath : remotePath;
-          const fullPath = parentPath === '.' || parentPath === '' ? name : `${parentPath}/${name}`;
-          await useFileSystemStore.getState().createDirectory(connectionId, fullPath);
-          if (isLocal) {
-            refreshLocal();
-          } else if (activeConnection) {
-            refreshRemote(activeConnection.connection_id);
-          }
+          await useFileSystemStore.getState().createDirectory(connectionId, name);
         } catch (err) {
-          alert('Failed to create directory: ' + err);
+          notify('Failed to create directory: ' + err, 'error', 8000);
         }
       },
     },
@@ -175,19 +175,16 @@ export function CommandPalette() {
       action: async () => {
         const name = await prompt('Create File', 'Enter new file name:');
         if (!name) return;
+        // The store joins the name onto the pane's folder and refreshes it.
+        const connectionId = activePane === 'local' ? (leftConnectionId || 'local') : (activeConnection?.connection_id || '');
+        if (!connectionId) {
+          notify('Connect to a server first.', 'warning');
+          return;
+        }
         try {
-          const isLocal = activePane === 'local';
-          const connectionId = isLocal ? 'local' : (activeConnection?.connection_id || '');
-          const parentPath = isLocal ? localPath : remotePath;
-          const fullPath = parentPath === '.' || parentPath === '' ? name : `${parentPath}/${name}`;
-          await useFileSystemStore.getState().createFile(connectionId, fullPath);
-          if (isLocal) {
-            refreshLocal();
-          } else if (activeConnection) {
-            refreshRemote(activeConnection.connection_id);
-          }
+          await useFileSystemStore.getState().createFile(connectionId, name);
         } catch (err) {
-          alert('Failed to create file: ' + err);
+          notify('Failed to create file: ' + err, 'error', 8000);
         }
       },
     },
@@ -301,19 +298,20 @@ export function CommandPalette() {
       action: async () => {
         const url = await prompt('Direct URL Download', 'Enter Web URL to download directly into active directory:');
         if (!url) return;
+        const isLeft = activePane === 'local';
+        const connId = isLeft ? (leftConnectionId || 'local') : (activeConnection?.connection_id || '');
+        if (!connId) {
+          notify('Connect to a server first.', 'warning');
+          return;
+        }
         try {
-          const isLocal = activePane === 'local';
-          const destPath = isLocal ? localPath : remotePath;
-          const destConnectionId = isLocal ? null : (activeConnection?.connection_id || null);
-          await api.downloadUrlToPath(url, destConnectionId, destPath);
-          alert('URL download completed successfully!');
-          if (isLocal) {
-            refreshLocal();
-          } else if (activeConnection) {
-            refreshRemote(activeConnection.connection_id);
-          }
+          notify(`Downloading ${url}…`, 'info', 3000);
+          await api.downloadUrlToPath(url, connId === 'local' ? null : connId, isLeft ? localPath : remotePath);
+          notify('Download complete.', 'success');
+          if (isLeft) refreshLocal();
+          else refreshRemote(connId);
         } catch (err) {
-          alert('Failed to download URL: ' + err);
+          notify('Failed to download URL: ' + err, 'error', 10000);
         }
       },
     },
@@ -333,7 +331,7 @@ export function CommandPalette() {
         if (activeConnection) {
           useFileSystemStore.getState().setActivePane('remote');
         } else {
-          alert('No active remote connection.');
+          notify('No active remote connection.', 'warning');
         }
       },
     },
@@ -379,19 +377,11 @@ export function CommandPalette() {
     shortcut: p.protocol?.toUpperCase() || '',
     icon: Server,
     action: async () => {
-      alert(`Connecting to "${p.name}"...`);
+      notify(`Opening "${p.name}"…`, 'info', 3000);
       try {
-        await connect({
-          protocol: p.protocol,
-          host: p.host,
-          port: p.port,
-          username: p.username,
-          password: p.credential_id || undefined,
-          options: p.options,
-        }, p.id);
-        useFileSystemStore.getState().setActivePane('remote');
+        await openProfile(p);
       } catch (err) {
-        alert('Connection failed: ' + err);
+        notify('Connection failed: ' + err, 'error', 10000);
       }
     }
   }));
@@ -429,7 +419,10 @@ export function CommandPalette() {
         name: `Switch Right Pane to Server: ${c.host}`,
         category: 'Layout',
         icon: Server,
-        action: () => updateTabConnection(c.connection_id, c.host),
+        action: () => {
+          updateTabConnection(c.connection_id, c.host);
+          navigateRemote(c.connection_id, '.');
+        },
       });
     }
   });
@@ -573,7 +566,7 @@ export function CommandPalette() {
   let absoluteIndex = 0;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-start justify-center pt-[12vh] p-4 select-none">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] flex items-start justify-center pt-[12vh] p-4 select-none">
       {/* Premium glassmorphic background overlay */}
       <div 
         className="absolute inset-0 bg-[#000a10]/80 backdrop-blur-md transition-opacity duration-200 animate-fade-in" 
@@ -581,14 +574,14 @@ export function CommandPalette() {
       />
 
       {/* Glossy Palette Container with border glow */}
-      <div className="relative w-full max-w-lg bg-[#001721]/90 backdrop-blur-lg border border-[#113243] rounded-xl shadow-[0_0_50px_rgba(0,184,87,0.15)] overflow-hidden flex flex-col max-h-[50vh] animate-scale-in">
+      <div className="relative w-full max-w-lg bg-surface-1/90 backdrop-blur-lg border border-border rounded-xl shadow-[0_0_50px_rgba(0,184,87,0.15)] overflow-hidden flex flex-col max-h-[50vh] animate-scale-in">
         
         {/* Search Input Box */}
-        <div className="flex items-center gap-2.5 px-3 py-3 border-b border-[#113243] bg-[#001017]/40">
+        <div className="flex items-center gap-2.5 px-3 py-3 border-b border-border bg-surface-0/40">
           {isModeFile ? (
             <FileCode size={15} className="text-[#00b857] shrink-0" />
           ) : (
-            <Search size={15} className="text-slate-400 shrink-0 animate-pulse" />
+            <Search size={15} className="text-text-secondary shrink-0 animate-pulse" />
           )}
           <input
             ref={inputRef}
@@ -604,9 +597,9 @@ export function CommandPalette() {
                 ? "Search files in active directory (Backspace to exit)..."
                 : "Type a command or '>' to filter files..."
             }
-            className="flex-1 bg-transparent border-none text-white text-xs focus:outline-none placeholder:text-slate-500 font-sans"
+            className="flex-1 bg-transparent border-none text-text-primary text-xs focus:outline-none placeholder:text-text-muted font-sans"
           />
-          <div className="shrink-0 flex items-center gap-1.5 bg-[#001017] border border-[#113243] rounded-md px-2 py-0.5 text-[8px] font-black text-slate-400">
+          <div className="shrink-0 flex items-center gap-1.5 bg-surface-0 border border-border rounded-md px-2 py-0.5 text-[11px] font-black text-text-secondary">
             <Command size={8} />
             <span>ESC</span>
           </div>
@@ -618,7 +611,7 @@ export function CommandPalette() {
           className="flex-1 overflow-y-auto py-2 max-h-[320px] scrollbar-thin scrollbar-thumb-[#113243]"
         >
           {orderedItems.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-10 text-center text-slate-500 gap-2">
+            <div className="flex flex-col items-center justify-center py-10 text-center text-text-muted gap-2">
               <HelpCircle size={22} className="opacity-30" />
               <span className="text-[11px] font-bold">No results found for "{query}"</span>
             </div>
@@ -626,7 +619,7 @@ export function CommandPalette() {
             Object.keys(categories).map((catName) => (
               <div key={catName} className="space-y-0.5">
                 {/* Category Header */}
-                <div className="px-3.5 py-1 text-[8px] uppercase tracking-wider text-[#00b857] font-black bg-[#001721] opacity-75">
+                <div className="px-3.5 py-1 text-[11px] uppercase tracking-wider text-[#00b857] font-black bg-surface-1 opacity-75">
                   {catName}
                 </div>
 
@@ -646,18 +639,18 @@ export function CommandPalette() {
                       }}
                       className={`palette-item flex items-center justify-between px-3.5 py-2 cursor-pointer transition-all border-l-2
                         ${isActive 
-                          ? 'bg-[#002534] border-[#00b857] text-white shadow-inner translate-x-0.5' 
-                          : 'border-transparent text-slate-300 hover:text-white'
+                          ? 'bg-surface-4 border-[#00b857] text-text-primary shadow-inner translate-x-0.5' 
+                          : 'border-transparent text-text-primary hover:text-text-primary'
                         }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <Icon size={12} className={isActive ? 'text-[#00b857]' : 'text-slate-500'} />
+                        <Icon size={12} className={isActive ? 'text-[#00b857]' : 'text-text-muted'} />
                         <div className="flex flex-col min-w-0">
-                          <span className="text-[10.5px] font-semibold truncate leading-tight">
+                          <span className="text-[11px] font-semibold truncate leading-tight">
                             {highlightText(item.name, query)}
                           </span>
                           {isModeFile && (
-                            <span className="text-[7.5px] text-slate-500 truncate font-mono mt-0.5">
+                            <span className="text-[11px] text-text-muted truncate font-mono mt-0.5">
                               {item.id}
                             </span>
                           )}
@@ -665,7 +658,7 @@ export function CommandPalette() {
                       </div>
 
                       {!isModeFile && item.shortcut && (
-                        <span className="text-[8px] font-mono font-bold text-slate-500 bg-[#001017] border border-[#113243] px-1.5 py-0.5 rounded shrink-0">
+                        <span className="text-[11px] font-mono font-bold text-text-muted bg-surface-0 border border-border px-1.5 py-0.5 rounded shrink-0">
                           {item.shortcut}
                         </span>
                       )}

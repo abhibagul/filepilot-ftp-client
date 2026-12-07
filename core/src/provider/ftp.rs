@@ -1,14 +1,36 @@
-use async_trait::async_trait;
-use std::sync::Arc;
-use tokio::sync::Mutex;
-use tracing::{info, instrument, debug};
-use std::str::FromStr;
+//! FTP / FTPS provider built on suppaftp.
+//!
+//! Design notes:
+//! * The *control* connection (kept in `stream`) is used for browsing and
+//!   metadata. File transfers run on separate *transfer* connections taken
+//!   from a small pool, like FileZilla and WinSCP do, so the file list stays
+//!   responsive while uploads and downloads are running. If the server refuses
+//!   extra connections we fall back to the control connection.
+//! * Transfers are driven by a background task, but every error (failed
+//!   RETR/STOR, `552 quota exceeded` on the final response, …) is reported to
+//!   the caller: setup errors when the stream is opened, completion errors at
+//!   EOF (reads) or on `shutdown()` (writes).
+//! * FTPS supports explicit TLS (AUTH TLS, port 21, default) and implicit TLS
+//!   (port 990 or `ftps_mode=implicit`).
 
-use suppaftp::list::File as FtpFile;
-use suppaftp::AsyncFtpStream;
-use suppaftp::AsyncNativeTlsFtpStream;
+use async_trait::async_trait;
+use std::future::Future;
+use std::pin::Pin;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+use tokio::io::{AsyncRead, DuplexStream, ReadBuf};
+use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
+use tracing::{debug, info, instrument, warn};
+
 use suppaftp::async_native_tls::TlsConnector;
+use suppaftp::list::File as FtpFile;
+use suppaftp::types::FileType;
+use suppaftp::AsyncFtpStream;
 use suppaftp::AsyncNativeTlsConnector;
+use suppaftp::AsyncNativeTlsFtpStream;
+use suppaftp::Status;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tokio_util::compat::FuturesAsyncWriteCompatExt;
 
@@ -17,80 +39,215 @@ use super::{
     RemoteEntry, TransferProvider, WriteStream,
 };
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Idle transfer connections kept for reuse.
+const MAX_POOLED_CONNECTIONS: usize = 4;
+const PIPE_BUFFER: usize = 256 * 1024;
+
 /// Enum wrapping the active FTP connection, which can be plain or secure (FTPS).
 pub enum FtpActiveStream {
     Plain(AsyncFtpStream),
     Secure(AsyncNativeTlsFtpStream),
 }
 
+/// Run the same code against either stream variant.
+macro_rules! with_ftp {
+    ($stream:expr, $s:ident => $body:expr) => {
+        match $stream {
+            FtpActiveStream::Plain($s) => $body,
+            FtpActiveStream::Secure($s) => $body,
+        }
+    };
+}
+
 impl FtpActiveStream {
     async fn pwd(&mut self) -> Result<String, suppaftp::FtpError> {
-        match self {
-            Self::Plain(s) => s.pwd().await,
-            Self::Secure(s) => s.pwd().await,
-        }
+        with_ftp!(self, s => s.pwd().await)
     }
-
     async fn quit(&mut self) -> Result<(), suppaftp::FtpError> {
-        match self {
-            Self::Plain(s) => s.quit().await.map(|_| ()),
-            Self::Secure(s) => s.quit().await.map(|_| ()),
-        }
+        with_ftp!(self, s => s.quit().await)
     }
-
+    async fn noop(&mut self) -> Result<(), suppaftp::FtpError> {
+        with_ftp!(self, s => s.noop().await)
+    }
     async fn site(&mut self, command: &str) -> Result<(), suppaftp::FtpError> {
-        match self {
-            Self::Plain(s) => s.site(command).await.map(|_| ()),
-            Self::Secure(s) => s.site(command).await.map(|_| ()),
-        }
+        with_ftp!(self, s => s.site(command).await.map(|_| ()))
     }
-
     async fn list(&mut self, pathname: Option<&str>) -> Result<Vec<String>, suppaftp::FtpError> {
-        match self {
-            Self::Plain(s) => s.list(pathname).await,
-            Self::Secure(s) => s.list(pathname).await,
-        }
+        with_ftp!(self, s => s.list(pathname).await)
     }
-
     async fn mkdir(&mut self, path: &str) -> Result<(), suppaftp::FtpError> {
-        match self {
-            Self::Plain(s) => s.mkdir(path).await,
-            Self::Secure(s) => s.mkdir(path).await,
-        }
+        with_ftp!(self, s => s.mkdir(path).await)
     }
-
     async fn rmdir(&mut self, path: &str) -> Result<(), suppaftp::FtpError> {
-        match self {
-            Self::Plain(s) => s.rmdir(path).await,
-            Self::Secure(s) => s.rmdir(path).await,
-        }
+        with_ftp!(self, s => s.rmdir(path).await)
     }
-
     async fn size(&mut self, path: &str) -> Result<usize, suppaftp::FtpError> {
-        match self {
-            Self::Plain(s) => s.size(path).await,
-            Self::Secure(s) => s.size(path).await,
-        }
+        with_ftp!(self, s => s.size(path).await)
     }
-
+    async fn mdtm(&mut self, path: &str) -> Result<chrono::NaiveDateTime, suppaftp::FtpError> {
+        with_ftp!(self, s => s.mdtm(path).await)
+    }
     async fn cwd(&mut self, path: &str) -> Result<(), suppaftp::FtpError> {
-        match self {
-            Self::Plain(s) => s.cwd(path).await,
-            Self::Secure(s) => s.cwd(path).await,
-        }
+        with_ftp!(self, s => s.cwd(path).await)
     }
-
     async fn rm(&mut self, path: &str) -> Result<(), suppaftp::FtpError> {
+        with_ftp!(self, s => s.rm(path).await)
+    }
+    async fn rename(&mut self, from: &str, to: &str) -> Result<(), suppaftp::FtpError> {
+        with_ftp!(self, s => s.rename(from, to).await)
+    }
+    async fn binary(&mut self) -> Result<(), suppaftp::FtpError> {
+        with_ftp!(self, s => s.transfer_type(FileType::Binary).await)
+    }
+}
+
+/// Everything needed to open additional connections to the same server.
+#[derive(Clone)]
+struct FtpSessionConfig {
+    /// Server name used for TLS verification (SNI).
+    tls_domain: String,
+    connect_host: String,
+    connect_port: u16,
+    username: String,
+    password: String,
+    secure: bool,
+    implicit_tls: bool,
+    accept_invalid_certs: bool,
+    /// Connection goes through a proxy tunnel: no extra pooled connections.
+    via_proxy: bool,
+    /// Proxy and real server for data connections (passive mode). The
+    /// control connection reaches the server through a local tunnel, so the
+    /// address the server announces must be reached through the proxy too.
+    proxy: Option<(super::proxy::ProxyConfig, String)>,
+}
+
+type PassiveFuture = Pin<Box<dyn Future<Output = suppaftp::FtpResult<async_std::net::TcpStream>> + Send + Sync>>;
+
+/// Data-connection builder that goes through the proxy to the real server,
+/// at the port the server announced (its IP may be a tunnel or NAT address).
+fn proxied_data_connection(
+    proxy: super::proxy::ProxyConfig,
+    host: String,
+) -> impl Fn(std::net::SocketAddr) -> PassiveFuture + Send + Sync + 'static {
+    move |addr: std::net::SocketAddr| {
+        let proxy = proxy.clone();
+        let host = host.clone();
+        // Run on a tokio task: the returned future must be Sync.
+        let task = tokio::spawn(async move {
+            let stream = super::proxy::connect_via_proxy(&proxy, &host, addr.port()).await?;
+            stream.into_std()
+        });
+        Box::pin(async move {
+            let std_stream = task
+                .await
+                .map_err(|e| suppaftp::FtpError::ConnectionError(std::io::Error::other(e.to_string())))?
+                .map_err(suppaftp::FtpError::ConnectionError)?;
+            Ok(async_std::net::TcpStream::from(std_stream))
+        }) as PassiveFuture
+    }
+}
+
+async fn open_session(cfg: &FtpSessionConfig) -> Result<FtpActiveStream, ProviderError> {
+    let addr = (cfg.connect_host.as_str(), cfg.connect_port);
+    let connect = async {
+        if cfg.secure {
+            let connector = AsyncNativeTlsConnector::from(
+                TlsConnector::new().danger_accept_invalid_certs(cfg.accept_invalid_certs),
+            );
+            let ftp = if cfg.implicit_tls {
+                let ftp = AsyncNativeTlsFtpStream::connect_secure_implicit(addr, connector, &cfg.tls_domain)
+                    .await
+                    .map_err(|e| ProviderError::ConnectionFailed(format!("FTPS (implicit TLS) connect: {}", e)))?;
+                match &cfg.proxy {
+                    Some((p, host)) => ftp.passive_stream_builder(proxied_data_connection(p.clone(), host.clone())),
+                    None => ftp,
+                }
+            } else {
+                let ftp = AsyncNativeTlsFtpStream::connect(addr)
+                    .await
+                    .map_err(|e| ProviderError::ConnectionFailed(format!("FTP connect: {}", e)))?;
+                let ftp = match &cfg.proxy {
+                    Some((p, host)) => ftp.passive_stream_builder(proxied_data_connection(p.clone(), host.clone())),
+                    None => ftp,
+                };
+                ftp
+                    .into_secure(connector, &cfg.tls_domain)
+                    .await
+                    .map_err(|e| {
+                        let msg = e.to_string();
+                        let hint = if msg.to_lowercase().contains("certificate") {
+                            " — the server certificate is not trusted; enable \"Accept self-signed certificate\" only if you trust this server"
+                        } else {
+                            ""
+                        };
+                        ProviderError::ConnectionFailed(format!("FTPS TLS handshake: {}{}", msg, hint))
+                    })?
+            };
+            Ok::<_, ProviderError>(FtpActiveStream::Secure(ftp))
+        } else {
+            let ftp = AsyncFtpStream::connect(addr)
+                .await
+                .map_err(|e| ProviderError::ConnectionFailed(format!("FTP connect: {}", e)))?;
+            let ftp = match &cfg.proxy {
+                Some((p, host)) => ftp.passive_stream_builder(proxied_data_connection(p.clone(), host.clone())),
+                None => ftp,
+            };
+            Ok(FtpActiveStream::Plain(ftp))
+        }
+    };
+
+    let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, connect)
+        .await
+        .map_err(|_| ProviderError::ConnectionFailed(format!(
+            "Timed out connecting to {}:{}",
+            cfg.connect_host, cfg.connect_port
+        )))??;
+
+    with_ftp!(&mut stream, s => {
+        // Servers behind NAT often announce a private address in their PASV
+        // reply; connect to the control connection's address instead.
+        s.set_passive_nat_workaround(true);
+        s.login(cfg.username.as_str(), cfg.password.as_str())
+            .await
+            .map_err(|e| ProviderError::AuthenticationFailed(format!("FTP login: {}", e)))?;
+        // Best effort: UTF-8 file names (RFC 2640). Ignored by servers that
+        // always use UTF-8 or don't support it.
+        let _ = s.custom_command("OPTS UTF8 ON", &[Status::CommandOk, Status::CommandNotImplemented]).await;
+    });
+    stream
+        .binary()
+        .await
+        .map_err(|e| ProviderError::Protocol(format!("TYPE I: {}", e)))?;
+    Ok(stream)
+}
+
+/// A connection borrowed for one transfer.
+enum SessionHandle {
+    /// Dedicated transfer connection (returned to the pool afterwards).
+    Owned(FtpActiveStream),
+    /// The shared control connection, locked for the whole transfer.
+    Shared(OwnedMutexGuard<FtpActiveStream>),
+}
+
+impl SessionHandle {
+    fn stream(&mut self) -> &mut FtpActiveStream {
         match self {
-            Self::Plain(s) => s.rm(path).await,
-            Self::Secure(s) => s.rm(path).await,
+            SessionHandle::Owned(s) => s,
+            SessionHandle::Shared(g) => g,
         }
     }
+}
 
-    async fn rename(&mut self, from: &str, to: &str) -> Result<(), suppaftp::FtpError> {
-        match self {
-            Self::Plain(s) => s.rename(from, to).await,
-            Self::Secure(s) => s.rename(from, to).await,
+type Pool = Arc<std::sync::Mutex<Vec<FtpActiveStream>>>;
+
+fn release(pool: &Pool, handle: SessionHandle, healthy: bool) {
+    if let SessionHandle::Owned(stream) = handle {
+        if healthy {
+            let mut idle = pool.lock().unwrap_or_else(|e| e.into_inner());
+            if idle.len() < MAX_POOLED_CONNECTIONS {
+                idle.push(stream);
+            }
         }
     }
 }
@@ -100,6 +257,10 @@ pub struct FtpProvider {
     protocol: Protocol,
     stream: Option<Arc<Mutex<FtpActiveStream>>>,
     tunnel_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    session_cfg: Option<FtpSessionConfig>,
+    pool: Pool,
+    /// Set once the server refused an extra connection, to stop retrying.
+    pool_disabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FtpProvider {
@@ -108,13 +269,169 @@ impl FtpProvider {
             protocol,
             stream: None,
             tunnel_shutdown: None,
+            session_cfg: None,
+            pool: Arc::new(std::sync::Mutex::new(Vec::new())),
+            pool_disabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
     fn stream(&self) -> Result<&Arc<Mutex<FtpActiveStream>>, ProviderError> {
         self.stream.as_ref().ok_or(ProviderError::NotConnected)
     }
+
+    /// Borrow a connection for a data transfer.
+    async fn acquire(&self) -> Result<SessionHandle, ProviderError> {
+        let cfg = self.session_cfg.as_ref().ok_or(ProviderError::NotConnected)?;
+        let use_pool = !cfg.via_proxy && !self.pool_disabled.load(std::sync::atomic::Ordering::Relaxed);
+
+        if use_pool {
+            loop {
+                let candidate = self.pool.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                match candidate {
+                    Some(mut s) => {
+                        if s.noop().await.is_ok() {
+                            return Ok(SessionHandle::Owned(s));
+                        }
+                    }
+                    None => break,
+                }
+            }
+            match open_session(cfg).await {
+                Ok(s) => return Ok(SessionHandle::Owned(s)),
+                Err(e) => {
+                    warn!("Could not open a separate FTP transfer connection ({}); using the control connection", e);
+                    self.pool_disabled.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
+        Ok(SessionHandle::Shared(self.stream()?.clone().lock_owned().await))
+    }
+
+    async fn stat_inner(ftp: &mut FtpActiveStream, path: &str) -> Result<RemoteEntry, ProviderError> {
+        let trimmed = if path.len() > 1 { path.trim_end_matches('/') } else { path };
+        let name = trimmed.rsplit('/').next().unwrap_or(trimmed).to_string();
+
+        // SIZE only works in binary mode on many servers (vsftpd, ProFTPD).
+        let _ = ftp.binary().await;
+        if let Ok(size) = ftp.size(trimmed).await {
+            let modified = ftp
+                .mdtm(trimmed)
+                .await
+                .ok()
+                .map(|ndt| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc));
+            return Ok(RemoteEntry {
+                name,
+                path: trimmed.to_string(),
+                entry_type: EntryType::File,
+                size: Some(size as u64),
+                modified,
+                permissions: Some("-rw-r--r--".to_string()),
+                owner: None,
+            });
+        }
+
+        // A directory if we can change into it.
+        let current = ftp.pwd().await.unwrap_or_else(|_| "/".to_string());
+        if ftp.cwd(trimmed).await.is_ok() {
+            let _ = ftp.cwd(&current).await;
+            return Ok(RemoteEntry {
+                name,
+                path: trimmed.to_string(),
+                entry_type: EntryType::Directory,
+                size: None,
+                modified: None,
+                permissions: Some("drwxr-xr-x".to_string()),
+                owner: None,
+            });
+        }
+
+        // Last resort for servers without SIZE: look the name up in the parent listing.
+        let parent = match trimmed.rfind('/') {
+            Some(0) => "/".to_string(),
+            Some(idx) => trimmed[..idx].to_string(),
+            None => current.clone(),
+        };
+        if let Ok(lines) = ftp.list(Some(&parent)).await {
+            for line in lines {
+                if let Ok(file) = FtpFile::from_str(&line) {
+                    if file.name() == name {
+                        return Ok(entry_from_listing(&file, &line, trimmed));
+                    }
+                }
+            }
+        }
+
+        Err(ProviderError::NotFound(path.to_string()))
+    }
 }
+
+fn join_remote(dir: &str, name: &str) -> String {
+    if dir.ends_with('/') {
+        format!("{}{}", dir, name)
+    } else {
+        format!("{}/{}", dir, name)
+    }
+}
+
+fn entry_from_listing(file: &FtpFile, line: &str, full_path: &str) -> RemoteEntry {
+    let is_dir = file.is_directory();
+    RemoteEntry {
+        name: file.name().to_string(),
+        path: full_path.to_string(),
+        entry_type: if is_dir { EntryType::Directory } else { EntryType::File },
+        size: if is_dir { None } else { Some(file.size() as u64) },
+        modified: Some(chrono::DateTime::<chrono::Utc>::from(file.modified())),
+        permissions: parse_ftp_permissions(line).or_else(|| {
+            Some(if is_dir { "drwxr-xr-x".to_string() } else { "-rw-r--r--".to_string() })
+        }),
+        owner: None,
+    }
+}
+
+/// Reader that surfaces the background transfer's final status at EOF.
+struct CompletionReader {
+    inner: DuplexStream,
+    done: Option<oneshot::Receiver<Result<(), String>>>,
+}
+
+impl AsyncRead for CompletionReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        let before = buf.filled().len();
+        match Pin::new(&mut self.inner).poll_read(cx, buf) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Ready(Ok(())) => {}
+        }
+        if buf.filled().len() > before {
+            return Poll::Ready(Ok(()));
+        }
+        // EOF on the pipe: report how the server-side transfer ended.
+        if let Some(rx) = self.done.as_mut() {
+            let res = match Pin::new(rx).poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(r) => r,
+            };
+            self.done = None;
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(msg)) => return Poll::Ready(Err(std::io::Error::other(msg))),
+                Err(_) => {
+                    return Poll::Ready(Err(std::io::Error::other("FTP download task ended unexpectedly")))
+                }
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+use super::completion::CompletionWriter;
 
 #[async_trait]
 impl TransferProvider for FtpProvider {
@@ -133,115 +450,122 @@ impl TransferProvider for FtpProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             can_resume: true,
+            // REST + STOR continues a partial upload.
+            can_append: true,
+            can_random_write: false,
+            atomic_upload: false,
+            can_presign: false,
             can_rename: true,
-            can_chmod: false,
+            can_chmod: true,
             can_symlink: false,
             can_set_modified: false,
             can_server_side_copy: false,
-            max_parallel: Some(5),
+            max_parallel: Some(MAX_POOLED_CONNECTIONS as u32),
         }
     }
 
     #[instrument(skip(self, config), fields(host = %config.host, port = config.effective_port()))]
     async fn connect(&mut self, config: &ConnectionConfig) -> Result<(), ProviderError> {
         let port = config.effective_port();
-        let host = &config.host;
+        let host = config.host.trim().to_string();
 
-        info!("Connecting to {}:{} via FTP/FTPS", host, port);
+        info!("Connecting to {}:{} via {}", host, port, self.name());
 
         // Check proxy config in options
         let mut target_host = host.clone();
         let mut target_port = port;
         let mut tunnel_shutdown = None;
+        let mut data_proxy = None;
 
-        if let Some(proxy_type_str) = config.options.get("proxy_type") {
-            if let Some(proxy_host) = config.options.get("proxy_host") {
-                if let Some(proxy_port_str) = config.options.get("proxy_port") {
-                    if let Ok(proxy_port) = proxy_port_str.parse::<u16>() {
-                        let proxy_type = match proxy_type_str.to_lowercase().as_str() {
-                            "socks5" => Some(super::proxy::ProxyType::Socks5),
-                            "http" => Some(super::proxy::ProxyType::Http),
-                            _ => None,
-                        };
-                        if let Some(p_type) = proxy_type {
-                            let p_config = super::proxy::ProxyConfig {
-                                proxy_type: p_type,
-                                proxy_host: proxy_host.clone(),
-                                proxy_port,
-                            };
-                            let (local_addr, shutdown_tx) = super::proxy::start_proxy_tunnel(
-                                p_config,
-                                host.clone(),
-                                port,
-                            )
-                            .await
-                            .map_err(|e| ProviderError::ConnectionFailed(format!("Start proxy tunnel: {}", e)))?;
+        if let (Some(proxy_type_str), Some(proxy_host), Some(proxy_port)) = (
+            config.options.get("proxy_type"),
+            config.options.get("proxy_host"),
+            config.options.get("proxy_port").and_then(|p| p.parse::<u16>().ok()),
+        ) {
+            let proxy_type = match proxy_type_str.to_lowercase().as_str() {
+                "socks5" => Some(super::proxy::ProxyType::Socks5),
+                "http" => Some(super::proxy::ProxyType::Http),
+                _ => None,
+            };
+            if let Some(p_type) = proxy_type {
+                let p_config = super::proxy::ProxyConfig {
+                    proxy_type: p_type,
+                    proxy_host: proxy_host.clone(),
+                    proxy_port,
+                };
+                data_proxy = Some((p_config.clone(), host.clone()));
+                let (local_addr, shutdown_tx) =
+                    super::proxy::start_proxy_tunnel(p_config, host.clone(), port)
+                        .await
+                        .map_err(|e| ProviderError::ConnectionFailed(format!("Start proxy tunnel: {}", e)))?;
 
-                            info!("Proxy tunnel started. Forwarding local {} -> remote {}:{}", local_addr, host, port);
-                            target_host = local_addr.ip().to_string();
-                            target_port = local_addr.port();
-                            tunnel_shutdown = Some(shutdown_tx);
-                        }
-                    }
-                }
+                info!("Proxy tunnel started. Forwarding local {} -> remote {}:{}", local_addr, host, port);
+                target_host = local_addr.ip().to_string();
+                target_port = local_addr.port();
+                tunnel_shutdown = Some(shutdown_tx);
             }
         }
 
-        // Handle FTPS (explicit TLS)
-        let mut active_stream = if self.protocol == Protocol::Ftps {
-            let ftp = AsyncNativeTlsFtpStream::connect((target_host.as_str(), target_port))
-                .await
-                .map_err(|e| ProviderError::ConnectionFailed(format!("FTP connect: {}", e)))?;
-            let connector = TlsConnector::new();
-            let secure_ftp = ftp
-                .into_secure(AsyncNativeTlsConnector::from(connector), host)
-                .await
-                .map_err(|e| ProviderError::ConnectionFailed(format!("FTPS TLS handshake: {}", e)))?;
-            FtpActiveStream::Secure(secure_ftp)
-        } else {
-            let ftp = AsyncFtpStream::connect((target_host.as_str(), target_port))
-                .await
-                .map_err(|e| ProviderError::ConnectionFailed(format!("FTP connect: {}", e)))?;
-            FtpActiveStream::Plain(ftp)
+        let secure = self.protocol == Protocol::Ftps;
+        let implicit_tls = secure
+            && (config.options.get("ftps_mode").map(|m| m == "implicit").unwrap_or(false)
+                || (port == 990 && config.options.get("ftps_mode").map(|m| m != "explicit").unwrap_or(true)));
+
+        let cfg = FtpSessionConfig {
+            tls_domain: host.clone(),
+            connect_host: target_host,
+            connect_port: target_port,
+            username: config
+                .username
+                .clone()
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| "anonymous".to_string()),
+            password: config
+                .credential_id
+                .clone()
+                .unwrap_or_else(|| "anonymous@".to_string()),
+            secure,
+            implicit_tls,
+            accept_invalid_certs: config
+                .options
+                .get("ftps_accept_invalid_certs")
+                .map(|v| v == "true")
+                .unwrap_or(false),
+            via_proxy: tunnel_shutdown.is_some(),
+            proxy: data_proxy,
         };
 
-        // Authenticate
-        let username = config.username.as_deref().unwrap_or("anonymous");
-        let password = config.credential_id.as_deref().unwrap_or("anonymous");
-
-        match &mut active_stream {
-            FtpActiveStream::Plain(s) => {
-                s.login(username, password)
-                    .await
-                    .map_err(|e| ProviderError::AuthenticationFailed(format!("FTP login: {}", e)))?;
-            }
-            FtpActiveStream::Secure(s) => {
-                s.login(username, password)
-                    .await
-                    .map_err(|e| ProviderError::AuthenticationFailed(format!("FTPS login: {}", e)))?;
-            }
-        }
+        let active_stream = open_session(&cfg).await?;
 
         let stream_arc = Arc::new(Mutex::new(active_stream));
         self.stream = Some(stream_arc.clone());
         self.tunnel_shutdown = tunnel_shutdown;
+        self.session_cfg = Some(cfg);
+        self.pool_disabled.store(false, std::sync::atomic::Ordering::Relaxed);
 
-        // Spawn keepalive background loop (every 30 seconds)
+        // Keep the control connection (and idle transfer connections) alive.
+        let weak = Arc::downgrade(&stream_arc);
+        let pool = self.pool.clone();
         tokio::spawn(async move {
             debug!("Starting FTP keep-alive loop...");
             loop {
-                tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let Some(stream_arc) = weak.upgrade() else { break };
                 if let Ok(mut ftp) = stream_arc.try_lock() {
-                    let res = match &mut *ftp {
-                        FtpActiveStream::Plain(s) => s.noop().await,
-                        FtpActiveStream::Secure(s) => s.noop().await,
-                    };
-                    if let Err(e) = res {
+                    if let Err(e) = ftp.noop().await {
                         debug!("FTP keep-alive NOOP terminated (connection closed): {}", e);
                         break;
                     }
-                    debug!("FTP keep-alive NOOP sent successfully");
                 }
+                drop(stream_arc);
+                let idle: Vec<FtpActiveStream> = std::mem::take(&mut *pool.lock().unwrap_or_else(|e| e.into_inner()));
+                let mut alive = Vec::new();
+                for mut s in idle {
+                    if s.noop().await.is_ok() {
+                        alive.push(s);
+                    }
+                }
+                pool.lock().unwrap_or_else(|e| e.into_inner()).extend(alive);
             }
         });
 
@@ -250,6 +574,10 @@ impl TransferProvider for FtpProvider {
     }
 
     async fn disconnect(&mut self) -> Result<(), ProviderError> {
+        let idle: Vec<FtpActiveStream> = std::mem::take(&mut *self.pool.lock().unwrap_or_else(|e| e.into_inner()));
+        for mut s in idle {
+            let _ = s.quit().await;
+        }
         if let Some(stream_arc) = self.stream.take() {
             let mut ftp = stream_arc.lock().await;
             let _ = ftp.quit().await;
@@ -257,25 +585,52 @@ impl TransferProvider for FtpProvider {
         if let Some(shutdown) = self.tunnel_shutdown.take() {
             let _ = shutdown.send(());
         }
+        self.session_cfg = None;
         info!("FTP/FTPS connection closed");
         Ok(())
     }
 
     async fn is_connected(&self) -> bool {
-        if let Some(stream_arc) = &self.stream {
-            let mut ftp = stream_arc.lock().await;
-            ftp.pwd().await.is_ok()
-        } else {
-            false
+        match &self.stream {
+            // A transfer on the control connection holds the lock: that still
+            // means "connected".
+            Some(stream_arc) => match stream_arc.try_lock() {
+                Ok(mut ftp) => ftp.noop().await.is_ok(),
+                Err(_) => true,
+            },
+            None => false,
         }
     }
 
     #[instrument(skip(self), level = "debug")]
+    async fn resolve_path(&self, path: &str) -> Result<String, ProviderError> {
+        if path.starts_with('/') {
+            return Ok(path.to_string());
+        }
+        let stream_arc = self.stream()?;
+        let mut ftp = stream_arc.lock().await;
+        if !path.is_empty() && path != "." {
+            ftp.cwd(path).await.map_err(|e| ProviderError::Protocol(format!("cwd: {}", e)))?;
+        }
+        ftp.pwd().await.map_err(|e| ProviderError::Protocol(format!("pwd: {}", e)))
+    }
+
     async fn list_dir(&self, path: &str) -> Result<Vec<RemoteEntry>, ProviderError> {
         let stream_arc = self.stream()?;
         let mut ftp = stream_arc.lock().await;
 
-        let resolved_path = if path.is_empty() || path == "." {
+        // CWD + LIST is far more portable than "LIST <path>" (paths with
+        // spaces, servers that treat the argument as a glob, …).
+        let lines = if path.is_empty() || path == "." {
+            ftp.list(None).await
+        } else if ftp.cwd(path).await.is_ok() {
+            ftp.list(None).await
+        } else {
+            ftp.list(Some(path)).await
+        }
+        .map_err(|e| ProviderError::Protocol(format!("list: {}", e)))?;
+
+        let resolved_path = if path.is_empty() || path == "." || !path.starts_with('/') {
             ftp.pwd()
                 .await
                 .map_err(|e| ProviderError::Protocol(format!("pwd: {}", e)))?
@@ -283,156 +638,133 @@ impl TransferProvider for FtpProvider {
             path.to_string()
         };
 
-        // Note: ftp.list requires the query path, but we want to query with path or resolved_path.
-        // Actually, if we list we should list resolved_path to be safe!
-        let lines = ftp
-            .list(Some(&resolved_path))
-            .await
-            .map_err(|e| ProviderError::Protocol(format!("list: {}", e)))?;
-
         let mut entries = Vec::new();
         for line in lines {
             if let Ok(file) = FtpFile::from_str(&line) {
                 let name = file.name().to_string();
-                // Avoid current and parent directory shortcuts
                 if name == "." || name == ".." {
                     continue;
                 }
-                let full_path = if resolved_path.ends_with('/') {
-                    format!("{}{}", resolved_path, name)
-                } else {
-                    format!("{}/{}", resolved_path, name)
-                };
-
-                let entry_type = if file.is_directory() {
-                    EntryType::Directory
-                } else {
-                    EntryType::File
-                };
-
-                entries.push(RemoteEntry {
-                    name,
-                    path: full_path,
-                    entry_type,
-                    size: Some(file.size() as u64),
-                    modified: None,
-                    permissions: parse_ftp_permissions(&line).or_else(|| {
-                        Some(if file.is_directory() {
-                            "drwxr-xr-x".to_string()
-                        } else {
-                            "-rw-r--r--".to_string()
-                        })
-                    }),
-                    owner: None,
-                });
+                let full_path = join_remote(&resolved_path, &name);
+                entries.push(entry_from_listing(&file, &line, &full_path));
             }
         }
 
-        // Sort: directories first, then alphabetically
         entries.sort_by(|a, b| {
-            let type_order = |e: &RemoteEntry| match e.entry_type {
-                EntryType::Directory => 0,
-                _ => 1,
-            };
-            type_order(a)
-                .cmp(&type_order(b))
+            let rank = |e: &RemoteEntry| if e.entry_type == EntryType::Directory { 0 } else { 1 };
+            rank(a)
+                .cmp(&rank(b))
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
 
         Ok(entries)
     }
 
-    async fn mkdir(&self, path: &str, _recursive: bool) -> Result<(), ProviderError> {
+    async fn mkdir(&self, path: &str, recursive: bool) -> Result<(), ProviderError> {
         let stream_arc = self.stream()?;
         let mut ftp = stream_arc.lock().await;
-        ftp.mkdir(path)
-            .await
-            .map_err(|e| ProviderError::Protocol(format!("mkdir: {}", e)))?;
-        Ok(())
+        if !recursive {
+            return ftp
+                .mkdir(path)
+                .await
+                .map_err(|e| ProviderError::Protocol(format!("mkdir: {}", e)));
+        }
+
+        let original = ftp.pwd().await.unwrap_or_else(|_| "/".to_string());
+        let absolute = path.starts_with('/');
+        let mut current = if absolute { String::from("/") } else { String::new() };
+        let mut last_err = None;
+        for component in path.split('/').filter(|c| !c.is_empty()) {
+            if !current.is_empty() && !current.ends_with('/') {
+                current.push('/');
+            }
+            current.push_str(component);
+            if ftp.cwd(&current).await.is_err() {
+                last_err = ftp.mkdir(&current).await.err();
+            } else {
+                last_err = None;
+            }
+        }
+        // Verify the final directory exists (it may have raced into existence).
+        let exists = ftp.cwd(&current).await.is_ok();
+        let _ = ftp.cwd(&original).await;
+        match (exists, last_err) {
+            (true, _) => Ok(()),
+            (false, Some(e)) => Err(ProviderError::Protocol(format!("mkdir {}: {}", path, e))),
+            (false, None) => Err(ProviderError::Protocol(format!("mkdir {} failed", path))),
+        }
     }
 
-    async fn rmdir(&self, path: &str, _recursive: bool) -> Result<(), ProviderError> {
+    async fn rmdir(&self, path: &str, recursive: bool) -> Result<(), ProviderError> {
+        if recursive {
+            let entries = self.list_dir(path).await?;
+            for entry in entries {
+                match entry.entry_type {
+                    EntryType::Directory => Box::pin(self.rmdir(&entry.path, true)).await?,
+                    _ => self.delete_file(&entry.path).await?,
+                }
+            }
+        }
         let stream_arc = self.stream()?;
         let mut ftp = stream_arc.lock().await;
+        // Make sure we are not inside the directory we delete.
+        let _ = ftp.cwd("/").await;
         ftp.rmdir(path)
             .await
-            .map_err(|e| ProviderError::Protocol(format!("rmdir: {}", e)))?;
-        Ok(())
+            .map_err(|e| ProviderError::Protocol(format!("rmdir: {}", e)))
     }
 
     async fn stat(&self, path: &str) -> Result<RemoteEntry, ProviderError> {
         let stream_arc = self.stream()?;
         let mut ftp = stream_arc.lock().await;
-
-        let name = path.split('/').last().unwrap_or(path).to_string();
-        
-        // FTP doesn't have a direct standard stat command, so we do a size/pwd fallback or list parent
-        let size = ftp.size(path).await.ok().map(|s| s as u64);
-        
-        let entry_type = if size.is_none() {
-            // Try to CWD into it to see if it is a directory
-            let current = ftp.pwd().await.unwrap_or_else(|_| "/".to_string());
-            if ftp.cwd(path).await.is_ok() {
-                let _ = ftp.cwd(&current).await; // Restore directory
-                EntryType::Directory
-            } else {
-                EntryType::File
-            }
-        } else {
-            EntryType::File
-        };
-
-        Ok(RemoteEntry {
-            name,
-            path: path.to_string(),
-            entry_type,
-            size,
-            modified: None,
-            permissions: Some(if entry_type == EntryType::Directory {
-                "drwxr-xr-x".to_string()
-            } else {
-                "-rw-r--r--".to_string()
-            }),
-            owner: None,
-        })
+        Self::stat_inner(&mut ftp, path).await
     }
 
     async fn read_file(&self, path: &str, offset: u64) -> Result<ReadStream, ProviderError> {
-        let stream_arc = self.stream()?.clone();
+        let mut handle = self.acquire().await?;
+        let pool = self.pool.clone();
         let path = path.to_string();
-        let (reader, mut writer) = tokio::io::duplex(256 * 1024);
+        let (reader, writer) = tokio::io::duplex(PIPE_BUFFER);
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
+        let (done_tx, done_rx) = oneshot::channel::<Result<(), String>>();
 
         tokio::spawn(async move {
-            let mut ftp = stream_arc.lock().await;
-            match &mut *ftp {
-                FtpActiveStream::Plain(s) => {
-                    let _ = s.transfer_type(suppaftp::types::FileType::Binary).await;
-                    if offset > 0 {
-                        let _ = s.resume_transfer(offset as usize).await;
-                    }
-                    if let Ok(data_stream) = s.retr_as_stream(&path).await {
-                        let mut compat_stream = data_stream.compat();
-                        let _ = tokio::io::copy(&mut compat_stream, &mut writer).await;
-                        let original_stream = compat_stream.into_inner();
-                        let _ = s.finalize_retr_stream(original_stream).await;
-                    }
+            let mut ready_tx = Some(ready_tx);
+            let result: Result<(), String> = with_ftp!(handle.stream(), s => async {
+                s.transfer_type(FileType::Binary).await.map_err(|e| format!("TYPE I: {}", e))?;
+                if offset > 0 {
+                    s.resume_transfer(offset as usize).await.map_err(|e| format!("REST {}: {}", offset, e))?;
                 }
-                FtpActiveStream::Secure(s) => {
-                    let _ = s.transfer_type(suppaftp::types::FileType::Binary).await;
-                    if offset > 0 {
-                        let _ = s.resume_transfer(offset as usize).await;
-                    }
-                    if let Ok(data_stream) = s.retr_as_stream(&path).await {
-                        let mut compat_stream = data_stream.compat();
-                        let _ = tokio::io::copy(&mut compat_stream, &mut writer).await;
-                        let original_stream = compat_stream.into_inner();
-                        let _ = s.finalize_retr_stream(original_stream).await;
-                    }
+                let data = s.retr_as_stream(&path).await.map_err(|e| format!("RETR {}: {}", path, e))?;
+                if let Some(tx) = ready_tx.take() {
+                    let _ = tx.send(Ok(()));
                 }
+                let mut writer = writer;
+                let mut compat = data.compat();
+                let copied = tokio::io::copy(&mut compat, &mut writer).await;
+                drop(writer);
+                let finalized = s.finalize_retr_stream(compat.into_inner()).await;
+                copied.map_err(|e| format!("Download interrupted: {}", e))?;
+                finalized.map_err(|e| format!("Server reported an error after the download: {}", e))?;
+                Ok::<(), String>(())
+            }.await);
+
+            if let Some(tx) = ready_tx.take() {
+                let _ = tx.send(result.clone());
             }
+            release(&pool, handle, result.is_ok());
+            let _ = done_tx.send(result);
         });
 
-        Ok(Box::pin(reader))
+        match ready_rx.await {
+            Ok(Ok(())) => Ok(Box::pin(CompletionReader { inner: reader, done: Some(done_rx) })),
+            Ok(Err(e)) => Err(if e.contains("550") {
+                ProviderError::NotFound(e)
+            } else {
+                ProviderError::Protocol(e)
+            }),
+            Err(_) => Err(ProviderError::Other("FTP download task failed to start".to_string())),
+        }
     }
 
     async fn write_file(
@@ -441,43 +773,49 @@ impl TransferProvider for FtpProvider {
         offset: u64,
         _total_size: Option<u64>,
     ) -> Result<WriteStream, ProviderError> {
-        let stream_arc = self.stream()?.clone();
+        let mut handle = self.acquire().await?;
+        let pool = self.pool.clone();
         let path = path.to_string();
-        let (reader, writer) = tokio::io::duplex(256 * 1024);
+        let (writer, reader) = tokio::io::duplex(PIPE_BUFFER);
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
+        let (done_tx, done_rx) = oneshot::channel::<Result<(), String>>();
 
         tokio::spawn(async move {
-            let mut ftp = stream_arc.lock().await;
-            match &mut *ftp {
-                FtpActiveStream::Plain(s) => {
-                    let _ = s.transfer_type(suppaftp::types::FileType::Binary).await;
-                    if offset > 0 {
-                        let _ = s.resume_transfer(offset as usize).await;
-                    }
-                    if let Ok(data_stream) = s.put_with_stream(&path).await {
-                        let mut compat_stream = data_stream.compat_write();
-                        let mut r = reader;
-                        let _ = tokio::io::copy(&mut r, &mut compat_stream).await;
-                        let original_stream = compat_stream.into_inner();
-                        let _ = s.finalize_put_stream(original_stream).await;
-                    }
+            let mut ready_tx = Some(ready_tx);
+            let result: Result<(), String> = with_ftp!(handle.stream(), s => async {
+                s.transfer_type(FileType::Binary).await.map_err(|e| format!("TYPE I: {}", e))?;
+                if offset > 0 {
+                    s.resume_transfer(offset as usize).await.map_err(|e| format!("REST {}: {}", offset, e))?;
                 }
-                FtpActiveStream::Secure(s) => {
-                    let _ = s.transfer_type(suppaftp::types::FileType::Binary).await;
-                    if offset > 0 {
-                        let _ = s.resume_transfer(offset as usize).await;
-                    }
-                    if let Ok(data_stream) = s.put_with_stream(&path).await {
-                        let mut compat_stream = data_stream.compat_write();
-                        let mut r = reader;
-                        let _ = tokio::io::copy(&mut r, &mut compat_stream).await;
-                        let original_stream = compat_stream.into_inner();
-                        let _ = s.finalize_put_stream(original_stream).await;
-                    }
+                let data = s.put_with_stream(&path).await.map_err(|e| format!("STOR {}: {}", path, e))?;
+                if let Some(tx) = ready_tx.take() {
+                    let _ = tx.send(Ok(()));
                 }
+                let mut reader = reader;
+                let mut compat = data.compat_write();
+                let copied = tokio::io::copy(&mut reader, &mut compat).await;
+                let finalized = s.finalize_put_stream(compat.into_inner()).await;
+                copied.map_err(|e| format!("Upload interrupted: {}", e))?;
+                finalized.map_err(|e| format!("Server rejected the upload: {}", e))?;
+                Ok::<(), String>(())
+            }.await);
+
+            if let Some(tx) = ready_tx.take() {
+                let _ = tx.send(result.clone());
             }
+            release(&pool, handle, result.is_ok());
+            let _ = done_tx.send(result);
         });
 
-        Ok(Box::pin(writer))
+        match ready_rx.await {
+            Ok(Ok(())) => Ok(Box::pin(CompletionWriter::new(writer, done_rx, "FTP"))),
+            Ok(Err(e)) => Err(if e.contains("550") || e.contains("553") {
+                ProviderError::PermissionDenied(e)
+            } else {
+                ProviderError::Protocol(e)
+            }),
+            Err(_) => Err(ProviderError::Other("FTP upload task failed to start".to_string())),
+        }
     }
 
     async fn delete_file(&self, path: &str) -> Result<(), ProviderError> {
@@ -503,6 +841,9 @@ impl TransferProvider for FtpProvider {
         path: &str,
         permissions: &str,
     ) -> Result<(), ProviderError> {
+        if permissions.is_empty() || !permissions.chars().all(|c| c.is_ascii_digit()) {
+            return Err(ProviderError::Other(format!("Invalid permission mode '{}'", permissions)));
+        }
         let stream_arc = self.stream()?;
         let mut ftp = stream_arc.lock().await;
         ftp.site(&format!("CHMOD {} {}", permissions, path))
@@ -514,11 +855,11 @@ impl TransferProvider for FtpProvider {
 
 fn parse_ftp_permissions(line: &str) -> Option<String> {
     let trimmed = line.trim();
-    if trimmed.len() >= 10 {
+    if trimmed.len() >= 10 && trimmed.is_char_boundary(10) {
         let first_part = &trimmed[..10];
         let first_char = first_part.chars().next()?;
         if (first_char == 'd' || first_char == '-' || first_char == 'l')
-            && first_part[1..].chars().all(|c| c == 'r' || c == 'w' || c == 'x' || c == '-' || c == 's' || c == 't')
+            && first_part[1..].chars().all(|c| matches!(c, 'r' | 'w' | 'x' | '-' | 's' | 'S' | 't' | 'T'))
         {
             return Some(first_part.to_string());
         }

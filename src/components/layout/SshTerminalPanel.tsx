@@ -34,16 +34,45 @@ import {
 import { SplitPane } from './SplitPane';
 import 'xterm/css/xterm.css';
 
-const encryptText = (text: string, key: string = 'filepilot_ssh_history_secret') => {
-  let result = '';
-  for (let i = 0; i < text.length; i++) {
-    const charCode = text.charCodeAt(i) ^ key.charCodeAt(i % key.length);
-    result += String.fromCharCode(charCode);
-  }
-  return btoa(result);
+/**
+ * The command typed after a shell prompt ("user@host:~$ ls", "root# ls"),
+ * or null when the line has no prompt. Only the first $ or # ends the
+ * prompt: the command itself may contain them ("echo $HOME").
+ */
+const commandAfterPrompt = (line: string): string | null => {
+  const m = line.match(/^[^$#]*[$#] ?(.*)$/);
+  return m ? m[1] : null;
 };
 
-const decryptText = (encrypted: string, key: string = 'filepilot_ssh_history_secret') => {
+// Pinned commands are stored lightly obfuscated (a fixed-key XOR, so they are
+// not readable at a glance in localStorage). This is not encryption.
+const OBFUSCATION_KEY = 'filepilot_ssh_history_secret';
+
+const encryptText = (text: string, key: string = OBFUSCATION_KEY) => {
+  // XOR the UTF-8 bytes: btoa() only accepts Latin-1, so XOR-ing UTF-16
+  // characters threw for any non-Latin-1 command (Cyrillic, CJK, emoji…).
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i] ^ (key.charCodeAt(i % key.length) & 0xff));
+  }
+  return 'v2:' + btoa(binary);
+};
+
+const decryptText = (encrypted: string, key: string = OBFUSCATION_KEY) => {
+  if (encrypted.startsWith('v2:')) {
+    try {
+      const binary = atob(encrypted.slice(3));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i) ^ (key.charCodeAt(i % key.length) & 0xff);
+      }
+      return new TextDecoder().decode(bytes);
+    } catch {
+      return '';
+    }
+  }
+  // Older format (character-wise XOR).
   try {
     const decoded = atob(encrypted);
     let result = '';
@@ -292,18 +321,8 @@ export function SshTerminalPanel() {
     localStorage.setItem('filepilot_ssh_keepalive', keepaliveInterval.toString());
   }, [keepaliveInterval]);
 
-  // Keepalive background pulse effect (silent space+backspace pulse)
-  useEffect(() => {
-    if (keepaliveInterval <= 0) return;
-    const timer = setInterval(() => {
-      tabs.forEach((tab) => {
-        if (tab.connectionStatus === 'connected') {
-          invoke('write_ssh_input', { tabId: tab.id, data: [32, 127] }).catch(() => {});
-        }
-      });
-    }, keepaliveInterval * 1000);
-    return () => clearInterval(timer);
-  }, [keepaliveInterval, tabs]);
+  // Keepalive is sent by the backend as SSH protocol messages (passed when a
+  // session starts); nothing is typed into the shell.
 
   // Synchronize active SSH PTY tab/pane ID to global store for access by Macro Editors
   useEffect(() => {
@@ -494,11 +513,7 @@ export function SshTerminalPanel() {
     const line = buffer.getLine(buffer.cursorY + buffer.baseY);
     if (!line) return '';
     const lineText = line.translateToString(true);
-    const parts = lineText.split(/[\$#]\s*/);
-    if (parts.length > 1) {
-      return parts[parts.length - 1];
-    }
-    return '';
+    return commandAfterPrompt(lineText) ?? '';
   };
 
   const getQueryWord = () => {
@@ -773,7 +788,7 @@ export function SshTerminalPanel() {
         // Request clear history on backend for this session connection
         const tab = tabs.find(t => t.id === activeTabId);
         if (tab && tab.host) {
-          invoke('clear_ssh_history', { host: tab.host, username: tab.user }).catch(() => {});
+          invoke('clear_ssh_history', { host: tab.host, username: tab.user, port: parseInt(tab.port) || 22 }).catch(() => {});
         }
       }
     }
@@ -1417,12 +1432,21 @@ export function SshTerminalPanel() {
     updateTabStatus(tab.id, 'connecting');
     term.writeln('\x1b[90mConnecting to host and initiating PTY shell stream...\x1b[0m');
 
+    // Key/agent options and the vault profile belong to the connection they
+    // came from: only reuse them when this tab targets that same server.
+    const port = parseInt(tab.port) || 22;
+    const sameServer =
+      !!lastConnectRequest &&
+      lastConnectRequest.host === tab.host &&
+      (lastConnectRequest.port || 22) === port &&
+      lastConnectRequest.username === tab.user;
     const credentials = {
       host: tab.host,
-      port: parseInt(tab.port) || 22,
+      port,
       username: tab.user,
       password: tab.pass || undefined,
-      options: lastConnectRequest?.options || undefined,
+      options: sameServer ? lastConnectRequest?.options || undefined : undefined,
+      profile_id: sameServer ? useConnectionStore.getState().activeProfileId || undefined : undefined,
     };
 
     invoke('start_ssh_pty_session', {
@@ -1430,6 +1454,7 @@ export function SshTerminalPanel() {
       credentials,
       cols: term.cols,
       rows: term.rows,
+      keepaliveSecs: Math.max(0, keepaliveInterval),
     })
       .then(() => {
         updateTabStatus(tab.id, 'connected');
@@ -1544,9 +1569,9 @@ export function SshTerminalPanel() {
             const line = buffer.getLine(cmdLineIndex);
             if (line) {
               const lineText = line.translateToString(true);
-              const parts = lineText.split(/[\$#]\s*/);
-              if (parts.length > 1) {
-                const cmd = parts[parts.length - 1].trim();
+              const typed = commandAfterPrompt(lineText);
+              if (typed !== null) {
+                const cmd = typed.trim();
                 handleCdCommand(cmd);
                 if (cmd) {
                   setCommandHistory((prev) => {
@@ -1723,14 +1748,14 @@ export function SshTerminalPanel() {
                       if (e.key === 'Escape') setEditingTabId(null);
                     }}
                     autoFocus
-                    className="bg-[#001721] border border-[#00b857] text-slate-200 px-1 py-0.5 rounded text-[10px] w-20 focus:outline-none"
+                    className="bg-[#001721] border border-[#00b857] text-slate-200 px-1 py-0.5 rounded text-[11px] w-20 focus:outline-none"
                   />
                 ) : (
-                  <span className="font-semibold max-w-[110px] truncate text-[10px]">{tab.name}</span>
+                  <span className="font-semibold max-w-[110px] truncate text-[11px]">{tab.name}</span>
                 )}
 
                 {/* Close tab */}
-                <button
+                <button aria-label="Close"
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1763,7 +1788,7 @@ export function SshTerminalPanel() {
               onChange={(e) => setAutoFollow(e.target.checked)}
               className="rounded border-slate-800 text-[#00b857] focus:ring-[#00b857]/30 bg-[#00121a] h-3.5 w-3.5 cursor-pointer"
             />
-            <span className="text-[9px] font-extrabold text-slate-400 uppercase tracking-wide">Sync to Panel</span>
+            <span className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wide">Sync to Panel</span>
           </label>
 
           {/* Sync SFTP -> Terminal */}
@@ -1774,13 +1799,13 @@ export function SshTerminalPanel() {
               onChange={(e) => setSyncSftpToSsh(e.target.checked)}
               className="rounded border-slate-800 text-[#00b857] focus:ring-[#00b857]/30 bg-[#00121a] h-3.5 w-3.5 cursor-pointer"
             />
-            <span className="text-[9px] font-extrabold text-slate-400 uppercase tracking-wide">Sync to SSH</span>
+            <span className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wide">Sync to SSH</span>
           </label>
 
           {activeTab && activeTab.connectionStatus === 'connected' && remotePath && (
             <button
               onClick={handleSyncPath}
-              className="px-2 py-1 bg-[#00b857]/15 hover:bg-[#00b857]/25 text-[#00b857] hover:text-white border border-[#00b857]/30 transition-all font-bold text-[9px] uppercase rounded-lg cursor-pointer flex items-center gap-1"
+              className="px-2 py-1 bg-[#00b857]/15 hover:bg-[#00b857]/25 text-[#00b857] hover:text-white border border-[#00b857]/30 transition-all font-bold text-[11px] uppercase rounded-lg cursor-pointer flex items-center gap-1"
               title="Force sync terminal directory to match the active SFTP browser directory"
             >
               <RefreshCw size={9} />
@@ -1791,7 +1816,7 @@ export function SshTerminalPanel() {
           {lastConnectRequest && lastConnectRequest.protocol.toLowerCase() === 'sftp' && (
             <button
               onClick={handleAutoFill}
-              className="px-2 py-1 bg-[#00b857]/15 hover:bg-[#00b857]/25 text-[#00b857] hover:text-white border border-[#00b857]/30 transition-all font-bold text-[9px] uppercase rounded-lg cursor-pointer flex items-center gap-1"
+              className="px-2 py-1 bg-[#00b857]/15 hover:bg-[#00b857]/25 text-[#00b857] hover:text-white border border-[#00b857]/30 transition-all font-bold text-[11px] uppercase rounded-lg cursor-pointer flex items-center gap-1"
               title="Sync connection settings from active SFTP session"
             >
               <Plug size={9} />
@@ -1853,7 +1878,7 @@ export function SshTerminalPanel() {
                 title="Add new split console panel (Up to 4)"
               >
                 <Plus size={11} />
-                <span className="text-[9px] font-bold uppercase tracking-wider font-mono">Add Console</span>
+                <span className="text-[11px] font-bold uppercase tracking-wider font-mono">Add Console</span>
               </button>
 
               {/* Layout Snap Selector (visible if splits count > 1) */}
@@ -1875,7 +1900,7 @@ export function SshTerminalPanel() {
                       title="Select terminal snap layout template (Windows 11 snap style)"
                     >
                       <LayoutGrid size={11} />
-                      <span className="text-[9px] font-bold uppercase tracking-wider font-mono">Snap Layouts</span>
+                      <span className="text-[11px] font-bold uppercase tracking-wider font-mono">Snap Layouts</span>
                     </button>
 
                     {showSnapSelector && (
@@ -1883,7 +1908,7 @@ export function SshTerminalPanel() {
                         className="absolute top-8 right-0 z-50 bg-[#001721]/95 border border-[#113243] rounded-lg shadow-[0_10px_45px_rgba(0,184,87,0.2)] p-3 w-64 backdrop-blur-md animate-scale-in"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span className="block text-[8.5px] font-bold text-slate-400 uppercase tracking-widest mb-2.5 text-left border-b border-slate-800/80 pb-1">
+                        <span className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-2.5 text-left border-b border-slate-800/80 pb-1">
                           Snap to Grid Templates:
                         </span>
                         
@@ -1902,7 +1927,7 @@ export function SshTerminalPanel() {
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Columns (1x2)
                                 </span>
                               </div>
@@ -1919,7 +1944,7 @@ export function SshTerminalPanel() {
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Rows (2x1)
                                 </span>
                               </div>
@@ -1941,7 +1966,7 @@ export function SshTerminalPanel() {
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Columns (1x3)
                                 </span>
                               </div>
@@ -1959,7 +1984,7 @@ export function SshTerminalPanel() {
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Rows (3x1)
                                 </span>
                               </div>
@@ -1979,7 +2004,7 @@ export function SshTerminalPanel() {
                                     <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   </div>
                                 </div>
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Grid Horizontal
                                 </span>
                               </div>
@@ -1999,7 +2024,7 @@ export function SshTerminalPanel() {
                                     <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   </div>
                                 </div>
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Grid Vertical
                                 </span>
                               </div>
@@ -2022,7 +2047,7 @@ export function SshTerminalPanel() {
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Columns (1x4)
                                 </span>
                               </div>
@@ -2041,7 +2066,7 @@ export function SshTerminalPanel() {
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Rows (4x1)
                                 </span>
                               </div>
@@ -2060,7 +2085,7 @@ export function SshTerminalPanel() {
                                   <div className="bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   <div className="bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Quad Grid (2x2)
                                 </span>
                               </div>
@@ -2081,7 +2106,7 @@ export function SshTerminalPanel() {
                                   </div>
                                   <div className="h-3 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   3 Top / 1 Bottom
                                 </span>
                               </div>
@@ -2102,7 +2127,7 @@ export function SshTerminalPanel() {
                                     <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   </div>
                                 </div>
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   1 Top / 3 Bottom
                                 </span>
                               </div>
@@ -2123,40 +2148,40 @@ export function SshTerminalPanel() {
       {showSettings && activeTab && (
         <div className="bg-[#001721] border-b border-slate-800 px-4 py-3 shrink-0 flex items-center gap-4 flex-wrap animate-scale-in shadow-inner select-none">
           <div className="flex items-center gap-2">
-            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
               <Globe size={10} className="text-slate-500" /> Host:
             </span>
             <input
               type="text"
               value={sshHost}
               onChange={(e) => setSshHost(e.target.value)}
-              className="w-40 px-2.5 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[10px] text-slate-200 focus:outline-none font-mono transition-all"
+              className="w-40 px-2.5 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-slate-200 focus:outline-none font-mono transition-all"
               placeholder="e.g. 192.168.1.1"
             />
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Port:</span>
+            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Port:</span>
             <input
               type="text"
               value={sshPort}
               onChange={(e) => setSshPort(e.target.value)}
-              className="w-12 px-2 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[10px] text-slate-200 focus:outline-none font-mono text-center transition-all"
+              className="w-12 px-2 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-slate-200 focus:outline-none font-mono text-center transition-all"
             />
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">User:</span>
+            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">User:</span>
             <input
               type="text"
               value={sshUser}
               onChange={(e) => setSshUser(e.target.value)}
-              className="w-24 px-2.5 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[10px] text-slate-200 focus:outline-none font-mono transition-all"
+              className="w-24 px-2.5 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-slate-200 focus:outline-none font-mono transition-all"
             />
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
               <Key size={10} className="text-slate-500" /> Password:
             </span>
             <input
@@ -2164,25 +2189,25 @@ export function SshTerminalPanel() {
               value={sshPass}
               onChange={(e) => setSshPass(e.target.value)}
               placeholder="••••••••"
-              className="w-32 px-2.5 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[10px] text-slate-200 focus:outline-none font-mono transition-all"
+              className="w-32 px-2.5 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-slate-200 focus:outline-none font-mono transition-all"
             />
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
               <Zap size={10} className="text-slate-500" /> Keepalive (s):
             </span>
             <input
               type="number"
               value={keepaliveInterval}
               onChange={(e) => setKeepaliveInterval(Math.max(0, parseInt(e.target.value) || 0))}
-              className="w-14 px-2 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[10px] text-slate-200 focus:outline-none font-mono text-center transition-all"
+              className="w-14 px-2 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-slate-200 focus:outline-none font-mono text-center transition-all"
             />
           </div>
 
           <button
             onClick={handleApplySettings}
-            className="px-3.5 py-1.5 bg-[#00b857] hover:bg-[#009b46] text-white text-[9px] font-bold rounded-lg cursor-pointer border-none shadow-sm transition-all flex items-center gap-1 ml-auto uppercase"
+            className="px-3.5 py-1.5 bg-[#00b857] hover:bg-[#009b46] text-white text-[11px] font-bold rounded-lg cursor-pointer border-none shadow-sm transition-all flex items-center gap-1 ml-auto uppercase"
           >
             <RefreshCw size={10} />
             <span>Apply & Connect</span>
@@ -2273,7 +2298,7 @@ export function SshTerminalPanel() {
                         <GripHorizontal size={12} />
                       </div>
                       
-                      <span className={`text-[10px] font-mono font-semibold truncate ${
+                      <span className={`text-[11px] font-mono font-semibold truncate ${
                         isActivePane ? 'text-[#00b857]' : 'text-slate-400'
                       }`}>
                         {paneTitle}
@@ -2327,7 +2352,7 @@ export function SshTerminalPanel() {
                         <div className="p-3 bg-[#00b857]/10 rounded-full text-[#00b857] animate-pulse border border-[#00b857]/20 shadow-[0_0_15px_rgba(0,184,87,0.15)]">
                           <Move size={20} />
                         </div>
-                        <span className="text-[10px] font-bold uppercase tracking-widest text-[#00b857] font-sans">
+                        <span className="text-[11px] font-bold uppercase tracking-widest text-[#00b857] font-sans">
                           Move Console Here
                         </span>
                       </div>
@@ -2336,7 +2361,7 @@ export function SshTerminalPanel() {
                     {/* Floating find bar overlay */}
                     {showSearch[paneId] && (
                       <div
-                        className="absolute top-3 right-3 z-30 bg-[#001721]/95 border border-[#113243] rounded-md p-1.5 shadow-2xl flex items-center gap-1.5 animate-scale-in select-none text-[10px] backdrop-blur-md"
+                        className="absolute top-3 right-3 z-30 bg-[#001721]/95 border border-[#113243] rounded-md p-1.5 shadow-2xl flex items-center gap-1.5 animate-scale-in select-none text-[11px] backdrop-blur-md"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
@@ -2356,7 +2381,7 @@ export function SshTerminalPanel() {
                             }
                           }}
                           autoFocus
-                          className="bg-[#001017] border border-slate-800 text-white px-2 py-1 rounded focus:outline-none focus:border-[#00b857] text-[10px] w-28 font-sans"
+                          className="bg-[#001017] border border-slate-800 text-white px-2 py-1 rounded focus:outline-none focus:border-[#00b857] text-[11px] w-28 font-sans"
                         />
                         <button
                           onClick={() => handleSearchPrev(paneId)}
@@ -2660,7 +2685,7 @@ export function SshTerminalPanel() {
                 <div
                   key={item.value}
                   onMouseEnter={() => setActiveIndex(idx)}
-                  className={`flex items-center justify-between px-3.5 py-1.5 rounded-none text-[10.5px] cursor-pointer select-none transition-all border-l-[3px] font-sans ${
+                  className={`flex items-center justify-between px-3.5 py-1.5 rounded-none text-[11px] cursor-pointer select-none transition-all border-l-[3px] font-sans ${
                     idx === activeIndex
                       ? 'bg-[#002534] border-[#00b857] text-white shadow-inner'
                       : 'border-transparent text-slate-300 hover:bg-[#001017] hover:text-white'
@@ -2683,7 +2708,7 @@ export function SshTerminalPanel() {
                     </span>
                   </div>
                   {item.desc && (
-                    <span className={`text-[9.5px] truncate max-w-[150px] font-sans font-medium ${
+                    <span className={`text-[11px] truncate max-w-[150px] font-sans font-medium ${
                       idx === activeIndex ? 'text-slate-400' : 'text-slate-500'
                     }`}>
                       {item.desc}
@@ -2715,7 +2740,7 @@ export function SshTerminalPanel() {
                 onClick={() => {
                   setSidebarTab('macros');
                 }}
-                className={`flex-1 py-2 text-[9px] font-extrabold uppercase tracking-wider text-center cursor-pointer border-none bg-transparent transition-all ${
+                className={`flex-1 py-2 text-[11px] font-extrabold uppercase tracking-wider text-center cursor-pointer border-none bg-transparent transition-all ${
                   sidebarTab === 'macros' 
                     ? 'text-[#00b857] border-b-2 border-[#00b857] bg-[#001721]' 
                     : 'text-slate-500 hover:text-slate-350'
@@ -2727,7 +2752,7 @@ export function SshTerminalPanel() {
                 onClick={() => {
                   setSidebarTab('history');
                 }}
-                className={`flex-1 py-2 text-[9px] font-extrabold uppercase tracking-wider text-center cursor-pointer border-none bg-transparent transition-all ${
+                className={`flex-1 py-2 text-[11px] font-extrabold uppercase tracking-wider text-center cursor-pointer border-none bg-transparent transition-all ${
                   sidebarTab === 'history' 
                     ? 'text-[#00b857] border-b-2 border-[#00b857] bg-[#001721]' 
                     : 'text-slate-500 hover:text-slate-350'
@@ -2741,7 +2766,7 @@ export function SshTerminalPanel() {
             {sidebarTab === 'macros' ? (
               /* Run macros list view */
               <div className="flex-1 flex flex-col min-h-0 bg-[#00121a]">
-                <div className="px-3.5 py-2.5 border-b border-slate-800/80 text-[10px] font-extrabold uppercase text-slate-400 tracking-wider flex items-center justify-between">
+                <div className="px-3.5 py-2.5 border-b border-slate-800/80 text-[11px] font-extrabold uppercase text-slate-400 tracking-wider flex items-center justify-between">
                   <span>Quick Macros</span>
                   <button
                     onClick={() => useFileSystemStore.getState().addSshMacroEditorTab('', 'New Macro')}
@@ -2758,7 +2783,7 @@ export function SshTerminalPanel() {
                     if (list.length === 0) return null;
                     return (
                       <div key={cat} className="space-y-1.5">
-                        <span className="text-[8.5px] font-extrabold text-slate-500 uppercase tracking-widest pl-1">{cat}</span>
+                        <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-widest pl-1">{cat}</span>
                         <div className="flex flex-col gap-1">
                           {list.map((m, idx) => (
                             <button
@@ -2772,10 +2797,10 @@ export function SshTerminalPanel() {
                                   macro: m
                                 });
                               }}
-                              className="w-full text-left px-2 py-1.5 bg-[#001e2b] hover:bg-[#00b857]/10 border border-slate-800 hover:border-[#00b857]/30 rounded-lg text-slate-350 hover:text-[#00b857] transition-all font-semibold text-[9.5px] truncate cursor-pointer flex items-center gap-1 group relative"
+                              className="w-full text-left px-2 py-1.5 bg-[#001e2b] hover:bg-[#00b857]/10 border border-slate-800 hover:border-[#00b857]/30 rounded-lg text-slate-350 hover:text-[#00b857] transition-all font-semibold text-[11px] truncate cursor-pointer flex items-center gap-1 group relative"
                               title={`Click to run, right-click to edit/delete: ${m.command}`}
                             >
-                              <Play size={7} className="text-slate-600 group-hover:text-[#00b857]" />
+                              <Play size={7} className="text-slate-400 group-hover:text-[#00b857]" />
                               <span className="truncate flex-1">{m.label}</span>
                             </button>
                           ))}
@@ -2788,7 +2813,7 @@ export function SshTerminalPanel() {
             ) : (
               /* History view */
               <div className="flex-1 flex flex-col min-h-0 bg-[#00121a]">
-                <div className="px-3.5 py-2.5 border-b border-slate-800/80 text-[10px] font-extrabold uppercase text-slate-400 tracking-wider flex items-center justify-between">
+                <div className="px-3.5 py-2.5 border-b border-slate-800/80 text-[11px] font-extrabold uppercase text-slate-400 tracking-wider flex items-center justify-between">
                   <span>Command History</span>
                   <button
                     onClick={() => {
@@ -2806,12 +2831,12 @@ export function SshTerminalPanel() {
                   {/* Pinned Commands Section */}
                   {pinnedCommands.length > 0 && (
                     <div className="space-y-1">
-                      <span className="text-[8px] font-extrabold text-amber-500 uppercase tracking-widest pl-1 flex items-center gap-1">
+                      <span className="text-[11px] font-extrabold text-amber-500 uppercase tracking-widest pl-1 flex items-center gap-1">
                         <Pin size={8} /> Pinned Commands
                       </span>
                       <div className="flex flex-col gap-1">
                         {pinnedCommands.map((cmd, idx) => (
-                          <div key={`pinned-${idx}`} className="w-full bg-[#001e2b]/60 border border-amber-900/35 hover:border-[#00b857]/30 rounded-lg text-slate-350 hover:text-[#00b857] transition-all font-mono text-[9px] truncate flex items-center justify-between group pl-2.5 pr-1.5 py-1">
+                          <div key={`pinned-${idx}`} className="w-full bg-[#001e2b]/60 border border-amber-900/35 hover:border-[#00b857]/30 rounded-lg text-slate-350 hover:text-[#00b857] transition-all font-mono text-[11px] truncate flex items-center justify-between group pl-2.5 pr-1.5 py-1">
                             <button
                               onClick={() => setConfirmCommand(cmd)}
                               className="flex items-center gap-1.5 min-w-0 flex-1 truncate text-left border-none bg-transparent cursor-pointer text-slate-300 hover:text-[#00b857]"
@@ -2835,11 +2860,11 @@ export function SshTerminalPanel() {
 
                   {/* Recent Commands Section */}
                   <div className="space-y-1">
-                    <span className="text-[8px] font-extrabold text-slate-500 uppercase tracking-widest pl-1">
+                    <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-widest pl-1">
                       Recent Commands
                     </span>
                     {commandHistory.length === 0 ? (
-                      <div className="text-center py-8 text-[9.5px] text-slate-500 italic">No typed history yet</div>
+                      <div className="text-center py-8 text-[11px] text-slate-500 italic">No typed history yet</div>
                     ) : (
                       <div className="flex flex-col gap-1">
                         {commandHistory.map((item, idx) => {
@@ -2847,24 +2872,24 @@ export function SshTerminalPanel() {
                           return (
                             <div
                               key={idx}
-                              className="w-full bg-[#001e2b]/50 hover:bg-[#00b857]/10 border border-slate-800/50 hover:border-[#00b857]/30 rounded-lg text-slate-350 hover:text-[#00b857] transition-all font-mono text-[9px] truncate flex items-center justify-between group pl-2.5 pr-1.5 py-1"
+                              className="w-full bg-[#001e2b]/50 hover:bg-[#00b857]/10 border border-slate-800/50 hover:border-[#00b857]/30 rounded-lg text-slate-350 hover:text-[#00b857] transition-all font-mono text-[11px] truncate flex items-center justify-between group pl-2.5 pr-1.5 py-1"
                             >
                               <button
                                 onClick={() => setConfirmCommand(item.command)}
                                 className="flex items-center gap-1.5 min-w-0 flex-1 truncate text-left border-none bg-transparent cursor-pointer text-slate-350 hover:text-[#00b857]"
                                 title={`Click to execute: ${item.command}`}
                               >
-                                <Play size={7} className="text-slate-600 group-hover:text-[#00b857]" />
+                                <Play size={7} className="text-slate-400 group-hover:text-[#00b857]" />
                                 <span className="truncate">{item.command}</span>
                               </button>
                               <div className="flex items-center gap-1 shrink-0 ml-1">
-                                <span className="text-[7.5px] text-slate-500 font-sans group-hover:text-slate-400 pl-1 shrink-0">
+                                <span className="text-[11px] text-slate-500 font-sans group-hover:text-slate-400 pl-1 shrink-0">
                                   {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                                 </span>
                                 <button
                                   onClick={() => togglePinCommand(item.command)}
                                   className={`p-0.5 rounded hover:bg-slate-800 border-none bg-transparent cursor-pointer shrink-0 transition-opacity ${
-                                    isPinned ? 'text-amber-500 opacity-100' : 'text-slate-650 hover:text-amber-500 opacity-0 group-hover:opacity-100'
+                                    isPinned ? 'text-amber-500 opacity-100' : 'text-slate-400 hover:text-amber-500 opacity-0 group-hover:opacity-100'
                                   }`}
                                   title={isPinned ? 'Unpin Command' : 'Pin Command'}
                                 >
@@ -2887,7 +2912,7 @@ export function SshTerminalPanel() {
       {/* Custom Context Menu for Sidebar Macros */}
       {macroContextMenu && (
         <div 
-          className="fixed z-50 bg-[#001721] border border-slate-800 rounded-md shadow-[0_4px_25px_rgba(0,0,0,0.5)] py-1 w-32 font-sans select-none text-[9.5px]"
+          className="fixed z-50 bg-[#001721] border border-slate-800 rounded-md shadow-[0_4px_25px_rgba(0,0,0,0.5)] py-1 w-32 font-sans select-none text-[11px]"
           style={{ top: macroContextMenu.y, left: macroContextMenu.x }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -2933,7 +2958,7 @@ export function SshTerminalPanel() {
 
       {/* Interactive Command Execution Confirmation Dialog */}
       {confirmCommand && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 select-none">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 select-none">
           <div className="bg-[#001721] border border-slate-800 rounded-lg max-w-sm w-full p-4 shadow-2xl animate-scale-in">
             <h4 className="text-[11px] font-black uppercase tracking-wider text-white mb-2 flex items-center gap-1.5">
               <Sliders size={13} className="text-[#00b857]" /> Confirm Command Execution
@@ -2941,23 +2966,23 @@ export function SshTerminalPanel() {
             
             {/* Dangerous warning alert */}
             {/(rm\s|rmdir\s|delete\s|remove\s|truncate\s|drop\s|wipe\s|dd\s|mkfs)/i.test(confirmCommand) && (
-              <div className="mb-3 p-2 bg-red-950/40 border border-red-900/60 rounded text-[9.5px] text-red-300 flex items-start gap-1.5 leading-normal">
+              <div className="mb-3 p-2 bg-red-950/40 border border-red-900/60 rounded text-[11px] text-red-300 flex items-start gap-1.5 leading-normal">
                 <span className="font-bold shrink-0 text-red-400">⚠️ WARNING:</span>
                 <span>This command appears to contain destructive or file-removal statements. Execute with caution!</span>
               </div>
             )}
             
-            <p className="text-[10.5px] text-slate-450 mb-2 leading-relaxed">Are you sure you want to run this command on the remote server?</p>
+            <p className="text-[11px] text-slate-450 mb-2 leading-relaxed">Are you sure you want to run this command on the remote server?</p>
             
             {/* Command box */}
-            <div className="bg-[#001017] border border-slate-800/85 rounded p-2.5 mb-4 max-h-24 overflow-y-auto font-mono text-[9.5px] text-slate-200 whitespace-pre-wrap break-all border-l-2 border-l-[#00b857] scrollbar-thin">
+            <div className="bg-[#001017] border border-slate-800/85 rounded p-2.5 mb-4 max-h-24 overflow-y-auto font-mono text-[11px] text-slate-200 whitespace-pre-wrap break-all border-l-2 border-l-[#00b857] scrollbar-thin">
               {confirmCommand}
             </div>
             
             <div className="flex gap-2 justify-end">
               <button
                 onClick={() => setConfirmCommand(null)}
-                className="px-3 py-1.5 bg-[#001017] hover:bg-slate-800 text-slate-400 hover:text-white text-[10px] font-bold rounded-lg cursor-pointer border border-slate-800/80 uppercase transition-all"
+                className="px-3 py-1.5 bg-[#001017] hover:bg-slate-800 text-slate-400 hover:text-white text-[11px] font-bold rounded-lg cursor-pointer border border-slate-800/80 uppercase transition-all"
               >
                 Cancel
               </button>
@@ -2966,7 +2991,7 @@ export function SshTerminalPanel() {
                   runMacro(confirmCommand);
                   setConfirmCommand(null);
                 }}
-                className="px-3.5 py-1.5 bg-[#00b857] hover:bg-[#009b46] text-white text-[10px] font-bold rounded-lg cursor-pointer border-none uppercase shadow-sm transition-all"
+                className="px-3.5 py-1.5 bg-[#00b857] hover:bg-[#009b46] text-white text-[11px] font-bold rounded-lg cursor-pointer border-none uppercase shadow-sm transition-all"
               >
                 Execute
               </button>

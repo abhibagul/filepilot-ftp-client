@@ -38,6 +38,10 @@ impl TransferProvider for LocalProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             can_resume: true,
+            can_append: true,
+            can_random_write: true,
+            atomic_upload: false,
+            can_presign: false,
             can_rename: true,
             can_chmod: cfg!(unix),
             can_symlink: true,
@@ -75,7 +79,15 @@ impl TransferProvider for LocalProvider {
         })?;
 
         while let Some(dir_entry) = read_dir.next_entry().await? {
-            let metadata = dir_entry.metadata().await?;
+            // One unreadable entry (deleted meanwhile, locked system file)
+            // must not hide the whole folder.
+            let metadata = match dir_entry.metadata().await {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::debug!("Skipping {:?}: {}", dir_entry.path(), e);
+                    continue;
+                }
+            };
             let name = dir_entry.file_name().to_string_lossy().to_string();
             let full_path = dir_entry.path().to_string_lossy().to_string();
 
@@ -220,8 +232,13 @@ impl TransferProvider for LocalProvider {
 
         if offset > 0 {
             file.seek(std::io::SeekFrom::Start(offset)).await?;
-        } else if total_size.is_none() {
+        } else {
+            // Replace semantics: never leave stale bytes from a longer file.
             file.set_len(0).await?;
+            if let Some(size) = total_size {
+                // Best-effort pre-allocation to reduce fragmentation.
+                let _ = file.set_len(size).await;
+            }
         }
 
         Ok(Box::pin(file))
@@ -244,6 +261,22 @@ impl TransferProvider for LocalProvider {
 
     async fn copy(&self, from: &str, to: &str) -> Result<(), ProviderError> {
         fs::copy(from, to).await?;
+        Ok(())
+    }
+
+    async fn set_modified(
+        &self,
+        path: &str,
+        modified: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), ProviderError> {
+        let path = path.to_string();
+        let time: std::time::SystemTime = modified.into();
+        tokio::task::spawn_blocking(move || {
+            let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+            file.set_times(std::fs::FileTimes::new().set_modified(time).set_accessed(time))
+        })
+        .await
+        .map_err(|e| ProviderError::Protocol(format!("set mtime task: {}", e)))??;
         Ok(())
     }
 }

@@ -32,7 +32,7 @@ export function PluginPanelTabPane({ tab }: PluginPanelTabPaneProps) {
 
   if (!panel) {
     return (
-      <div className="flex-1 flex items-center justify-center p-8 bg-white text-slate-400 text-[10px] text-center">
+      <div className="flex-1 flex items-center justify-center p-8 bg-white text-slate-400 text-[11px] text-center">
         Plugin panel not found or plugin disabled.<br />ID: {tab.pluginId}:{tab.pluginPanelId}
       </div>
     );

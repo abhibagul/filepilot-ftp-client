@@ -108,14 +108,33 @@ interface FileSystemState {
   fetchGitStatus: (path: string) => Promise<void>;
 }
 
-function getDefaultLocalPath(): string {
+/** The user's home folder, once known (see initDefaultLocalPath). */
+let homeFolder: string | null = null;
+
+/**
+ * Look up the user's home folder: local panes start there rather than at the
+ * drive or filesystem root. Falls back to the root outside Tauri.
+ */
+export async function initDefaultLocalPath(): Promise<string> {
+  try {
+    const { homeDir } = await import('@tauri-apps/api/path');
+    const home = await homeDir();
+    if (home) homeFolder = home;
+  } catch {
+    // Browser preview or no permission: keep the root.
+  }
+  return getDefaultLocalPath();
+}
+
+export function getDefaultLocalPath(): string {
+  if (homeFolder) return homeFolder;
   if (typeof navigator !== 'undefined' && navigator.userAgent.includes('Windows')) {
     return 'C:\\';
   }
   return '/';
 }
 
-function joinPath(dir: string, name: string, isLocal: boolean): string {
+export function joinPath(dir: string, name: string, isLocal: boolean): string {
   const isWindows = isLocal && (dir.includes('\\') || (typeof navigator !== 'undefined' && navigator.userAgent.includes('Windows')));
   if (isWindows) {
     const normalizedDir = dir.endsWith('\\') ? dir : dir + '\\';
@@ -134,7 +153,11 @@ export function getParentPath(path: string, isLocal: boolean): string {
   while (trimmed.endsWith(sep) && trimmed.length > (isWindows ? 3 : 1)) {
     trimmed = trimmed.slice(0, -1);
   }
-  
+  // "\\server\share" is the root of a network share: it has no parent.
+  if (isWindows && /^\\\\[^\\]+\\[^\\]+$/.test(trimmed)) {
+    return trimmed;
+  }
+
   const idx = trimmed.lastIndexOf(sep);
   if (idx === -1) {
     return isLocal ? path : '/';
@@ -167,11 +190,28 @@ const initialTab: FileSystemTab = {
   localGitStatuses: {},
 };
 
-const updateActiveTab = (state: FileSystemState, updates: Partial<FileSystemTab>): Partial<FileSystemState> => {
-  const tabs = state.tabs.map((tab) =>
-    tab.id === state.activeTabId ? { ...tab, ...updates } : tab
-  );
-  return { tabs, ...updates };
+const updateActiveTab = (state: FileSystemState, updates: Partial<FileSystemTab>): Partial<FileSystemState> =>
+  updateTab(state, state.activeTabId, updates);
+
+/** Update one tab; mirror the change to the top-level fields only when it is the active tab. */
+const updateTab = (state: FileSystemState, tabId: string, updates: Partial<FileSystemTab>): Partial<FileSystemState> => {
+  if (!state.tabs.some((t) => t.id === tabId)) return {};
+  const tabs = state.tabs.map((tab) => (tab.id === tabId ? { ...tab, ...updates } : tab));
+  return tabId === state.activeTabId ? { tabs, ...updates } : { tabs };
+};
+
+/** Latest listing request per tab and pane; older responses are ignored. */
+const listingSeq = new Map<string, number>();
+const nextSeq = (key: string) => {
+  const n = (listingSeq.get(key) ?? 0) + 1;
+  listingSeq.set(key, n);
+  return n;
+};
+
+/** Point the connection store at the connection of a file-browser tab. */
+const focusTabConnection = (tab: FileSystemTab | undefined) => {
+  if (!tab || (tab.type && tab.type !== 'file-browser')) return;
+  useConnectionStore.getState().focusConnection(tab.connectionId);
 };
 
 export const useFileSystemStore = create<FileSystemState>((set, get) => ({
@@ -218,15 +258,21 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
   setEncryptionEnabled: (enabled) => set({ encryptionEnabled: enabled }),
   setEncryptionPassword: (password) => set({ encryptionPassword: password }),
   fetchGitStatus: async (path) => {
+    const tabId = get().activeTabId;
     if (get().leftConnectionId) {
-      set((state) => updateActiveTab(state, { localGitStatuses: {} }));
+      set((state) => updateTab(state, tabId, { localGitStatuses: {} }));
       return;
     }
+    let statuses: Record<string, 'modified' | 'staged' | 'untracked' | null> = {};
     try {
-      const statuses = await api.getGitStatus(path);
-      set((state) => updateActiveTab(state, { localGitStatuses: statuses }));
+      statuses = await api.getGitStatus(path);
     } catch {
-      set((state) => updateActiveTab(state, { localGitStatuses: {} }));
+      // Not a repository, or git is not installed.
+    }
+    // Ignore results for a folder the tab has already left.
+    const tab = get().tabs.find((t) => t.id === tabId);
+    if (tab && tab.localPath === path) {
+      set((state) => updateTab(state, tabId, { localGitStatuses: statuses }));
     }
   },
 
@@ -257,6 +303,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         ...newTab,
       };
     });
+    focusTabConnection(get().tabs.find((t) => t.id === get().activeTabId));
     // Immediately fetch local root entries
     get().refreshLocal();
   },
@@ -468,15 +515,18 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         ...newTab,
       };
     });
+    focusTabConnection(get().tabs.find((t) => t.id === get().activeTabId));
   },
 
   closeTab: (id) => {
+    const closing = get().tabs.find((t) => t.id === id);
+    if (!closing || get().tabs.length <= 1) return;
     set((state) => {
-      if (state.tabs.length <= 1) return {};
       const filtered = state.tabs.filter((t) => t.id !== id);
       let nextActiveId = state.activeTabId;
       if (state.activeTabId === id) {
-        nextActiveId = filtered[filtered.length - 1].id;
+        const idx = state.tabs.findIndex((t) => t.id === id);
+        nextActiveId = filtered[Math.min(idx, filtered.length - 1)].id;
       }
       const activeTab = filtered.find((t) => t.id === nextActiveId)!;
       return {
@@ -485,6 +535,15 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         ...activeTab,
       };
     });
+    focusTabConnection(get().tabs.find((t) => t.id === get().activeTabId));
+    // Close the tab's connections unless another tab still shows them.
+    const stillUsed = (connId: string) =>
+      get().tabs.some((t) => t.connectionId === connId || t.leftConnectionId === connId);
+    for (const connId of [closing.connectionId, closing.leftConnectionId]) {
+      if (connId && !stillUsed(connId)) {
+        useConnectionStore.getState().disconnect(connId).catch(() => {});
+      }
+    }
   },
 
   reorderTabs: (srcIndex, destIndex) => {
@@ -505,6 +564,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         ...target,
       };
     });
+    focusTabConnection(get().tabs.find((t) => t.id === id));
   },
 
   updateTabConnection: (connectionId, host) => {
@@ -513,10 +573,12 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       const remoteUpdates = connectionId ? {} : { remotePath: '/', remoteEntries: [], selectedRemotePaths: new Set<string>() };
       return updateActiveTab(state, { connectionId, title, ...remoteUpdates });
     });
+    useConnectionStore.getState().focusConnection(connectionId);
   },
 
   setLeftConnectionId: async (id: string | null) => {
-    const defaultPath = id ? '/' : getDefaultLocalPath();
+    // A server starts in its login folder ('.'), like the right pane.
+    const defaultPath = id ? '.' : getDefaultLocalPath();
     set((state) => updateActiveTab(state, { leftConnectionId: id, localPath: defaultPath, localEntries: [] }));
     await get().refreshLocal();
   },
@@ -526,22 +588,25 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
   },
 
   navigateLocal: async (path: string, skipSync?: boolean) => {
+    const tabId = get().activeTabId;
+    const seq = nextSeq(`${tabId}:local`);
     const oldPath = get().localPath;
-    set((state) => updateActiveTab(state, { localLoading: true, localError: null, selectedLocalPaths: new Set() }));
+    const leftId = get().leftConnectionId;
+    set((state) => updateTab(state, tabId, { localLoading: true, localError: null, selectedLocalPaths: new Set() }));
     try {
-      const leftId = get().leftConnectionId;
       const result = leftId ? await api.listDirectory(leftId, path) : await api.listLocalDirectory(path);
+      if (listingSeq.get(`${tabId}:local`) !== seq) return; // superseded
       const newPath = result.resolved_path;
-      set((state) => updateActiveTab(state, { localPath: newPath, localEntries: result.entries, localLoading: false }));
-      
+      set((state) => updateTab(state, tabId, { localPath: newPath, localEntries: result.entries, localLoading: false }));
+
       // Fetch git status for the new directory
-      get().fetchGitStatus(newPath).catch(() => {});
+      if (get().activeTabId === tabId) get().fetchGitStatus(newPath).catch(() => {});
 
       // Synchronized browsing trigger
-      const activeConnection = useConnectionStore.getState().activeConnection;
-      if (!skipSync && get().synchronizedBrowsing && activeConnection) {
-        const connId = activeConnection.connection_id;
-        const remotePath = get().remotePath;
+      const tab = get().tabs.find((t) => t.id === tabId);
+      if (!skipSync && get().synchronizedBrowsing && tab?.connectionId && get().activeTabId === tabId) {
+        const connId = tab.connectionId;
+        const remotePath = tab.remotePath;
         if (newPath.length < oldPath.length && oldPath.startsWith(newPath)) {
           // Went up
           const parent = getParentPath(remotePath, false);
@@ -550,38 +615,44 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
           // Went down
           let sub = newPath.slice(oldPath.length);
           if (sub.startsWith('\\') || sub.startsWith('/')) sub = sub.slice(1);
-          get().navigateRemote(connId, joinPath(remotePath, sub, false), true);
+          get().navigateRemote(connId, joinPath(remotePath, sub.replace(/\\/g, '/'), false), true);
         }
       }
     } catch (error) {
-      set((state) => updateActiveTab(state, { localLoading: false, localError: String(error) }));
+      if (listingSeq.get(`${tabId}:local`) !== seq) return;
+      set((state) => updateTab(state, tabId, { localLoading: false, localError: String(error) }));
     }
   },
 
   navigateRemote: async (connectionId: string, path: string, skipSync?: boolean) => {
+    const tabId = get().activeTabId;
+    const seq = nextSeq(`${tabId}:remote`);
     const oldPath = get().remotePath;
-    set((state) => updateActiveTab(state, { remoteLoading: true, remoteError: null, selectedRemotePaths: new Set() }));
+    set((state) => updateTab(state, tabId, { remoteLoading: true, remoteError: null, selectedRemotePaths: new Set() }));
     try {
       const result = await api.listDirectory(connectionId, path);
+      if (listingSeq.get(`${tabId}:remote`) !== seq) return; // superseded
       const newPath = result.resolved_path;
-      set((state) => updateActiveTab(state, { remotePath: newPath, remoteEntries: result.entries, remoteLoading: false }));
+      set((state) => updateTab(state, tabId, { remotePath: newPath, remoteEntries: result.entries, remoteLoading: false }));
 
       // Synchronized browsing trigger
-      if (!skipSync && get().synchronizedBrowsing) {
+      if (!skipSync && get().synchronizedBrowsing && get().activeTabId === tabId) {
         const localPath = get().localPath;
+        const localIsRemote = !!get().leftConnectionId;
         if (newPath.length < oldPath.length && oldPath.startsWith(newPath)) {
           // Went up
-          const parent = getParentPath(localPath, true);
+          const parent = getParentPath(localPath, !localIsRemote);
           get().navigateLocal(parent, true);
         } else if (newPath.startsWith(oldPath) && newPath.length > oldPath.length) {
           // Went down
           let sub = newPath.slice(oldPath.length);
           if (sub.startsWith('/') || sub.startsWith('\\')) sub = sub.slice(1);
-          get().navigateLocal(joinPath(localPath, sub, true), true);
+          get().navigateLocal(joinPath(localPath, sub, !localIsRemote), true);
         }
       }
     } catch (error) {
-      set((state) => updateActiveTab(state, { remoteLoading: false, remoteError: String(error) }));
+      if (listingSeq.get(`${tabId}:remote`) !== seq) return;
+      set((state) => updateTab(state, tabId, { remoteLoading: false, remoteError: String(error) }));
     }
   },
 
@@ -674,11 +745,16 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     const selectedPaths = isLeft ? get().selectedLocalPaths : get().selectedRemotePaths;
     const entries = isLeft ? get().localEntries : get().remoteEntries;
 
-    for (const path of selectedPaths) {
+    const failures: string[] = [];
+    for (const path of Array.from(selectedPaths)) {
       const entry = entries.find((e) => e.path === path);
       if (entry) {
         const isDir = entry.entry_type === 'directory';
-        await api.deleteEntry(connectionId, path, isDir);
+        try {
+          await api.deleteEntry(connectionId, path, isDir);
+        } catch (err) {
+          failures.push(`${entry.name}: ${err}`);
+        }
       }
     }
 
@@ -688,6 +764,9 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     } else {
       get().clearRemoteSelection();
       await get().refreshRemote(connectionId);
+    }
+    if (failures.length > 0) {
+      throw new Error(`Could not delete ${failures.length} item(s):\n${failures.join('\n')}`);
     }
   },
 
@@ -704,3 +783,48 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
   draggedItem: null,
   setDraggedItem: (draggedItem) => set({ draggedItem }),
 }));
+
+// A connection closed elsewhere (toolbar, vault revocation, tab close):
+// detach every tab that still points at it.
+useConnectionStore.subscribe((state, prev) => {
+  if (state.sessions === prev.sessions) return;
+  const removed = Object.keys(prev.sessions).filter((id) => !state.sessions[id]);
+  if (removed.length === 0) return;
+  const fs = useFileSystemStore.getState();
+  const affected = fs.tabs.filter(
+    (t) => (t.connectionId && removed.includes(t.connectionId)) || (t.leftConnectionId && removed.includes(t.leftConnectionId))
+  );
+  if (affected.length === 0) return;
+  useFileSystemStore.setState((st) => {
+    let next: Partial<FileSystemState> = {};
+    let cur = st;
+    for (const t of affected) {
+      const updates: Partial<FileSystemTab> = {};
+      if (t.connectionId && removed.includes(t.connectionId)) {
+        Object.assign(updates, {
+          connectionId: null,
+          title: 'Local Session',
+          remotePath: '/',
+          remoteEntries: [],
+          remoteError: null,
+          selectedRemotePaths: new Set<string>(),
+        });
+      }
+      if (t.leftConnectionId && removed.includes(t.leftConnectionId)) {
+        Object.assign(updates, {
+          leftConnectionId: null,
+          localPath: getDefaultLocalPath(),
+          localEntries: [],
+          selectedLocalPaths: new Set<string>(),
+        });
+      }
+      next = { ...next, ...updateTab(cur, t.id, updates) };
+      cur = { ...cur, ...next } as FileSystemState;
+    }
+    return next;
+  });
+  // The active tab's left pane went back to the local disk: list it.
+  if (affected.some((t) => t.id === fs.activeTabId && t.leftConnectionId && removed.includes(t.leftConnectionId))) {
+    useFileSystemStore.getState().refreshLocal();
+  }
+});

@@ -103,7 +103,7 @@ export const TabBar: React.FC = () => {
 
               {/* Close Button */}
               {tabs.length > 1 && (
-                <button
+                <button aria-label={`Close tab ${tab.title}`} title="Close tab"
                   onClick={(e) => {
                     e.stopPropagation();
                     closeTab(tab.id);
@@ -144,7 +144,7 @@ export const TabBar: React.FC = () => {
               setContextMenuTabId(null);
               setContextMenuPos(null);
             }}
-            className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-slate-50 hover:text-[#00b857] transition-colors border-none bg-transparent cursor-pointer font-semibold text-slate-700"
+            className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-surface-hover hover:text-[#00b857] transition-colors border-none bg-transparent cursor-pointer font-semibold text-text-primary"
           >
             <Copy size={12} />
             <span>Duplicate Session</span>
@@ -157,7 +157,7 @@ export const TabBar: React.FC = () => {
                 setContextMenuTabId(null);
                 setContextMenuPos(null);
               }}
-              className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-slate-50 hover:text-red-600 transition-colors border-none bg-transparent cursor-pointer font-semibold text-slate-700 border-t border-slate-100"
+              className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-surface-hover hover:text-red-600 transition-colors border-none bg-transparent cursor-pointer font-semibold text-text-primary border-t border-border"
             >
               <X size={12} className="text-red-500" />
               <span>Close Tab</span>

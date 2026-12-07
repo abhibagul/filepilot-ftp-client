@@ -17,6 +17,15 @@ export function MasterPasswordModal({ isOpen, onClose, mode = 'unlock' }: Master
 
   if (!isOpen) return null;
 
+  // The component stays mounted while hidden: don't keep the typed password
+  // around for the next time it opens.
+  const close = () => {
+    setPassword('');
+    setConfirmPassword('');
+    setError(null);
+    onClose();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!password) return;
@@ -31,17 +40,17 @@ export function MasterPasswordModal({ isOpen, onClose, mode = 'unlock' }: Master
           setLoading(false);
           return;
         }
-        if (password.length < 4) {
-          setError('Password must be at least 4 characters long.');
+        if (password.length < 8) {
+          setError('Password must be at least 8 characters long.');
           setLoading(false);
           return;
         }
         await setupMaster(password);
-        onClose();
+        close();
       } else {
         const success = await unlock(password);
         if (success) {
-          onClose();
+          close();
         } else {
           setError('Incorrect Master Password. Please try again.');
         }
@@ -54,17 +63,17 @@ export function MasterPasswordModal({ isOpen, onClose, mode = 'unlock' }: Master
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="relative flex flex-col w-full max-w-sm bg-white border border-[#d8e2e0] rounded-xl shadow-2xl p-6 text-center animate-fade-in text-xs">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+      <div className="relative flex flex-col w-full max-w-sm bg-surface-3 border border-[#d8e2e0] rounded-xl shadow-2xl p-6 text-center animate-fade-in text-xs">
         {/* Header Key Icon */}
         <div className="mx-auto p-4 rounded-full bg-[#00b857]/10 border border-[#00b857]/20 text-[#00b857] mb-4 w-14 h-14 flex items-center justify-center shrink-0">
           <KeyRound size={26} />
         </div>
 
-        <h3 className="text-sm font-bold text-slate-800 mb-1">
+        <h3 className="text-sm font-bold text-text-primary mb-1">
           {mode === 'setup' ? 'Set Master Password' : 'Enter Master Password'}
         </h3>
-        <p className="text-[11px] text-slate-500 leading-relaxed max-w-[280px] mx-auto mb-6">
+        <p className="text-[11px] text-text-secondary leading-relaxed max-w-[280px] mx-auto mb-6">
           {mode === 'setup'
             ? 'Encrypt your saved host passwords with a master password to prevent unauthorized access.'
             : 'Saved connection profile credentials are encrypted. Enter your password to decrypt and unlock.'}
@@ -73,14 +82,14 @@ export function MasterPasswordModal({ isOpen, onClose, mode = 'unlock' }: Master
         {/* Form */}
         <form onSubmit={handleSubmit} className="flex flex-col gap-3">
           <div className="flex flex-col text-left gap-1.5">
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Master Password</span>
+            <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Master Password</span>
             <input
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
               autoFocus
-              className="w-full px-3 py-2 bg-white border border-slate-200 hover:border-slate-350 rounded-lg text-xs text-slate-800
+              className="w-full px-3 py-2 bg-surface-3 border border-border hover:border-border-hover rounded-lg text-xs text-text-primary
                          focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20
                          transition-all duration-150 shadow-inner-sm"
             />
@@ -88,13 +97,13 @@ export function MasterPasswordModal({ isOpen, onClose, mode = 'unlock' }: Master
 
           {mode === 'setup' && (
             <div className="flex flex-col text-left gap-1.5">
-              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Confirm Password</span>
+              <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Confirm Password</span>
               <input
                 type="password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full px-3 py-2 bg-white border border-slate-200 hover:border-slate-350 rounded-lg text-xs text-slate-800
+                className="w-full px-3 py-2 bg-surface-3 border border-border hover:border-border-hover rounded-lg text-xs text-text-primary
                            focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20
                            transition-all duration-150 shadow-inner-sm"
               />
@@ -112,9 +121,9 @@ export function MasterPasswordModal({ isOpen, onClose, mode = 'unlock' }: Master
           <div className="flex items-center gap-2 mt-4">
             <button
               type="button"
-              onClick={onClose}
+              onClick={close}
               disabled={loading}
-              className="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg transition-all cursor-pointer border-none"
+              className="flex-1 py-2 bg-surface-2 hover:bg-surface-hover text-text-primary font-semibold rounded-lg transition-all cursor-pointer border-none"
             >
               Cancel
             </button>

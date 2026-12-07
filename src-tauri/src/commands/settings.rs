@@ -3,7 +3,6 @@ use serde::Serialize;
 use tauri::State;
 use crate::commands::security_sync::SyncExportProfile;
 use filepilot_core::db::connection_profiles::{self, ConnectionProfile};
-use filepilot_core::credentials::crypto;
 
 #[derive(Debug, Serialize)]
 pub struct AppInfo {
@@ -67,6 +66,32 @@ pub struct VaultSyncResult {
     pub count: usize,
 }
 
+/// Check that a vault URL and token work, without saving anything.
+#[tauri::command]
+pub async fn test_vault_connection(url: String, token: String) -> Result<VaultSyncResult, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut req = client.get(url.trim());
+    if !token.is_empty() {
+        req = req.header("X-Vault-Token", &token);
+    }
+    let res = req.send().await.map_err(|e| format!("Request failed: {}", e))?;
+    let status = res.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(format!("The vault refused the token (HTTP {}).", status));
+    }
+    if !status.is_success() {
+        return Err(format!("Vault returned HTTP {}", status));
+    }
+    let body = res
+        .json::<VaultResponse>()
+        .await
+        .map_err(|e| format!("The URL answered, but not with vault profiles: {}", e))?;
+    Ok(VaultSyncResult { vault_name: body.vault_name, count: body.profiles.len() })
+}
+
 #[tauri::command]
 pub async fn fetch_vault_profiles(
     state: State<'_, AppState>,
@@ -76,7 +101,10 @@ pub async fn fetch_vault_profiles(
 ) -> Result<VaultSyncResult, String> {
     let pool = state.get_db().await?;
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
     let mut req = client.get(&url);
     
     if !token.is_empty() {
@@ -129,22 +157,15 @@ pub async fn fetch_vault_profiles(
         }
 
         // Hygienically delete all existing profiles tagged as 'vault:{vault_id}'
-        let delete_tag = format!("%vault:{}%", vault_id);
-        match sqlx::query("DELETE FROM connection_profiles WHERE tags LIKE ?")
-            .bind(&delete_tag)
-            .execute(&pool)
-            .await
-        {
-            Ok(res) => {
-                tracing::info!("Access revoked: deleted {} cached profiles", res.rows_affected());
-            }
-            Err(e) => {
-                tracing::error!("Failed to delete profiles on revocation: {}", e);
-            }
-        }
+        let removed = delete_vault_profiles(&pool, &vault_id).await;
+        tracing::info!("Access revoked: deleted {} cached profiles", removed);
         return Err("Access revoked: This corporate vault is blocked or unauthorized. All credentials have been removed.".to_string());
     }
         
+    if !res.status().is_success() {
+        return Err(format!("Vault returned HTTP {}", res.status()));
+    }
+
     let vault_resp = res.json::<VaultResponse>()
         .await
         .map_err(|e| format!("Failed to parse vault profiles: {}", e))?;
@@ -152,25 +173,15 @@ pub async fn fetch_vault_profiles(
     let vault_name = vault_resp.vault_name;
     let mut profiles = vault_resp.profiles;
 
-    // Get master password if unlocked
-    let mp_guard = state.master_password.read().await;
-    let master_password = mp_guard.clone();
-    drop(mp_guard);
+    // Vault passwords must be encrypted when a master password exists, so a
+    // locked vault cannot accept them.
+    if crate::secrets::has_master_password(&pool).await && state.master_password.read().await.is_none() {
+        return Err(crate::secrets::LOCKED_MESSAGE.to_string());
+    }
 
     // Hygienically delete all existing profiles tagged as 'vault:{vault_id}'
-    let delete_tag = format!("%vault:{}%", vault_id);
-    match sqlx::query("DELETE FROM connection_profiles WHERE tags LIKE ?")
-        .bind(&delete_tag)
-        .execute(&pool)
-        .await
-    {
-        Ok(res) => {
-            tracing::info!("Pre-sync cleanup: deleted {} profiles", res.rows_affected());
-        }
-        Err(e) => {
-            tracing::error!("Failed to clean up profiles before sync: {}", e);
-        }
-    }
+    let removed = delete_vault_profiles(&pool, &vault_id).await;
+    tracing::info!("Pre-sync cleanup: deleted {} profiles", removed);
 
     let count = profiles.len();
 
@@ -181,24 +192,18 @@ pub async fn fetch_vault_profiles(
         
         // Write dynamic SSH private key to local file if provisioned by the vault
         if let Some(private_key_content) = item.options.get("private_key").cloned() {
-            let keys_dir = std::env::current_dir().unwrap_or_default().join(".keys");
+            let keys_dir = filepilot_core::paths::keys_dir();
             let _ = std::fs::create_dir_all(&keys_dir);
-            let key_path = keys_dir.join(format!("{}.pem", profile_id));
-            if let Ok(_) = std::fs::write(&key_path, private_key_content) {
+            let key_path = keys_dir.join(format!("{}.pem", filepilot_core::paths::sanitize_for_filename(&profile_id)));
+            if write_private_file(&key_path, private_key_content.as_bytes()).is_ok() {
                 item.options.insert("private_key_path".to_string(), key_path.to_string_lossy().to_string());
                 item.options.remove("private_key");
             }
         }
 
         if let Some(ref pass) = item.password {
-            // Encrypt and store if we have a master password
-            if let Some(ref mp) = master_password {
-                if let Ok(encrypted) = crypto::encrypt(pass, mp) {
-                    let _ = filepilot_core::credentials::store_credential(&profile_id, &encrypted);
-                }
-            } else {
-                // Store plaintext if keyring is unlocked and master password is not set
-                let _ = filepilot_core::credentials::store_credential(&profile_id, pass);
+            if let Err(e) = crate::secrets::store_secret(&state, &pool, &profile_id, pass).await {
+                tracing::warn!("Could not store vault credential for {}: {}", item.name, e);
             }
         }
 
@@ -262,18 +267,91 @@ pub async fn fetch_vault_profiles(
     })
 }
 
+/// Delete every profile provisioned by `vault_id` (and its keychain secret).
+/// Tags are stored as a JSON array, so match the quoted tag exactly: a plain
+/// `LIKE '%vault:1%'` would also wipe the profiles of vault `12`.
+pub async fn delete_vault_profiles(pool: &sqlx::SqlitePool, vault_id: &str) -> u64 {
+    let escaped = vault_id.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let pattern = format!("%\"vault:{}\"%", escaped);
+    let ids: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT id, credential_id FROM connection_profiles WHERE tags LIKE ? ESCAPE '\\'",
+    )
+    .bind(&pattern)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let mut removed = 0;
+    for (id, credential_id) in ids {
+        if sqlx::query("DELETE FROM connection_profiles WHERE id = ?")
+            .bind(&id)
+            .execute(pool)
+            .await
+            .is_ok()
+        {
+            removed += 1;
+            let _ = filepilot_core::credentials::delete_credential(credential_id.as_deref().unwrap_or(&id));
+            let key_path = filepilot_core::paths::keys_dir()
+                .join(format!("{}.pem", filepilot_core::paths::sanitize_for_filename(&id)));
+            let _ = std::fs::remove_file(key_path);
+        }
+    }
+    removed
+}
+
+/// Write a file readable only by the current user (private keys).
+pub(crate) fn write_private_file(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(data)
+    }
+    #[cfg(not(unix))]
+    {
+        // The app data folder is already private to the user on Windows.
+        std::fs::write(path, data)
+    }
+}
+
+async fn post_webhook(url: &str, message: &str) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    // "text" works for Slack, Mattermost, Rocket.Chat and Google Chat;
+    // "content" for Discord.
+    let payload = serde_json::json!({ "text": message, "content": message });
+    let res = client.post(url).json(&payload).send().await.map_err(|e| e.to_string())?;
+    if res.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("Webhook returned HTTP {}", res.status()))
+    }
+}
+
 pub async fn send_webhook_notification(pool: &sqlx::SqlitePool, message: &str) {
     let row: Option<(String,)> = sqlx::query_as("SELECT value FROM app_settings WHERE key = 'webhook_url'")
         .fetch_optional(pool)
         .await
         .unwrap_or(None);
-        
+
     if let Some((url,)) = row {
+        let url = url.trim().to_string();
         if !url.is_empty() {
-            let client = reqwest::Client::new();
-            let mut payload = std::collections::HashMap::new();
-            payload.insert("text", message.to_string());
-            let _ = client.post(&url).json(&payload).send().await;
+            let message = message.to_string();
+            // Never delay the caller (transfer completion) on a slow webhook.
+            tokio::spawn(async move {
+                if let Err(e) = post_webhook(&url, &message).await {
+                    tracing::warn!("Webhook notification failed: {}", e);
+                }
+            });
         }
     }
 }
@@ -281,8 +359,15 @@ pub async fn send_webhook_notification(pool: &sqlx::SqlitePool, message: &str) {
 #[tauri::command]
 pub async fn test_webhook_notification(state: State<'_, AppState>) -> Result<(), String> {
     let pool = state.get_db().await.map_err(|e| e.to_string())?;
-    send_webhook_notification(&pool, "🔔 FilePilot Test Notification: Webhook integration is working successfully!").await;
-    Ok(())
+    let row: Option<(String,)> = sqlx::query_as("SELECT value FROM app_settings WHERE key = 'webhook_url'")
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let url = row.map(|r| r.0).unwrap_or_default();
+    if url.trim().is_empty() {
+        return Err("No webhook URL configured".to_string());
+    }
+    post_webhook(url.trim(), "🔔 FilePilot Test Notification: Webhook integration is working successfully!").await
 }
 
 #[tauri::command]

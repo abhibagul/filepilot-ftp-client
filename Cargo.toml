@@ -1,6 +1,7 @@
 [workspace]
-members = ["core", "src-tauri"]
-exclude = ["cli"]  # Phase 5 — excluded to avoid Windows Defender file-lock collision
+# `cargo tauri build` only builds src-tauri; build the CLI with
+# `cargo build -p filepilot-cli --release`.
+members = ["core", "src-tauri", "cli"]
 resolver = "2"
 
 [workspace.package]

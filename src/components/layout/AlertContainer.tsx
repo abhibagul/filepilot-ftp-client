@@ -55,12 +55,12 @@ export function AlertContainer() {
   const header = getHeader(currentAlert.type);
 
   return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in">
-      <div className="flex flex-col w-full max-w-sm bg-white border border-[#d8e2e0] rounded-xl shadow-2xl overflow-hidden animate-scale-in text-xs">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in">
+      <div className="flex flex-col w-full max-w-sm bg-surface-3 border border-[#d8e2e0] rounded-xl shadow-2xl overflow-hidden animate-scale-in text-xs">
         
         {/* Alert Body */}
         <div className="flex flex-col items-center text-center p-6 gap-3.5 select-text">
-          <div className="p-2 bg-slate-50 rounded-full shrink-0">
+          <div className="p-2 bg-surface-0 rounded-full shrink-0">
             {header.icon}
           </div>
           <div className="flex flex-col gap-1.5 w-full">
@@ -74,7 +74,7 @@ export function AlertContainer() {
         </div>
 
         {/* Action Button */}
-        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex justify-end shrink-0">
+        <div className="px-5 py-3.5 bg-surface-0 border-t border-border flex justify-end shrink-0">
           <button
             type="button"
             onClick={dismissAlert}

@@ -1,12 +1,11 @@
 import { useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { useFileSystemStore } from './stores/fileSystemStore';
+import { initDefaultLocalPath, useFileSystemStore } from './stores/fileSystemStore';
 import { useConnectionStore } from './stores/connectionStore';
 import { useTransferStore } from './stores/transferStore';
 import { usePluginStore } from './stores/pluginStore';
 import { useMacroStore } from './stores/macroStore';
-import { runMacroInSandbox } from './lib/macroSandbox';
+import { startAutomations } from './stores/automationStore';
 import { AppShell } from './components/layout/AppShell';
 import type { TransferProgress } from './types/transfer';
 import * as api from './lib/tauri-api';
@@ -44,27 +43,19 @@ export default function App() {
     // Initialize Plugin system
     usePluginStore.getState().initializePlugins();
 
-    // Load initial local directory
-    const defaultPath = navigator.userAgent.includes('Windows') ? 'C:\\' : '/';
-    navigateLocal(defaultPath);
+    // Start in the user's home folder.
+    initDefaultLocalPath().then((home) => navigateLocal(home));
 
     // Load saved profiles
     loadProfiles();
 
-    // Load macros and trigger startup automation hooks
-    const macroStore = useMacroStore.getState();
-    macroStore.loadScripts();
-    setTimeout(() => {
-      const startupScripts = useMacroStore.getState().scripts.filter(s => s.triggerEvent === 'on_startup');
-      for (const script of startupScripts) {
-        runMacroInSandbox(script.code).catch(err => {
-          console.error(`Failed to run startup macro "${script.name}":`, err);
-        });
-      }
-    }, 1000);
+    // Load scripts, then start the automations (they run "app started" rules
+    // once; starting twice in React dev StrictMode is ignored).
+    useMacroStore.getState().loadScripts();
+    const startupTimer = setTimeout(() => startAutomations(), 1000);
 
     // Close splashscreen and show main window after dependencies are initialized
-    setTimeout(async () => {
+    const splashTimer = setTimeout(async () => {
       try {
         const { invoke } = await import('@tauri-apps/api/core');
         await invoke('close_splashscreen');
@@ -101,7 +92,10 @@ export default function App() {
       }
 
       if (isFinished) {
-        const activeProfileId = useConnectionStore.getState().activeProfileId;
+        // Attribute the transfer to the server it ran on (not to whichever
+        // connection happens to be focused now).
+        const connId = event.payload.connection_id || null;
+        const activeProfileId = connId ? useConnectionStore.getState().sessions[connId]?.profileId ?? null : null;
         if (activeProfileId) {
           const profiles = useConnectionStore.getState().profiles;
           const profile = profiles.find(p => p.id === activeProfileId);
@@ -114,8 +108,6 @@ export default function App() {
                   const vaults = JSON.parse(vts);
                   const vault = vaults.find((v: any) => v.id === vaultId);
                   if (vault) {
-                    const activeConn = useConnectionStore.getState().activeConnection;
-                    const connId = activeConn ? activeConn.connection_id : activeProfileId;
                     try {
                       const origin = new URL(vault.url).origin;
                       fetch(`${origin}/v1/audit/log`, {
@@ -162,64 +154,8 @@ export default function App() {
       }
     });
 
-    // Listen for native OS file drag-drop drops
-    const unlistenDragDropPromise = getCurrentWebview().onDragDropEvent(async (event) => {
-      if (event.payload.type === 'drop') {
-        const paths = event.payload.paths;
-        if (paths.length === 0) return;
-
-        const x = event.payload.position.x;
-        const halfWidth = window.innerWidth / 2;
-        const targetPane = x < halfWidth ? 'local' : 'remote';
-
-        if (targetPane === 'remote') {
-          const activeConnection = useConnectionStore.getState().activeConnection;
-          if (!activeConnection) {
-            alert('Please connect to a server first before dropping files to the remote pane.');
-            return;
-          }
-          const { remotePath, refreshRemote } = useFileSystemStore.getState();
-          const isOnline = useTransferStore.getState().isOnline;
-          const addToOfflineQueue = useTransferStore.getState().addToOfflineQueue;
-          
-          if (!isOnline) {
-            for (const path of paths) {
-              const name = path.split(/[/\\]/).pop() || '';
-              const isWindows = remotePath.includes('\\');
-              const dest = isWindows 
-                ? (remotePath.endsWith('\\') ? remotePath + name : remotePath + '\\' + name)
-                : (remotePath.endsWith('/') ? remotePath + name : remotePath + '/' + name);
-              
-              addToOfflineQueue(true, path, dest, activeConnection.connection_id);
-            }
-            alert('Offline: OS files upload queued in offline sync queue.');
-          } else {
-            try {
-              for (const path of paths) {
-                const name = path.split(/[/\\]/).pop() || '';
-                const isWindows = remotePath.includes('\\');
-                const dest = isWindows 
-                  ? (remotePath.endsWith('\\') ? remotePath + name : remotePath + '\\' + name)
-                  : (remotePath.endsWith('/') ? remotePath + name : remotePath + '/' + name);
-                
-                await api.uploadFile(activeConnection.connection_id, path, dest);
-              }
-              setTimeout(refreshRemote, 500);
-            } catch (err) {
-              alert('Upload failed: ' + err);
-            }
-          }
-        } else {
-          const { localPath, refreshLocal } = useFileSystemStore.getState();
-          try {
-            await api.copyLocalFiles(paths, localPath);
-            refreshLocal();
-          } catch (err) {
-            alert('Local copy failed: ' + err);
-          }
-        }
-      }
-    });
+    // OS file drops are handled by the file panes (see lib/osDrop.ts):
+    // Tauri's native drop handler is disabled so in-app drag & drop works.
 
     // Handle offline / online listeners
     const handleOnline = () => {
@@ -235,8 +171,9 @@ export default function App() {
     window.addEventListener('offline', handleOffline);
 
     return () => {
+      clearTimeout(startupTimer);
+      clearTimeout(splashTimer);
       unlisten.then((fn) => fn());
-      unlistenDragDropPromise.then((fn) => fn());
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };

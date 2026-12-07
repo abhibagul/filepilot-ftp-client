@@ -19,6 +19,8 @@ import {
   FileCode,
   HelpCircle,
   Play,
+  Search,
+  Pencil,
 } from 'lucide-react';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useThemeStore } from '../../stores/themeStore';
@@ -32,6 +34,7 @@ import * as api from '../../lib/tauri-api';
 import { useMacroStore } from '../../stores/macroStore';
 import { usePluginStore } from '../../stores/pluginStore';
 import { useToastStore } from '../../stores/toastStore';
+import { openProfile } from '../../lib/openProfile';
 
 interface SidebarProps {
   onConnect: () => void;
@@ -55,7 +58,6 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
   const lock = useSecurityStore((s) => s.lock);
 
   const { navigateLocal, navigateRemote, setActivePane } = useFileSystemStore();
-  const connect = useConnectionStore((s) => s.connect);
 
   const scripts = useMacroStore((s) => s.scripts);
   const loadScripts = useMacroStore((s) => s.loadScripts);
@@ -66,6 +68,20 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
   }, [loadScripts]);
 
   const [macrosExpanded, setMacrosExpanded] = useState(true);
+  const [profileQuery, setProfileQuery] = useState('');
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('filepilot_collapsed_folders') || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const toggleFolder = (folder: string) =>
+    setCollapsedFolders((prev) => {
+      const next = { ...prev, [folder]: !prev[folder] };
+      localStorage.setItem('filepilot_collapsed_folders', JSON.stringify(next));
+      return next;
+    });
   const [contextMacroId, setContextMacroId] = useState<string | null>(null);
   const [contextMacroPos, setContextMacroPos] = useState<{ x: number; y: number } | null>(null);
 
@@ -235,9 +251,9 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
               const activeProfileId = useConnectionStore.getState().activeProfileId;
               api.logFrontendMsg(`ActiveProfileId: ${activeProfileId}, VaultProfiles: ${JSON.stringify(vaultProfiles.map(p => ({ id: p.id, tags: p.tags })))}`);
               
-              if (vaultProfiles.some(vp => vp.id === activeProfileId)) {
+              if (Object.values(useConnectionStore.getState().sessions).some(sess => sess.profileId && vaultProfiles.some(vp => vp.id === sess.profileId))) {
                 api.logFrontendMsg(`Match found! Disconnecting...`);
-                useConnectionStore.getState().disconnect();
+                await useConnectionStore.getState().disconnectProfiles(vaultProfiles.map(vp => vp.id));
                 useFileSystemStore.getState().setActivePane('local');
                 
                 // Show toast notification to the user
@@ -261,9 +277,9 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
               const activeProfileId = useConnectionStore.getState().activeProfileId;
               api.logFrontendMsg(`ActiveProfileId: ${activeProfileId}, VaultProfiles: ${JSON.stringify(vaultProfiles.map(p => ({ id: p.id, tags: p.tags })))}`);
               
-              if (vaultProfiles.some(vp => vp.id === activeProfileId)) {
+              if (Object.values(useConnectionStore.getState().sessions).some(sess => sess.profileId && vaultProfiles.some(vp => vp.id === sess.profileId))) {
                 api.logFrontendMsg(`Match found! Disconnecting...`);
-                useConnectionStore.getState().disconnect();
+                await useConnectionStore.getState().disconnectProfiles(vaultProfiles.map(vp => vp.id));
                 useFileSystemStore.getState().setActivePane('local');
                 
                 // Show toast notification to the user
@@ -283,10 +299,9 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
               api.logFrontendMsg(`WS Event: force_disconnect for vault ${v.name} (${v.id})`);
               const currentProfiles = useConnectionStore.getState().profiles;
               const vaultProfiles = currentProfiles.filter(p => p.tags?.includes(`vault:${v.id}`));
-              const activeProfileId = useConnectionStore.getState().activeProfileId;
-              if (vaultProfiles.some(vp => vp.id === activeProfileId)) {
-                api.logFrontendMsg(`Force disconnect matches active profile! Disconnecting...`);
-                useConnectionStore.getState().disconnect();
+              if (Object.values(useConnectionStore.getState().sessions).some(sess => sess.profileId && vaultProfiles.some(vp => vp.id === sess.profileId))) {
+                api.logFrontendMsg(`Force disconnect matches an open session! Disconnecting...`);
+                await useConnectionStore.getState().disconnectProfiles(vaultProfiles.map(vp => vp.id));
                 useFileSystemStore.getState().setActivePane('local');
                 
                 useToastStore.getState().addToast(
@@ -421,10 +436,10 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
     try {
       const exported = await exportEncryptedProfiles();
       if (exported) {
-        alert('E2EE connection profiles backup exported successfully!');
+        useToastStore.getState().addToast('Encrypted profile backup exported.', 'success');
       }
     } catch (e: any) {
-      alert(e.toString());
+      useToastStore.getState().addToast('Backup export failed: ' + e, 'error', 8000);
     }
   };
 
@@ -432,48 +447,40 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
     try {
       const imported = await importEncryptedProfiles();
       if (imported) {
-        alert('E2EE connection profiles backup imported successfully!');
+        useToastStore.getState().addToast('Encrypted profile backup imported.', 'success');
         await loadProfiles();
       }
     } catch (e: any) {
-      alert(e.toString());
+      useToastStore.getState().addToast('Backup import failed: ' + e, 'error', 8000);
     }
   };
 
   const handlePinClick = async (pin: PinnedItem) => {
+    const toast = useToastStore.getState().addToast;
     if (pin.isLocal) {
+      // Local bookmarks open on the local disk, even if the left pane is
+      // currently showing a server.
+      const fs = useFileSystemStore.getState();
       setActivePane('local');
+      if (fs.leftConnectionId) await fs.setLeftConnectionId(null);
       navigateLocal(pin.path);
-    } else {
-      if (activeConnection && (activeConnection.connection_id === pin.connectionId || activeConnection.host === pin.host)) {
-        setActivePane('remote');
-        navigateRemote(activeConnection.connection_id, pin.path);
-      } else {
-        // If not connected, auto-connect first
-        const profile = profiles.find((p) => p.id === pin.connectionId || p.host === pin.host);
-        if (profile) {
-          alert(`Connecting to "${profile.name}" to navigate to pinned path...`);
-          try {
-            await connect({
-              protocol: profile.protocol,
-              host: profile.host,
-              port: profile.port,
-              username: profile.username,
-              password: profile.credential_id || undefined,
-              options: profile.options,
-            }, profile.id);
-            const activeConn = useConnectionStore.getState().activeConnection;
-            if (activeConn) {
-              setActivePane('remote');
-              navigateRemote(activeConn.connection_id, pin.path);
-            }
-          } catch (err) {
-            alert('Failed to connect: ' + err);
-          }
-        } else {
-          alert('Saved connection profile for this bookmark was not found.');
-        }
-      }
+      return;
+    }
+    if (activeConnection && (activeConnection.connection_id === pin.connectionId || activeConnection.host === pin.host)) {
+      setActivePane('remote');
+      navigateRemote(activeConnection.connection_id, pin.path);
+      return;
+    }
+    const profile = profiles.find((p) => p.id === pin.connectionId) || profiles.find((p) => p.host === pin.host);
+    if (!profile) {
+      toast('The saved connection for this bookmark no longer exists.', 'warning', 6000);
+      return;
+    }
+    toast(`Opening "${profile.name}"…`, 'info', 3000);
+    try {
+      await openProfile(profile, pin.path);
+    } catch (err) {
+      toast('Failed to connect: ' + err, 'error', 10000);
     }
   };
 
@@ -483,8 +490,8 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
       <div className="flex items-center gap-2 px-4 py-3 border-b border-border">
         <img src="/filepilotico.png" alt="FilePilot Logo" className="w-8 h-8 object-contain shadow-md" />
         <div className="text-left">
-          <h1 className="text-sm font-bold text-text-primary tracking-tight">FilePilot</h1>
-          <p className="text-[10px] text-text-muted">v0.1.0</p>
+          <h1 className="font-brand text-sm font-bold text-text-primary tracking-tight">FilePilot</h1>
+          <p className="text-[11px] text-text-muted">v{__APP_VERSION__}</p>
         </div>
       </div>
 
@@ -517,7 +524,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
         
         {/* Local Files Accordion */}
         <div className="space-y-1">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-text-muted px-2 block text-left">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-text-muted px-2 block text-left">
             Local Workspaces
           </span>
           <LocalAccordionItem onPinClick={handlePinClick} />
@@ -528,7 +535,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
           <div className="flex items-center justify-between px-2 py-1">
             <button
               onClick={() => setMacrosExpanded(!macrosExpanded)}
-              className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-text-muted hover:text-text-primary transition-colors cursor-pointer border-none bg-transparent"
+              className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-text-muted hover:text-text-primary transition-colors cursor-pointer border-none bg-transparent"
             >
               {macrosExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
               <span>Automation Macros</span>
@@ -589,7 +596,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
         {registeredPanels.length > 0 && (
           <div className="space-y-1">
             <div className="flex items-center justify-between px-2 py-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-text-muted">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
                 Plugin Panels
               </span>
             </div>
@@ -613,7 +620,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
         {/* Regular Saved Connections */}
         <div className="space-y-1">
           <div className="flex items-center justify-between px-2 py-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-text-muted">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
               Saved Connections
             </span>
             <div className="flex items-center gap-1">
@@ -638,21 +645,101 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
             const regularProfiles = profiles.filter(p => !p.tags?.includes('enterprise'));
             if (regularProfiles.length === 0) {
               return (
-                <p className="text-[10px] text-text-muted italic px-2 py-1 text-left">
-                  No saved profiles.
-                </p>
+                <div className="px-2 py-1 text-left text-[11px] text-text-muted">
+                  No saved connections yet.{' '}
+                  <button
+                    type="button"
+                    onClick={onConnect}
+                    className="text-brand-400 hover:underline bg-transparent border-none cursor-pointer p-0 text-[11px]"
+                  >
+                    Add one
+                  </button>
+                </div>
               );
             }
+            // Every word must appear in the name, host, user, type, folder or tags.
+            const terms = profileQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+            const searching = terms.length > 0;
+            const matches = (p: ConnectionProfile) => {
+              const hay = [p.name, p.host, p.username, p.protocol, p.folder, p.options?.provider_label, ...(p.tags || [])]
+                .filter(Boolean)
+                .join(' ')
+                .toLowerCase();
+              return terms.every((t) => hay.includes(t));
+            };
+            const filtered = regularProfiles
+              .filter(matches)
+              .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+            const groups = new Map<string, ConnectionProfile[]>();
+            for (const p of filtered) {
+              const folder = p.folder?.trim() || '';
+              if (!groups.has(folder)) groups.set(folder, []);
+              groups.get(folder)!.push(p);
+            }
+            // Folders first (alphabetically), then connections without one.
+            const folderNames = Array.from(groups.keys()).sort((a, b) =>
+              a === '' ? 1 : b === '' ? -1 : a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
+            );
+            const item = (profile: ConnectionProfile) => (
+              <ProfileItem
+                key={profile.id}
+                profile={profile}
+                isActive={activeProfileId === profile.id}
+                onPinClick={handlePinClick}
+              />
+            );
             return (
-              <div className="space-y-0.5">
-                {regularProfiles.map((profile) => (
-                  <ProfileItem
-                    key={profile.id}
-                    profile={profile}
-                    isActive={activeConnection?.connection_id === profile.id}
-                    onPinClick={handlePinClick}
-                  />
-                ))}
+              <div className="space-y-1">
+                {regularProfiles.length > 3 && (
+                  <div className="relative px-1">
+                    <Search size={11} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
+                    <input
+                      type="search"
+                      value={profileQuery}
+                      onChange={(e) => setProfileQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.stopPropagation();
+                          setProfileQuery('');
+                        } else if (e.key === 'Enter' && filtered.length > 0) {
+                          openProfile(filtered[0]).catch((err) =>
+                            useToastStore.getState().addToast(`Could not connect to ${filtered[0].name}: ${err}`, 'error', 10000)
+                          );
+                        }
+                      }}
+                      placeholder={`Search ${regularProfiles.length} connections`}
+                      aria-label="Search saved connections"
+                      className="w-full h-7 pl-6 pr-2 bg-surface-1 border border-border rounded-md text-[11px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-brand-500"
+                    />
+                  </div>
+                )}
+                {filtered.length === 0 ? (
+                  <p className="text-[11px] text-text-muted px-2 py-1 text-left">No connections match “{profileQuery.trim()}”.</p>
+                ) : (
+                  <div className="space-y-0.5">
+                    {folderNames.map((folder) => {
+                      const items = groups.get(folder)!;
+                      if (!folder) return items.map(item);
+                      const collapsed = !searching && !!collapsedFolders[folder];
+                      return (
+                        <div key={`folder:${folder}`}>
+                          <button
+                            type="button"
+                            onClick={() => toggleFolder(folder)}
+                            aria-expanded={!collapsed}
+                            className="flex items-center gap-1 w-full px-1.5 py-1 rounded text-left text-[11px] font-semibold text-text-secondary hover:bg-surface-hover border-none bg-transparent cursor-pointer"
+                          >
+                            {collapsed ? <ChevronRight size={11} className="shrink-0" /> : <ChevronDown size={11} className="shrink-0" />}
+                            <Folder size={11} className="shrink-0 text-text-muted" />
+                            <span className="truncate">{folder}</span>
+                            <span className="ml-auto text-text-muted font-normal">{items.length}</span>
+                          </button>
+                          {!collapsed && <div className="pl-2.5 space-y-0.5">{items.map(item)}</div>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })()}
@@ -682,7 +769,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
 
           return (
             <div className="space-y-1 border-t border-border/20 pt-3">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-text-muted px-2 block text-left">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-text-muted px-2 block text-left">
                 Corporate Integrations
               </span>
               
@@ -699,10 +786,10 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
                       >
                         <div className="flex items-center gap-1.5 min-w-0">
                           <Shield size={11} className="text-brand-400 shrink-0" />
-                          <span className="font-bold text-[9px] uppercase tracking-wider truncate">
+                          <span className="font-bold text-[11px] uppercase tracking-wider truncate">
                             {v.name}
                           </span>
-                          <span className="text-[8px] bg-brand-500/10 text-brand-400 px-1.5 py-0.5 rounded-full shrink-0 font-bold">
+                          <span className="text-[11px] bg-brand-500/10 text-brand-400 px-1.5 py-0.5 rounded-full shrink-0 font-bold">
                             {items.length}
                           </span>
                         </div>
@@ -712,7 +799,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
                       {isExpanded && (
                         <div className="pl-2.5 space-y-0.5">
                           {items.length === 0 ? (
-                            <p className="text-[9px] text-text-muted italic px-2 py-1 text-left">
+                            <p className="text-[11px] text-text-muted italic px-2 py-1 text-left">
                               No profiles in this vault.
                             </p>
                           ) : (
@@ -726,7 +813,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
                                 <ProfileItem
                                   key={profile.id}
                                   profile={profile}
-                                  isActive={activeConnection?.connection_id === profile.id}
+                                  isActive={activeProfileId === profile.id}
                                   onPinClick={handlePinClick}
                                   isSuspended={isSuspended}
                                 />
@@ -749,12 +836,12 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
       {isMasterSet && (
         <div className="mx-3 my-2 p-3 rounded-xl bg-white/5 border border-white/10 text-left space-y-1.5 animate-fade-in shrink-0">
           <div className="flex items-center justify-between">
-            <span className="text-[9px] font-bold uppercase tracking-wider text-text-primary">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-text-primary">
               {isUnlocked ? 'Keyring Unlocked' : 'Keyring Locked'}
             </span>
             <span className={`w-1.5 h-1.5 rounded-full ${isUnlocked ? 'bg-accent-green animate-pulse' : 'bg-accent-red animate-pulse'}`} />
           </div>
-          <p className="text-[10px] text-text-muted leading-relaxed">
+          <p className="text-[11px] text-text-muted leading-relaxed">
             {isUnlocked 
               ? 'Saved credentials decryption keys are temporarily cached in memory.' 
               : 'Master password is required to unlock connection profile passwords.'
@@ -764,9 +851,9 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
             <button
               onClick={() => {
                 lock();
-                alert('Credentials locked successfully!');
+                useToastStore.getState().addToast('Saved credentials locked.', 'success');
               }}
-              className="text-[9px] font-bold text-brand-400 hover:text-white uppercase tracking-wider block transition-colors cursor-pointer border-none bg-transparent"
+              className="text-[11px] font-bold text-brand-400 hover:text-white uppercase tracking-wider block transition-colors cursor-pointer border-none bg-transparent"
             >
               Lock Keyring
             </button>
@@ -830,7 +917,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
               setContextMacroId(null);
               setContextMacroPos(null);
             }}
-            className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-slate-50 hover:text-[#00b857] transition-colors border-none bg-transparent cursor-pointer font-semibold text-slate-700"
+            className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-surface-hover hover:text-[#00b857] transition-colors border-none bg-transparent cursor-pointer font-semibold text-text-primary"
           >
             <Play size={12} className="text-[#00b857]" />
             <span>Run Macro</span>
@@ -852,7 +939,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
               setContextMacroId(null);
               setContextMacroPos(null);
             }}
-            className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-slate-50 hover:text-[#00b857] transition-colors border-none bg-transparent cursor-pointer font-semibold text-slate-700 border-t border-slate-100"
+            className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-surface-hover hover:text-[#00b857] transition-colors border-none bg-transparent cursor-pointer font-semibold text-text-primary border-t border-border"
           >
             <Copy size={12} />
             <span>Duplicate Macro</span>
@@ -877,7 +964,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
                 }
               }
             }}
-            className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-slate-50 hover:text-red-600 transition-colors border-none bg-transparent cursor-pointer font-semibold text-slate-700 border-t border-slate-100"
+            className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-surface-hover hover:text-red-600 transition-colors border-none bg-transparent cursor-pointer font-semibold text-text-primary border-t border-border"
           >
             <Trash2 size={12} className="text-red-500" />
             <span>Delete Macro</span>
@@ -904,14 +991,14 @@ function LocalAccordionItem({ onPinClick }: { onPinClick: (pin: PinnedItem) => v
         <Folder size={13} className="text-text-muted shrink-0" />
         <div className="flex-1 min-w-0 flex items-center justify-between">
           <span className="text-xs font-semibold">Local Drives & Folders</span>
-          <span className="text-[10px] text-text-muted font-mono font-semibold">({localPins.length})</span>
+          <span className="text-[11px] text-text-muted font-mono font-semibold">({localPins.length})</span>
         </div>
       </button>
       
       {isExpanded && (
         <div className="space-y-0.5 mt-0.5 border-l border-border/30 ml-3.5 pl-2 animate-fade-in text-left">
           {localPins.length === 0 ? (
-            <div className="px-2 py-1 text-[10px] text-text-muted italic">No local pinned folders</div>
+            <div className="px-2 py-1 text-[11px] text-text-muted italic">No local pinned folders</div>
           ) : (
             localPins.map((pin) => (
               <div
@@ -952,7 +1039,6 @@ function ProfileItem({
   isSuspended?: boolean;
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
-  const connect = useConnectionStore((s) => s.connect);
   const deleteProfile = useConnectionStore((s) => s.deleteProfile);
   const loadProfiles = useConnectionStore((s) => s.loadProfiles);
   const pinnedItems = useBookmarkStore((s) => s.pinnedItems);
@@ -963,21 +1049,16 @@ function ProfileItem({
 
   const handleClick = async () => {
     if (isSuspended) {
-      alert("Connection Blocked: This corporate integration is suspended by your administrator.");
+      useToastStore.getState().addToast('Connection blocked: this corporate integration is suspended by your administrator.', 'error', 8000);
       return;
     }
     setIsExpanded(!isExpanded);
+    // Collapsing the bookmark list of the server already shown: nothing to do.
+    if (isActive && isExpanded) return;
     try {
-      await connect({
-        protocol: profile.protocol,
-        host: profile.host,
-        port: profile.port,
-        username: profile.username,
-        password: profile.credential_id || undefined,
-        options: profile.options,
-      }, profile.id);
+      await openProfile(profile);
     } catch (e) {
-      console.error('Connection failed:', e);
+      useToastStore.getState().addToast(`Could not connect to ${profile.name}: ${e}`, 'error', 10000);
     }
   };
 
@@ -987,7 +1068,7 @@ function ProfileItem({
       await api.duplicateProfile(profile.id);
       await loadProfiles();
     } catch (err) {
-      alert('Failed to duplicate profile: ' + err);
+      useToastStore.getState().addToast('Failed to duplicate profile: ' + err, 'error', 6000);
     }
   };
 
@@ -997,7 +1078,7 @@ function ProfileItem({
       try {
         await deleteProfile(profile.id);
       } catch (err) {
-        alert('Failed to delete profile: ' + err);
+        useToastStore.getState().addToast('Failed to delete profile: ' + err, 'error', 6000);
       }
     }
   };
@@ -1023,23 +1104,38 @@ function ProfileItem({
             <span className="text-xs font-semibold truncate">{profile.name}</span>
             <div className="flex items-center gap-1 shrink-0">
               {profile.tags.includes('enterprise') && (
-                <span className={`px-1 py-0.5 rounded font-bold text-[8px] uppercase tracking-wider shrink-0
+                <span className={`px-1 py-0.5 rounded font-bold text-[11px] uppercase tracking-wider shrink-0
                                   ${isSuspended ? 'bg-accent-red/20 text-accent-red' : 'bg-brand-600/20 text-brand-400'}`}>
                   {isSuspended ? 'Access Suspended by Admin' : 'Org'}
                 </span>
               )}
-              <span className="text-[10px] text-text-muted font-mono font-semibold">
-                ({profilePins.length})
-              </span>
+              {profilePins.length > 0 && (
+                <span className="text-[11px] text-text-muted font-mono font-semibold" title="Pinned folders">
+                  ({profilePins.length})
+                </span>
+              )}
             </div>
           </div>
-          <div className="text-[10px] text-text-muted truncate mt-0.5">
-            {profile.protocol.toUpperCase()} · {profile.host}
+          <div className="text-[11px] text-text-muted truncate mt-0.5">
+            {profile.options?.provider_label || profile.protocol.toUpperCase()} · {profile.host}
           </div>
         </div>
 
         {/* Hover actions */}
         <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+          {!profile.tags.includes('enterprise') && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                window.dispatchEvent(new CustomEvent('edit-connection-profile', { detail: profile.id }));
+              }}
+              title="Edit connection"
+              aria-label={`Edit ${profile.name}`}
+              className="p-1 rounded hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
+            >
+              <Pencil size={11} />
+            </button>
+          )}
           <button
             onClick={handleDuplicate}
             title="Duplicate connection profile"
@@ -1064,7 +1160,7 @@ function ProfileItem({
       {isExpanded && (
         <div className="space-y-0.5 mt-0.5 border-l border-border/30 ml-3.5 pl-2 animate-fade-in text-left">
           {profilePins.length === 0 ? (
-            <div className="px-2 py-1 text-[10px] text-text-muted italic">No remote pinned folders</div>
+            <div className="px-2 py-1 text-[11px] text-text-muted italic">No remote pinned folders</div>
           ) : (
             profilePins.map((pin) => (
               <div

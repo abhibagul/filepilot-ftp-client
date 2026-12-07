@@ -30,12 +30,15 @@ export const useModalStore = create<ModalState>((set, get) => ({
   
   confirm: (title: string, message: string) => {
     return new Promise<boolean>((resolve) => {
+      // A dialog already open is answered "no" rather than left waiting.
+      get().confirmConfig?.resolve(false);
       set({ confirmConfig: { title, message, resolve } });
     });
   },
   
   prompt: (title: string, message: string, defaultValue?: string, placeholder?: string) => {
     return new Promise<string | null>((resolve) => {
+      get().promptConfig?.resolve(null);
       set({ promptConfig: { title, message, defaultValue, placeholder, resolve } });
     });
   },

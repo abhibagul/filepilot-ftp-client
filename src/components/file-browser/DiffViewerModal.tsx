@@ -3,6 +3,8 @@ import { DiffEditor } from '@monaco-editor/react';
 import { X, Loader2, GitCompare, RefreshCw } from 'lucide-react';
 import * as api from '../../lib/tauri-api';
 import { useConnectionStore } from '../../stores/connectionStore';
+import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useThemeStore } from '../../stores/themeStore';
 
 interface DiffViewerModalProps {
   isOpen: boolean;
@@ -10,6 +12,8 @@ interface DiffViewerModalProps {
   localFilePath: string;
   remoteFilePath: string;
   fileName: string;
+  /** Where the left file is read from (default: the left pane). */
+  localConnectionId?: string;
 }
 
 function getEditorLanguage(fileName: string): string {
@@ -54,7 +58,9 @@ export function DiffViewerModal({
   localFilePath,
   remoteFilePath,
   fileName,
+  localConnectionId,
 }: DiffViewerModalProps) {
+  const appTheme = useThemeStore((s) => s.theme);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [localContent, setLocalContent] = useState('');
@@ -62,19 +68,27 @@ export function DiffViewerModal({
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
   const connectionId = activeConnection?.connection_id || '';
+  // The left pane may itself be attached to a server.
+  const leftPaneConnectionId = useFileSystemStore((s) => s.leftConnectionId) || 'local';
+  const leftConnectionId = localConnectionId ?? leftPaneConnectionId;
 
   const loadData = async () => {
     setLoading(true);
     setError(null);
+    if (!connectionId) {
+      setError('The right pane is not connected to a server.');
+      setLoading(false);
+      return;
+    }
     try {
       const [localText, remoteText] = await Promise.all([
-        api.readFileContent('local', localFilePath),
+        api.readFileContent(leftConnectionId, localFilePath),
         api.readFileContent(connectionId, remoteFilePath),
       ]);
       setLocalContent(localText);
       setRemoteContent(remoteText);
-    } catch (err: any) {
-      setError(err.toString());
+    } catch (err) {
+      setError(String(err));
     } finally {
       setLoading(false);
     }
@@ -84,28 +98,28 @@ export function DiffViewerModal({
     if (isOpen) {
       loadData();
     }
-  }, [isOpen, localFilePath, remoteFilePath]);
+  }, [isOpen, localFilePath, remoteFilePath, connectionId, leftConnectionId]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/75 backdrop-blur-sm animate-fade-in" onClick={onClose} />
 
       {/* Modal Box */}
-      <div className="relative w-full h-[90vh] bg-[#001e2b] border border-slate-800 rounded-xl shadow-2xl flex flex-col overflow-hidden animate-scale-in">
+      <div className="relative w-full h-[90vh] bg-surface-2 border border-border rounded-xl shadow-2xl flex flex-col overflow-hidden animate-scale-in">
         {/* Title bar */}
-        <div className="flex items-center justify-between px-4 py-3 bg-[#001721] border-b border-slate-800 shrink-0 select-none">
+        <div className="flex items-center justify-between px-4 py-3 bg-surface-1 border-b border-border shrink-0 select-none">
           <div className="flex items-center gap-2">
             <div className="p-1.5 rounded-lg bg-[#00b857]/15 text-[#00b857] shrink-0">
               <GitCompare size={16} />
             </div>
             <div className="min-w-0">
-              <h3 className="text-xs font-bold text-[#f9fbfa] uppercase tracking-wider">
+              <h3 className="text-xs font-bold text-text-primary uppercase tracking-wider">
                 Compare File Changes
               </h3>
-              <p className="text-[10px] text-slate-400 truncate mt-0.5 font-mono">
+              <p className="text-[11px] text-text-secondary truncate mt-0.5 font-mono">
                 {fileName}
               </p>
             </div>
@@ -114,14 +128,14 @@ export function DiffViewerModal({
             <button
               onClick={loadData}
               disabled={loading}
-              className="p-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer bg-transparent"
+              className="p-1.5 rounded-lg border border-border-hover hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-colors cursor-pointer bg-transparent"
               title="Refresh file contents"
             >
               <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
             </button>
-            <button
+            <button aria-label="Close"
               onClick={onClose}
-              className="p-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-400 hover:text-red-400 transition-colors cursor-pointer bg-transparent"
+              className="p-1.5 rounded-lg border border-border-hover hover:bg-surface-hover text-text-secondary hover:text-red-400 transition-colors cursor-pointer bg-transparent"
             >
               <X size={13} />
             </button>
@@ -129,7 +143,7 @@ export function DiffViewerModal({
         </div>
 
         {/* Comparison body */}
-        <div className="flex-1 min-h-0 w-full overflow-hidden select-text bg-[#02080e] relative">
+        <div className="flex-1 min-h-0 w-full overflow-hidden select-text bg-surface-0 relative">
           {loading ? (
             <div className="flex flex-col items-center justify-center h-full gap-2 text-text-muted">
               <Loader2 size={24} className="animate-spin text-brand-500" />
@@ -142,7 +156,7 @@ export function DiffViewerModal({
               </div>
               <div>
                 <p className="text-xs text-text-primary font-bold">Compare Failed</p>
-                <p className="text-[10px] text-text-muted leading-relaxed mt-1">{error}</p>
+                <p className="text-[11px] text-text-muted leading-relaxed mt-1">{error}</p>
               </div>
               <button
                 onClick={loadData}
@@ -155,7 +169,7 @@ export function DiffViewerModal({
             <DiffEditor
               height="100%"
               language={getEditorLanguage(fileName)}
-              theme="vs-dark"
+              theme={appTheme === 'light' ? 'light' : 'vs-dark'}
               original={localContent}
               modified={remoteContent}
               loading={

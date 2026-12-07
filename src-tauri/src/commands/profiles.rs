@@ -1,13 +1,51 @@
 use crate::state::AppState;
 use filepilot_core::db::connection_profiles::{self, ConnectionProfile};
-use filepilot_core::credentials::crypto;
 use tauri::State;
 
-async fn has_master_password(pool: &sqlx::SqlitePool) -> bool {
-    let row = sqlx::query("SELECT value FROM app_settings WHERE key = 'master_password_verify'")
-        .fetch_optional(pool)
-        .await;
-    matches!(row, Ok(Some(_)))
+/// Secrets typed into connection options that must not be stored in the
+/// SQLite database in plain text. They are moved to the keychain instead.
+const SECRET_OPTION_KEYS: &[&str] = &[
+    "private_key",
+    "private_key_passphrase",
+    "jump_password",
+    "jump_private_key",
+    "session_token",
+    "sas_token",
+    "client_secret",
+    "bearer_token",
+];
+
+/// Move secret options into the keychain (`<credential id>#<option>`) and
+/// remember which ones were moved in `secret_options`.
+pub(crate) async fn extract_secret_options(state: &AppState, pool: &sqlx::SqlitePool, profile: &mut ConnectionProfile) -> Result<(), String> {
+    let mut moved: Vec<String> = profile
+        .options
+        .get("secret_options")
+        .map(|s| s.split(',').filter(|k| !k.is_empty()).map(|k| k.to_string()).collect())
+        .unwrap_or_default();
+    for key in SECRET_OPTION_KEYS {
+        if let Some(value) = profile.options.remove(*key) {
+            if value.is_empty() {
+                // An empty value removes a secret saved earlier (e.g. the
+                // key after switching to password login).
+                if let Some(i) = moved.iter().position(|k| k == key) {
+                    moved.remove(i);
+                    let _ = filepilot_core::credentials::delete_credential(&format!("{}#{}", profile.id, key));
+                }
+                continue;
+            }
+            crate::secrets::store_secret(state, pool, &format!("{}#{}", profile.id, key), &value).await?;
+            if !moved.iter().any(|k| k == key) {
+                moved.push(key.to_string());
+            }
+        }
+    }
+    if moved.is_empty() {
+        profile.options.remove("secret_options");
+    } else {
+        profile.options.insert("secret_options".to_string(), moved.join(","));
+    }
+    Ok(())
 }
 
 /// Save a new connection profile.
@@ -19,24 +57,13 @@ pub async fn save_profile(
 ) -> Result<(), String> {
     let pool = state.get_db().await?;
 
-    if let Some(pass) = password {
-        let is_locked = has_master_password(&pool).await;
-        if is_locked {
-            let mp = state.master_password.read().await;
-            if let Some(ref key) = *mp {
-                let encrypted = crypto::encrypt(&pass, key)
-                    .map_err(|e| format!("Failed to encrypt credential: {}", e))?;
-                filepilot_core::credentials::store_credential(&profile.id, &encrypted)
-                    .map_err(|e| e.to_string())?;
-            } else {
-                return Err("Master password locked. Unlock credentials first.".to_string());
-            }
-        } else {
-            filepilot_core::credentials::store_credential(&profile.id, &pass)
-                .map_err(|e| e.to_string())?;
-        }
+    // Never persist a password that the UI may have put in credential_id.
+    profile.credential_id = None;
+    if let Some(pass) = password.filter(|p| !p.is_empty()) {
+        crate::secrets::store_secret(&state, &pool, &profile.id, &pass).await?;
         profile.credential_id = Some(profile.id.clone());
     }
+    extract_secret_options(&state, &pool, &mut profile).await?;
 
     connection_profiles::create_profile(&pool, &profile)
         .await
@@ -61,16 +88,25 @@ pub async fn delete_profile(
     id: String,
 ) -> Result<(), String> {
     let pool = state.get_db().await?;
+    let existing = connection_profiles::get_profile(&pool, &id).await.ok();
     connection_profiles::delete_profile(&pool, &id)
         .await
         .map_err(|e| e.to_string())?;
 
-    // Hygienically delete credential from keyring
-    let _ = filepilot_core::credentials::delete_credential(&id);
+    // Hygienically delete credentials from the keyring
+    let credential_id = existing
+        .as_ref()
+        .and_then(|p| p.credential_id.clone())
+        .unwrap_or_else(|| id.clone());
+    let _ = filepilot_core::credentials::delete_credential(&credential_id);
+    for key in SECRET_OPTION_KEYS {
+        let _ = filepilot_core::credentials::delete_credential(&format!("{}#{}", id, key));
+    }
     Ok(())
 }
 
-/// Update an existing connection profile.
+/// Update an existing connection profile. Without a new password the stored
+/// one is kept.
 #[tauri::command]
 pub async fn update_profile(
     state: State<'_, AppState>,
@@ -78,25 +114,23 @@ pub async fn update_profile(
     password: Option<String>,
 ) -> Result<(), String> {
     let pool = state.get_db().await?;
+    let existing = connection_profiles::get_profile(&pool, &profile.id)
+        .await
+        .map_err(|e| e.to_string())?;
 
-    if let Some(pass) = password {
-        let is_locked = has_master_password(&pool).await;
-        if is_locked {
-            let mp = state.master_password.read().await;
-            if let Some(ref key) = *mp {
-                let encrypted = crypto::encrypt(&pass, key)
-                    .map_err(|e| format!("Failed to encrypt credential: {}", e))?;
-                filepilot_core::credentials::store_credential(&profile.id, &encrypted)
-                    .map_err(|e| e.to_string())?;
-            } else {
-                return Err("Master password locked. Unlock credentials first.".to_string());
-            }
-        } else {
-            filepilot_core::credentials::store_credential(&profile.id, &pass)
-                .map_err(|e| e.to_string())?;
-        }
+    profile.credential_id = existing.credential_id.clone();
+    if let Some(pass) = password.filter(|p| !p.is_empty()) {
+        crate::secrets::store_secret(&state, &pool, &profile.id, &pass).await?;
         profile.credential_id = Some(profile.id.clone());
     }
+    // Keep the record of secrets already moved to the keychain.
+    if let Some(prev) = existing.options.get("secret_options") {
+        profile
+            .options
+            .entry("secret_options".to_string())
+            .or_insert_with(|| prev.clone());
+    }
+    extract_secret_options(&state, &pool, &mut profile).await?;
 
     connection_profiles::update_profile(&pool, &profile)
         .await
@@ -114,27 +148,6 @@ pub async fn duplicate_profile(
         .await
         .map_err(|e| e.to_string())?;
 
-    // Read password of the original profile if present
-    let password = if original.credential_id.is_some() {
-        if let Ok(cred) = filepilot_core::credentials::get_credential(&original.id) {
-            let decrypted = if has_master_password(&pool).await {
-                let mp = state.master_password.read().await;
-                if let Some(ref key) = *mp {
-                    crypto::decrypt(&cred, key).ok()
-                } else {
-                    None
-                }
-            } else {
-                Some(cred)
-            };
-            decrypted
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
     let new_id = uuid::Uuid::new_v4().to_string();
     let mut duplicate = ConnectionProfile {
         id: new_id.clone(),
@@ -151,24 +164,41 @@ pub async fn duplicate_profile(
         updated_at: None,
     };
 
-    if let Some(pass) = password {
-        let is_locked = has_master_password(&pool).await;
-        if is_locked {
-            let mp = state.master_password.read().await;
-            if let Some(ref key) = *mp {
-                if let Ok(encrypted) = crypto::encrypt(&pass, key) {
-                    let _ = filepilot_core::credentials::store_credential(&new_id, &encrypted);
-                }
-            }
-        } else {
-            let _ = filepilot_core::credentials::store_credential(&new_id, &pass);
+    if let Some(ref cred_id) = original.credential_id {
+        if let Some(pass) = crate::secrets::read_stored_secret(&state, &pool, cred_id).await? {
+            crate::secrets::store_secret(&state, &pool, &new_id, &pass).await?;
+            duplicate.credential_id = Some(new_id.clone());
         }
-        duplicate.credential_id = Some(new_id.clone());
+    }
+    for key in SECRET_OPTION_KEYS {
+        if let Some(value) = crate::secrets::read_stored_secret(&state, &pool, &format!("{}#{}", id, key)).await? {
+            crate::secrets::store_secret(&state, &pool, &format!("{}#{}", new_id, key), &value).await?;
+        }
     }
 
     connection_profiles::create_profile(&pool, &duplicate)
         .await
         .map_err(|e| e.to_string())?;
 
+    Ok(())
+}
+
+/// Put secret options of a profile back into an options map before connecting.
+pub async fn hydrate_secret_options(
+    state: &AppState,
+    pool: &sqlx::SqlitePool,
+    profile_id: &str,
+    options: &mut std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    let Some(list) = options.get("secret_options").cloned() else { return Ok(()) };
+    for key in list.split(',').filter(|k| !k.is_empty()) {
+        if options.contains_key(key) {
+            continue;
+        }
+        if let Some(value) = crate::secrets::read_stored_secret(state, pool, &format!("{}#{}", profile_id, key)).await? {
+            options.insert(key.to_string(), value);
+        }
+    }
+    options.remove("secret_options");
     Ok(())
 }

@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
-import { useTransferStore } from '../../stores/transferStore';
+import { useToastStore } from '../../stores/toastStore';
 import * as api from '../../lib/tauri-api';
 import { useModalStore } from '../../stores/modalStore';
 
@@ -34,19 +34,15 @@ export function Toolbar() {
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
   const disconnect = useConnectionStore((s) => s.disconnect);
-  const isOnline = useTransferStore((s) => s.isOnline);
-  const addToOfflineQueue = useTransferStore((s) => s.addToOfflineQueue);
+  const leftConnectionId = useFileSystemStore((s) => s.leftConnectionId);
   const { confirm, prompt } = useModalStore();
+  const notify = useToastStore.getState().addToast;
 
   const getFilename = (path: string) => path.split(/[/\\]/).pop() || '';
 
-  const joinPath = (dir: string, name: string, isLocal: boolean) => {
-    const isWindows = isLocal && (dir.includes('\\') || (typeof navigator !== 'undefined' && navigator.userAgent.includes('Windows')));
-    if (isWindows) {
-      return dir.endsWith('\\') ? dir + name : dir + '\\' + name;
-    }
-    return dir.endsWith('/') ? dir + name : dir + '/' + name;
-  };
+  /** Connection behind a pane: the left pane may be local or a server. */
+  const paneConnId = (pane: 'local' | 'remote') =>
+    pane === 'local' ? (leftConnectionId || 'local') : (activeConnection?.connection_id || '');
 
   const handleRefresh = () => {
     if (activePane === 'local') {
@@ -56,130 +52,68 @@ export function Toolbar() {
     }
   };
 
-  const handleUpload = async () => {
+  // DualPaneView owns transfers: it resolves name conflicts and queues the
+  // work for later when offline.
+  const queueTransfer = (isUpload: boolean) => {
     if (!activeConnection) return;
-    try {
-      const filesToTransfer = [];
-      const offlineFiles = [];
-
-      for (const lp of selectedLocalPaths) {
-        const name = getFilename(lp);
-        const rp = joinPath(remotePath, name, false);
-        if (isOnline) {
-          const entry = localEntries.find(e => e.path === lp);
-          filesToTransfer.push({
-            name,
-            path: lp,
-            size: entry?.size || 0
-          });
-        } else {
-          offlineFiles.push({ lp, rp });
-        }
-      }
-
-      if (offlineFiles.length > 0) {
-        for (const item of offlineFiles) {
-          addToOfflineQueue(true, item.lp, item.rp, activeConnection.connection_id);
-        }
-        alert('File pilot is offline. Upload queued in offline sync queue.');
-      }
-
-      if (filesToTransfer.length > 0) {
-        window.dispatchEvent(new CustomEvent('trigger-transfer-queue', {
-          detail: { isUpload: true, files: filesToTransfer }
-        }));
-      }
-    } catch (err) {
-      alert('Upload failed: ' + err);
-    }
-  };
-
-  const handleDownload = async () => {
-    if (!activeConnection) return;
-    try {
-      const filesToTransfer = [];
-      const offlineFiles = [];
-
-      for (const rp of selectedRemotePaths) {
-        const name = getFilename(rp);
-        const lp = joinPath(localPath, name, true);
-        if (isOnline) {
-          const entry = remoteEntries.find(e => e.path === rp);
-          filesToTransfer.push({
-            name,
-            path: rp,
-            size: entry?.size || 0
-          });
-        } else {
-          offlineFiles.push({ lp, rp });
-        }
-      }
-
-      if (offlineFiles.length > 0) {
-        for (const item of offlineFiles) {
-          addToOfflineQueue(false, item.lp, item.rp, activeConnection.connection_id);
-        }
-        alert('File pilot is offline. Download queued in offline sync queue.');
-      }
-
-      if (filesToTransfer.length > 0) {
-        window.dispatchEvent(new CustomEvent('trigger-transfer-queue', {
-          detail: { isUpload: false, files: filesToTransfer }
-        }));
-      }
-    } catch (err) {
-      alert('Download failed: ' + err);
-    }
+    const paths = isUpload ? selectedLocalPaths : selectedRemotePaths;
+    const entries = isUpload ? localEntries : remoteEntries;
+    const files = Array.from(paths).map((p) => ({
+      name: getFilename(p),
+      path: p,
+      size: entries.find((e) => e.path === p)?.size || 0,
+    }));
+    if (files.length === 0) return;
+    window.dispatchEvent(new CustomEvent('trigger-transfer-queue', { detail: { isUpload, files } }));
   };
 
   const handleNewFolder = async () => {
+    const connId = paneConnId(activePane);
+    if (!connId) return;
     const name = await prompt('New Folder', 'Enter new folder name:');
     if (!name) return;
     try {
-      const connId = activePane === 'local' ? 'local' : (activeConnection?.connection_id || '');
-      if (!connId) return;
       await createDirectory(connId, name);
     } catch (err) {
-      alert('Failed to create folder: ' + err);
+      notify('Failed to create folder: ' + err, 'error', 8000);
     }
   };
 
   const handleFetchUrl = async () => {
+    const connId = paneConnId(activePane);
+    if (!connId) {
+      notify('Connect the active pane to a server first.', 'warning');
+      return;
+    }
     const url = await prompt('Direct URL Download', 'Enter Web URL to download directly into current active directory:');
     if (!url) return;
-    
-    const isLocal = activePane === 'local';
-    const destPath = isLocal ? localPath : remotePath;
-    const destConnectionId = isLocal ? null : (activeConnection?.connection_id || null);
-    
+
+    const isLeft = activePane === 'local';
+    const destPath = isLeft ? localPath : remotePath;
+
     try {
-      alert(`Fetching ${url} directly to active directory...`);
-      await api.downloadUrlToPath(url, destConnectionId, destPath);
-      alert('URL download completed successfully!');
-      if (isLocal) {
-        refreshLocal();
-      } else if (activeConnection) {
-        refreshRemote(activeConnection.connection_id);
-      }
+      notify(`Downloading ${url}…`, 'info', 3000);
+      await api.downloadUrlToPath(url, connId === 'local' ? null : connId, destPath);
+      notify('Download complete.', 'success');
+      if (isLeft) refreshLocal();
+      else refreshRemote(connId);
     } catch (err) {
-      alert('Failed to download URL: ' + err);
+      notify('Failed to download URL: ' + err, 'error', 10000);
     }
   };
 
   const handleDelete = async () => {
-    const isLocal = activePane === 'local';
-    const paths = isLocal ? selectedLocalPaths : selectedRemotePaths;
-    if (paths.size === 0) return;
+    const paths = activePane === 'local' ? selectedLocalPaths : selectedRemotePaths;
+    const connId = paneConnId(activePane);
+    if (paths.size === 0 || !connId) return;
 
     const confirmMsg = `Are you sure you want to delete ${paths.size} item(s)?`;
     if (!await confirm('Delete Confirmation', confirmMsg)) return;
 
     try {
-      const connId = isLocal ? 'local' : (activeConnection?.connection_id || '');
-      if (!connId) return;
       await deleteSelected(connId);
     } catch (err) {
-      alert('Delete failed: ' + err);
+      notify(err instanceof Error ? err.message : 'Delete failed: ' + err, 'error', 10000);
     }
   };
 
@@ -228,13 +162,13 @@ export function Toolbar() {
       <ToolbarButton
         icon={Upload}
         label="Upload"
-        onClick={handleUpload}
+        onClick={() => queueTransfer(true)}
         disabled={!activeConnection || selectedLocalPaths.size === 0}
       />
       <ToolbarButton
         icon={Download}
         label="Download"
-        onClick={handleDownload}
+        onClick={() => queueTransfer(false)}
         disabled={!activeConnection || selectedRemotePaths.size === 0}
       />
 
@@ -260,7 +194,7 @@ export function Toolbar() {
       {activeConnection && (
         <div className="flex items-center gap-2.5 px-3 py-1 rounded-full bg-surface-2 border border-brand-500 shadow-[0_0_8px_rgba(0,184,87,0.25)] animate-fade-in shrink-0 select-none">
           <div className="w-1.5 h-1.5 rounded-full bg-[#00b857] animate-pulse shadow-sm shadow-[#00b857]/50" />
-          <span className="text-[10px] font-bold uppercase tracking-wider font-mono">
+          <span className="text-[11px] font-bold uppercase tracking-wider font-mono">
             <span className="text-brand-400 font-extrabold">{activeConnection.protocol}</span>
             <span className="text-text-muted mx-1">://</span>
             <span className="text-text-primary font-semibold">{activeConnection.host}</span>
@@ -272,7 +206,7 @@ export function Toolbar() {
                 disconnect();
               }
             }}
-            className="text-[9px] font-bold text-white px-2.5 py-0.5 rounded bg-red-600 hover:bg-red-500 transition-all cursor-pointer ml-1.5 shadow-md shadow-red-600/15 active:scale-95 border-none"
+            className="text-[11px] font-bold text-white px-2.5 py-0.5 rounded bg-red-600 hover:bg-red-500 transition-all cursor-pointer ml-1.5 shadow-md shadow-red-600/15 active:scale-95 border-none"
           >
             Disconnect
           </button>
@@ -303,7 +237,7 @@ function ToolbarButton({
       onClick={onClick}
       disabled={disabled}
       title={label}
-      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold border border-transparent cursor-pointer
+      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-transparent cursor-pointer
                   transition-all duration-100 active:scale-95
                   disabled:opacity-30 disabled:pointer-events-none disabled:active:scale-100
                   ${active

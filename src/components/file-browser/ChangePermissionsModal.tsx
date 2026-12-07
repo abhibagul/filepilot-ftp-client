@@ -24,34 +24,34 @@ interface PermSet {
 }
 
 function parsePermissionsToState(perms: string): PermSet {
-  // Check if it is a standard Unix format (like -rwxr-xr-x or drwxr-xr-x)
-  const clean = perms.startsWith('d') || perms.startsWith('l') || perms.startsWith('-') ? perms.slice(1) : perms;
-  
-  if (clean.length === 9) {
+  const p = perms.trim();
+
+  // Numeric mode, e.g. "755" or "0644" (some servers report it this way).
+  if (/^[0-7]{3,4}$/.test(p)) {
+    const digits = p.slice(-3).split('').map(Number);
+    const group = (d: number): PermGroup => ({ read: (d & 4) !== 0, write: (d & 2) !== 0, execute: (d & 1) !== 0 });
+    return { owner: group(digits[0]), group: group(digits[1]), others: group(digits[2]) };
+  }
+
+  // Symbolic mode: "-rwxr-xr-x", "drwxr-xr-x." (SELinux), "-rw-r--r--+"
+  // (ACL), or just "rwxr-xr-x". s/S/t/T replace x for setuid/setgid/sticky.
+  const sym = /^[-dlbcps]?([-r][-w][-xsStT][-r][-w][-xsStT][-r][-w][-xsStT])/.exec(p);
+  if (sym) {
+    const c = sym[1];
+    const x = (ch: string) => ch === 'x' || ch === 's' || ch === 't';
     return {
-      owner: {
-        read: clean[0] === 'r',
-        write: clean[1] === 'w',
-        execute: clean[2] === 'x',
-      },
-      group: {
-        read: clean[3] === 'r',
-        write: clean[4] === 'w',
-        execute: clean[5] === 'x',
-      },
-      others: {
-        read: clean[6] === 'r',
-        write: clean[7] === 'w',
-        execute: clean[8] === 'x',
-      },
+      owner: { read: c[0] === 'r', write: c[1] === 'w', execute: x(c[2]) },
+      group: { read: c[3] === 'r', write: c[4] === 'w', execute: x(c[5]) },
+      others: { read: c[6] === 'r', write: c[7] === 'w', execute: x(c[8]) },
     };
   }
 
-  // Fallback default: rw-r--r-- (644)
+  // Unknown: rw-r--r-- (644) for files, rwxr-xr-x (755) for folders.
+  const isDir = p.startsWith('d');
   return {
-    owner: { read: true, write: true, execute: false },
-    group: { read: true, write: false, execute: false },
-    others: { read: true, write: false, execute: false },
+    owner: { read: true, write: true, execute: isDir },
+    group: { read: true, write: false, execute: isDir },
+    others: { read: true, write: false, execute: isDir },
   };
 }
 
@@ -73,7 +73,7 @@ export function ChangePermissionsModal({
   entry,
   onSuccess,
 }: ChangePermissionsModalProps) {
-  const [permsState, setPermsState] = useState<PermSet>(() => parsePermissionsToState(entry.permissions || ''));
+  const [permsState, setPermsState] = useState<PermSet>(() => parsePermissionsToState(entry.permissions || (entry.entry_type === 'directory' ? 'd' : '')));
   const [preset, setPreset] = useState<string>('custom');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -130,7 +130,7 @@ export function ChangePermissionsModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
       <div className="relative w-full max-w-sm bg-surface-1 border border-border text-text-primary rounded-xl shadow-2xl overflow-hidden animate-scale-in text-xs select-none">
         
         {/* Header */}
@@ -139,7 +139,7 @@ export function ChangePermissionsModal({
             <ShieldCheck size={16} className="text-brand-500" />
             <span>Change Permissions</span>
           </div>
-          <button
+          <button aria-label="Close"
             type="button"
             onClick={onClose}
             className="p-1 rounded-lg hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
@@ -151,20 +151,20 @@ export function ChangePermissionsModal({
         {/* Content */}
         <div className="p-5 flex flex-col gap-4 text-left">
           <div className="bg-surface-2 border border-border p-2.5 rounded-lg flex flex-col gap-0.5">
-            <span className="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Target File</span>
+            <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Target File</span>
             <span className="font-bold text-text-primary truncate">{entry.name}</span>
-            <span className="text-[9px] text-text-muted font-mono truncate">{entry.path}</span>
+            <span className="text-[11px] text-text-muted font-mono truncate">{entry.path}</span>
           </div>
 
           {error && (
-            <div className="text-red-600 dark:text-red-400 font-semibold text-[10px] p-2 bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-900/50 rounded-lg">
+            <div className="text-red-600 dark:text-red-400 font-semibold text-[11px] p-2 bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-900/50 rounded-lg">
               {error}
             </div>
           )}
 
           {/* Preset Selector */}
           <div className="flex flex-col gap-1.5">
-            <span className="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Preset Access Levels</span>
+            <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Preset Access Levels</span>
             <select
               value={preset}
               onChange={(e) => setPreset(e.target.value)}
@@ -179,9 +179,9 @@ export function ChangePermissionsModal({
 
           {/* Permissions Grid */}
           <div className="flex flex-col gap-2">
-            <span className="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Access Details Grid</span>
+            <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Access Details Grid</span>
             <div className="border border-border rounded-lg overflow-hidden bg-surface-2/50">
-              <div className="grid grid-cols-4 bg-surface-2 py-1.5 border-b border-border text-center font-bold text-text-secondary text-[9px] uppercase tracking-wider">
+              <div className="grid grid-cols-4 bg-surface-2 py-1.5 border-b border-border text-center font-bold text-text-secondary text-[11px] uppercase tracking-wider">
                 <div>Permission</div>
                 <div>Owner</div>
                 <div>Group</div>
@@ -261,7 +261,7 @@ export function ChangePermissionsModal({
 
           {/* Octal Value Display */}
           <div className="flex items-center justify-between border-t border-border pt-3 select-none">
-            <span className="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Computed Unix Mode</span>
+            <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Computed Unix Mode</span>
             <span className="px-2 py-0.5 rounded bg-brand-500/10 text-brand-500 font-mono font-bold">
               {octal}
             </span>

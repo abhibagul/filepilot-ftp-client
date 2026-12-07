@@ -44,7 +44,7 @@ export function ToastContainer() {
           <div className="flex-1 text-[11px] font-semibold text-[#f9fbfa] leading-snug font-sans">
             {toast.message}
           </div>
-          <button
+          <button aria-label="Dismiss notification"
             onClick={() => removeToast(toast.id)}
             className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition-colors border-none bg-transparent cursor-pointer shrink-0"
           >

@@ -1,9 +1,8 @@
 use filepilot_core::provider::TransferProvider;
-use filepilot_core::transfer::TransferController;
+use filepilot_core::transfer::{RateLimiter, TransferController};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 use tokio::sync::RwLock;
 
 /// Details of an active remote connection.
@@ -45,8 +44,9 @@ pub struct AppState {
     pub db: Arc<RwLock<Option<SqlitePool>>>,
     /// Active transfer controllers, keyed by transfer ID. Shared Arc.
     pub transfer_controllers: Arc<RwLock<HashMap<String, Arc<TransferController>>>>,
-    /// Global speed limit in bytes per second. Shared Arc.
-    pub global_speed_limit: Arc<AtomicU64>,
+    /// App-wide bandwidth limit (global cap and time-of-day window),
+    /// shared by every running transfer.
+    pub global_limiter: Arc<RateLimiter>,
     /// In-memory master password for encrypting/decrypting profile credentials.
     pub master_password: Arc<RwLock<Option<String>>>,
     /// Active SSH sessions, keyed by "username@host:port".
@@ -65,7 +65,7 @@ impl AppState {
             connections: Arc::new(RwLock::new(HashMap::new())),
             db: Arc::new(RwLock::new(None)),
             transfer_controllers: Arc::new(RwLock::new(HashMap::new())),
-            global_speed_limit: Arc::new(AtomicU64::new(0)),
+            global_limiter: Arc::new(RateLimiter::new(0)),
             master_password: Arc::new(RwLock::new(None)),
             ssh_sessions: Arc::new(RwLock::new(HashMap::new())),
             ssh_pty_sessions: Arc::new(RwLock::new(HashMap::new())),

@@ -2,6 +2,8 @@ mod commands;
 mod state;
 pub mod logger;
 mod scheduler;
+mod secrets;
+mod shell;
 
 use state::AppState;
 use tauri::{Emitter, Manager};
@@ -42,15 +44,24 @@ pub fn run() {
             commands::file_ops::search_files,
             commands::file_ops::copy_local_files,
             commands::file_ops::download_url_to_path,
+            commands::file_ops::local_file_sha256,
+            commands::file_ops::generate_share_link,
+            commands::dropped::stage_dropped_chunk,
+            commands::dropped::stage_dropped_dir,
+            commands::dropped::staged_drop_path,
             // Transfer commands
             commands::transfer::upload_file,
             commands::transfer::download_file,
             commands::transfer::migrate_folders,
+            commands::transfer::preview_migration,
+            commands::site_import::export_registry_sessions,
             commands::transfer::pause_transfer,
             commands::transfer::resume_transfer,
             commands::transfer::cancel_transfer,
             commands::transfer::set_transfer_speed_limit,
             commands::transfer::set_global_speed_limit,
+            commands::transfer::get_global_speed_limit,
+            commands::transfer::reload_bandwidth_settings,
             commands::transfer::export_transfer_audit_log,
             // Profile commands
             commands::profiles::save_profile,
@@ -64,12 +75,20 @@ pub fn run() {
             commands::security::unlock_credentials,
             commands::security::lock_credentials,
             commands::security::is_credentials_unlocked,
+            commands::security::forget_host_key,
+            commands::security::list_known_hosts,
+            // Cloud drive sign-in
+            commands::oauth::oauth_sign_in,
+            commands::oauth::oauth_cancel_sign_in,
+            commands::oauth::get_oauth_clients,
+            commands::oauth::save_oauth_client,
             // Settings commands
             commands::settings::get_app_info,
             commands::settings::save_setting,
             commands::settings::test_webhook_notification,
             commands::settings::get_setting,
             commands::settings::fetch_vault_profiles,
+            commands::settings::test_vault_connection,
             commands::settings::toggle_devtools,
             // Queue XML commands
             commands::queue::export_queue_to_xml,
@@ -79,6 +98,11 @@ pub fn run() {
             commands::scheduler::create_sync_job,
             commands::scheduler::delete_sync_job,
             commands::scheduler::toggle_sync_job,
+            commands::scheduler::update_sync_job,
+            commands::scheduler::run_sync_job_now,
+            commands::scheduler::cancel_sync_job,
+            commands::scheduler::running_sync_jobs,
+            commands::scheduler::preview_schedule,
             // Security sync commands
             commands::security_sync::export_encrypted_profiles,
             commands::security_sync::import_encrypted_profiles,
@@ -94,6 +118,7 @@ pub fn run() {
             commands::crypto::encrypt_file,
             commands::crypto::decrypt_file,
             commands::sync::compare_directories,
+            commands::sync::record_synced_files,
             commands::sync::get_unresolved_conflicts,
             commands::sync::resolve_conflict,
             commands::archive::compress_local,
@@ -111,6 +136,8 @@ pub fn run() {
             commands::plugin::plugin_push_chunk,
             commands::plugin::plugin_close_stream,
             commands::plugin::select_and_install_plugin,
+            commands::plugin::fetch_plugin_registry,
+            commands::plugin::install_plugin_from_url,
             close_splashscreen,
         ])
         .setup(|app| {
@@ -119,6 +146,12 @@ pub fn run() {
             // Set up Plugin Bridge
             let bridge = std::sync::Arc::new(commands::plugin::TauriPluginBridge::new(app_handle.clone()));
             filepilot_core::provider::plugin::set_plugin_bridge(bridge);
+
+            // Remove files staged for OS drops by earlier runs.
+            std::thread::spawn(|| commands::dropped::cleanup_stale(std::time::Duration::from_secs(24 * 3600)));
+
+            // Persist refresh tokens that cloud drives rotate.
+            commands::oauth::install_rotation_hook(app_handle.clone());
 
             // Initialize database in background
             tauri::async_runtime::spawn(async move {
@@ -137,6 +170,7 @@ pub fn run() {
                         let state = app_handle.state::<AppState>();
                         state.set_db(pool).await;
                         tracing::info!("Database initialized at {:?}", db_path);
+                        crate::commands::transfer::load_bandwidth_settings(&state).await;
                         
                         emit_splash_status(&app_handle, 80, "Starting background scheduler...");
                         let state_clone = state.inner().clone();
