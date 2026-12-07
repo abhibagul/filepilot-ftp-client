@@ -85,7 +85,12 @@ jobs:
         with:
           tagName: app-v__VERSION__
           releaseName: 'FilePilot v__VERSION__'
-          releaseBody: 'See the assets below to download and install FilePilot.'
+          releaseBody: |
+            Download the installer for your system from the assets below. Installed copies of FilePilot update themselves.
+
+            **Windows:** the installer is not code-signed yet, so Windows may show "Windows protected your PC". Choose **More info → Run anyway**.
+
+            [Code signing policy](https://github.com/abhibagul/filepilot-ftp-client#-code-signing-policy) · [Privacy](https://github.com/abhibagul/filepilot-ftp-client#-privacy) · [License (MIT)](https://github.com/abhibagul/filepilot-ftp-client/blob/main/LICENSE)
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

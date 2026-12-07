@@ -6,6 +6,12 @@
 
 FilePilot is a modern, high-performance desktop file transfer client and CLI suite. Built on Tauri, React, and Rust, FilePilot delivers a secure and responsive split-pane file transfer experience for SFTP, FTP, FTPS, WebDAV, all major cloud object stores, and Google Drive, Dropbox and OneDrive.
 
+## ⬇️ Download
+
+Get the installer for Windows, macOS or Linux from the [latest release](https://github.com/abhibagul/filepilot-ftp-client/releases/latest). Once installed, FilePilot updates itself.
+
+On Windows, a "Windows protected your PC" message can appear because the installer is not code-signed yet (see the [code signing policy](#-code-signing-policy)). Choose **More info → Run anyway** to install. To remove FilePilot, use *Settings → Apps* on Windows, delete it from *Applications* on macOS, or remove the package on Linux.
+
 ---
 
 ## ✨ Features
@@ -120,3 +126,28 @@ FilePilot supports syncing connection profiles directly from your organization's
 2. Enter the host URL pointing to your deployment of the [FilePilot Enterprise Vault](https://github.com/abhibagul/filepilot-enterprise-vault).
 3. Provide your secure authentication token.
 4. Click **Sync Profiles Now** to update your connection bookmarks dynamically.
+
+---
+
+## 🔐 Privacy
+
+FilePilot does not collect or send usage data, analytics or crash reports. It connects only to:
+
+* **The servers and cloud accounts you add**, and the Enterprise Vault, webhooks or plugins you set up.
+* **GitHub, to check for updates**: shortly after start and then twice a day it downloads the release information file of this repository. Nothing about you or your files is sent; like any web request, GitHub sees your IP address. Turn it off in *Settings → About → Check for updates automatically*.
+* **GitHub, for the plugin catalogue**: only when you open *Settings → Plugins → Marketplace*.
+
+Logs and diagnostics stay on your computer; *Copy diagnostics* only copies them to your clipboard, with passwords and tokens removed. Plugins you install may connect elsewhere only if they ask for the **network** permission, which is shown before installing.
+
+## ✍️ Code signing policy
+
+Windows releases will be signed once the application to SignPath Foundation is approved. Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+* Committers and reviewers: [abhibagul](https://github.com/abhibagul) (repository owner). Pull requests from anyone else are reviewed by the owner before merging.
+* Approvers: [abhibagul](https://github.com/abhibagul). Every release is approved by hand before it is signed.
+
+Only installers built by this repository's GitHub Actions workflow from its own source code are signed. See [Privacy](#-privacy) for what FilePilot sends over the network.
+
+## 📄 License
+
+FilePilot is released under the [MIT License](LICENSE).

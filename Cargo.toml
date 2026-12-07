@@ -5,9 +5,11 @@ members = ["core", "src-tauri", "cli"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["FilePilot Team"]
+license = "MIT"
+repository = "https://github.com/abhibagul/filepilot-ftp-client"
 
 [workspace.dependencies]
 # Async runtime

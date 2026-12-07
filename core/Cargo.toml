@@ -3,6 +3,8 @@ name = "filepilot-core"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Core transfer engine for FilePilot — protocol providers, transfer queue, sync engine"
 
 [dependencies]

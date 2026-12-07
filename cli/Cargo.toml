@@ -3,6 +3,8 @@ name = "filepilot-cli"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "FilePilot CLI companion — shares core engine with the GUI app"
 
 [[bin]]
