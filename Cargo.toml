@@ -5,7 +5,7 @@ members = ["core", "src-tauri", "cli"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 authors = ["FilePilot Team"]
 
