@@ -230,6 +230,13 @@ impl Drop for RunningGuard {
 /// Start a run of `job` in the background. Returns the transfer id it runs
 /// under (cancel or pause it like any transfer).
 pub async fn start_job(state: AppState, app_handle: tauri::AppHandle, job: SyncJob) -> Result<String, String> {
+    start_job_with(state, app_handle, job, true).await
+}
+
+/// Like [`start_job`]; `saved` is false for a sync a workflow runs, which has
+/// no row in `sync_jobs` and sends no job webhook (the workflow has its own
+/// steps for that).
+pub async fn start_job_with(state: AppState, app_handle: tauri::AppHandle, job: SyncJob, saved: bool) -> Result<String, String> {
     let transfer_id = uuid::Uuid::new_v4().to_string();
     {
         let mut running = running_jobs().lock().unwrap_or_else(|e| e.into_inner());
@@ -242,16 +249,18 @@ pub async fn start_job(state: AppState, app_handle: tauri::AppHandle, job: SyncJ
 
     // Record the start now, so the next tick does not start it again.
     let pool = state.get_db().await?;
-    let _ = sqlx::query("UPDATE sync_jobs SET last_run = ? WHERE id = ?")
-        .bind(Utc::now().to_rfc3339())
-        .bind(&job.id)
-        .execute(&pool)
-        .await;
+    if saved {
+        let _ = sqlx::query("UPDATE sync_jobs SET last_run = ? WHERE id = ?")
+            .bind(Utc::now().to_rfc3339())
+            .bind(&job.id)
+            .execute(&pool)
+            .await;
+    }
 
     let id = transfer_id.clone();
     tokio::spawn(async move {
         let _guard = guard;
-        execute_sync_job(job, state, app_handle, id).await;
+        execute_sync_job(job, state, app_handle, id, saved).await;
     });
     Ok(transfer_id)
 }
@@ -370,7 +379,7 @@ pub struct JobFinished {
     pub conflicts: usize,
 }
 
-async fn execute_sync_job(job: SyncJob, state: AppState, app_handle: tauri::AppHandle, transfer_id: String) {
+async fn execute_sync_job(job: SyncJob, state: AppState, app_handle: tauri::AppHandle, transfer_id: String, saved: bool) {
     let Ok(pool) = state.get_db().await else { return };
     let started = std::time::Instant::now();
     let started_at = Utc::now().to_rfc3339();
@@ -505,13 +514,15 @@ async fn execute_sync_job(job: SyncJob, state: AppState, app_handle: tauri::AppH
     }
 
     let duration_ms = started.elapsed().as_millis() as i64;
-    let _ = sqlx::query("UPDATE sync_jobs SET last_status = ?, last_message = ?, last_duration_ms = ? WHERE id = ?")
-        .bind(status)
-        .bind(&message)
-        .bind(duration_ms)
-        .bind(&job.id)
-        .execute(&pool)
-        .await;
+    if saved {
+        let _ = sqlx::query("UPDATE sync_jobs SET last_status = ?, last_message = ?, last_duration_ms = ? WHERE id = ?")
+            .bind(status)
+            .bind(&message)
+            .bind(duration_ms)
+            .bind(&job.id)
+            .execute(&pool)
+            .await;
+    }
     let history_status = match status {
         "success" => "completed",
         "cancelled" => "cancelled",
@@ -526,7 +537,7 @@ async fn execute_sync_job(job: SyncJob, state: AppState, app_handle: tauri::AppH
         .await;
 
     info!("Scheduled job '{}' finished: {} ({})", job.name, status, message);
-    if status != "cancelled" {
+    if saved && status != "cancelled" {
         let icon = if status == "success" { "✅" } else { "❌" };
         let _ = crate::commands::settings::send_webhook_notification(
             &pool,

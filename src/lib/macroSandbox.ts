@@ -10,6 +10,10 @@ import { useAlertStore } from '../stores/alertStore';
 import { useConnectionStore } from '../stores/connectionStore';
 import { waitForTransfer } from '../stores/transferStore';
 import { FP_CALL_NAMES } from './fpApi';
+import { wildcardToRegExp } from './automationRules';
+import { notifyDesktop } from './notifications';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 /** What happened, for scripts run by an automation (`fp.event`). */
 export interface AutomationContext {
@@ -73,10 +77,59 @@ export async function resolveConnection(where: unknown, log?: (line: string) => 
   return connectionId;
 }
 
+/**
+ * The saved connection a script means, for work that opens its own
+ * connection (sync): null for this computer, else a profile id.
+ */
+export function resolveProfile(where: unknown): string | null {
+  if (where === null || where === undefined || where === '' || where === 'local') return null;
+  if (typeof where !== 'string') throw new Error(`Expected a connection name, got ${JSON.stringify(where)}`);
+  const store = useConnectionStore.getState();
+  const session = store.sessions[where];
+  if (session?.profileId) return session.profileId;
+  const wanted = where.trim().toLowerCase();
+  const profile =
+    store.profiles.find((p) => p.id === where) ?? store.profiles.find((p) => p.name.trim().toLowerCase() === wanted);
+  if (!profile) throw new Error(`No saved connection named '${where}'.`);
+  return profile.id;
+}
+
+export interface FindOptions {
+  /** Name patterns, e.g. "*.csv, *.tsv" (default: everything). */
+  pattern?: string;
+  /** 'files' (default), 'folders' or 'both'. */
+  what?: 'files' | 'folders' | 'both';
+  /** Look in subfolders too. */
+  recursive?: boolean;
+  /** Only items last changed more than this many days ago. */
+  olderThanDays?: number;
+  /** Only items changed in the last this many days. */
+  newerThanDays?: number;
+  minBytes?: number;
+  maxBytes?: number;
+}
+
+/** Folders and entries `find` looks at, at most. */
+const FIND_MAX_FOLDERS = 2000;
+const FIND_MAX_RESULTS = 10000;
+
+/** The parent folder and name of a path. */
+function splitPath(path: string): { parent: string; name: string } {
+  const trimmed = path.replace(/[/\\]+$/, '') || path;
+  const sep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  let parent = sep > 0 ? trimmed.slice(0, sep) : sep === 0 ? '/' : '.';
+  if (/^[a-zA-Z]:$/.test(parent)) parent += '\\';
+  return { parent, name: trimmed.slice(sep + 1) };
+}
+
 /** How a place reads in the log: "Shop server:/var/www" or "C:\\Reports". */
 function placeName(connId: string, path: string): string {
   if (connId === 'local') return path;
   const store = useConnectionStore.getState();
+  if (connId.startsWith('profile:')) {
+    const profile = store.profiles.find((p) => p.id === connId.slice(8));
+    return `${profile?.name ?? 'a deleted connection'}:${path}`;
+  }
   const session = store.sessions[connId];
   const name = store.profiles.find((p) => p.id === session?.profileId)?.name ?? session?.info.host ?? connId;
   return `${name}:${path}`;
@@ -221,6 +274,196 @@ export function createApi(log: (line: string) => void, testRun = false) {
     /** Show a notification in the app. */
     toast: (message: string, type: 'info' | 'success' | 'warning' | 'error' = 'info') => {
       useAlertStore.getState().addAlert(String(message), type);
+      return true;
+    },
+
+    /** The file or folder at a path, or null if there is none. */
+    stat: async (where: unknown, path: string) => {
+      const c = await resolve(where);
+      const { parent, name } = splitPath(path);
+      const listing = c === 'local' ? await api.listLocalDirectory(parent) : await api.listDirectory(c, parent);
+      const entry = listing.entries.find((e) => e.path !== 'PARENT_DIR' && (e.name === name || e.path === path));
+      return entry ? toEntry(entry) : null;
+    },
+
+    exists: async (where: unknown, path: string) => {
+      try {
+        const c = await resolve(where);
+        const { parent, name } = splitPath(path);
+        const listing = c === 'local' ? await api.listLocalDirectory(parent) : await api.listDirectory(c, parent);
+        return listing.entries.some((e) => e.path !== 'PARENT_DIR' && (e.name === name || e.path === path));
+      } catch (err) {
+        // A missing parent folder means it doesn't exist; anything else
+        // (no connection) is a real problem.
+        if (/not found|no such|cannot find|does not exist|not exist/i.test(String(err))) return false;
+        throw err;
+      }
+    },
+
+    /** Files (and/or folders) in a folder that match, newest first. */
+    find: async (where: unknown, folder: string, options: FindOptions = {}) => {
+      const c = await resolve(where);
+      const patterns = (options.pattern ?? '')
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .map(wildcardToRegExp);
+      const what = options.what ?? 'files';
+      const now = Date.now();
+      const day = 86_400_000;
+      const results: ReturnType<typeof toEntry>[] = [];
+      const queue = [folder];
+      let folders = 0;
+      while (queue.length > 0) {
+        const dir = queue.shift()!;
+        if (++folders > FIND_MAX_FOLDERS) {
+          log(`Stopped looking after ${FIND_MAX_FOLDERS} folders`);
+          break;
+        }
+        const listing = c === 'local' ? await api.listLocalDirectory(dir) : await api.listDirectory(c, dir);
+        for (const raw of listing.entries) {
+          if (raw.path === 'PARENT_DIR' || raw.name === '.' || raw.name === '..') continue;
+          const e = toEntry(raw);
+          if (e.isDir && options.recursive) queue.push(e.path);
+          if (e.isDir ? what === 'files' : what === 'folders') continue;
+          if (patterns.length && !patterns.some((re) => re.test(e.name))) continue;
+          const modified = e.modified ? new Date(e.modified).getTime() : NaN;
+          if (options.olderThanDays !== undefined && !(modified < now - options.olderThanDays * day)) continue;
+          if (options.newerThanDays !== undefined && !(modified >= now - options.newerThanDays * day)) continue;
+          if (options.minBytes !== undefined && e.size < options.minBytes) continue;
+          if (options.maxBytes !== undefined && e.size > options.maxBytes) continue;
+          results.push(e);
+          if (results.length >= FIND_MAX_RESULTS) break;
+        }
+        if (results.length >= FIND_MAX_RESULTS) break;
+      }
+      const time = (e: { modified: string | null }) => (e.modified ? new Date(e.modified).getTime() : 0);
+      return results.sort((a, b) => time(b) - time(a));
+    },
+
+    /** Keep the newest `count` items of a folder (that match) and delete the rest. Returns what was deleted. */
+    keepNewest: async (where: unknown, folder: string, count: number, options: FindOptions = {}) => {
+      const c = await resolve(where);
+      const items = await createApi(log, testRun).find(c, folder, { what: 'both', ...options, recursive: false });
+      const keep = Math.max(0, Math.floor(Number(count) || 0));
+      const extra = items.slice(keep);
+      if (extra.length === 0) {
+        log(`${items.length} item(s) in ${placeName(c, folder)}: nothing to delete`);
+        return [];
+      }
+      for (const e of extra) {
+        if (testRun) wouldDo(`delete ${placeName(c, e.path)} (keeping the newest ${keep})`);
+        else {
+          log(`Deleting ${placeName(c, e.path)} (keeping the newest ${keep})`);
+          await api.deleteEntry(c, e.path, e.isDir);
+        }
+      }
+      return extra.map((e) => e.path);
+    },
+
+    /**
+     * Copy only new and changed files from one folder to another, with the
+     * scheduled jobs' engine. Resolves when done: { status, message }.
+     */
+    sync: async (from: unknown, fromPath: string, to: unknown, toPath: string, options: { exclude?: string[]; name?: string } = {}) => {
+      const srcProfile = resolveProfile(from);
+      const destProfile = resolveProfile(to);
+      const label = (p: string | null, path: string) => placeName(p === null ? 'local' : `profile:${p}`, path);
+      if (testRun) {
+        // The preview needs open connections.
+        const [src, dest] = [await resolve(from), await resolve(to)];
+        const preview = await api.previewMigration(transferId(src), fromPath, transferId(dest), toPath, true, options.exclude ?? []);
+        wouldDo(
+          `sync ${placeName(src, fromPath)} → ${placeName(dest, toPath)}: copy ${preview.to_copy} of ${preview.files} file(s), ${preview.unchanged} unchanged`
+        );
+        return { status: 'success', message: `Would copy ${preview.to_copy} file(s)` };
+      }
+      log(`Syncing ${label(srcProfile, fromPath)} → ${label(destProfile, toPath)}`);
+      let unlisten: (() => void) | undefined;
+      const finished = new Promise<{ status: string; message: string }>((resolveDone) => {
+        void listen<{ job_id: string; status: string; message: string }>('sync-job-finished', (e) => {
+          if (e.payload.job_id === started?.job_id) resolveDone({ status: e.payload.status, message: e.payload.message });
+        }).then((u) => (unlisten = u));
+      });
+      let started: { job_id: string; transfer_id: string } | undefined;
+      try {
+        started = await invoke<{ job_id: string; transfer_id: string }>('run_sync_once', {
+          sync: {
+            name: options.name ?? 'Workflow',
+            source_profile: srcProfile,
+            source_path: fromPath,
+            dest_profile: destProfile,
+            dest_path: toPath,
+            options: { skip_unchanged: true, concurrency: 4, exclude: options.exclude ?? [] },
+          },
+        });
+        const result = await finished;
+        log(`Sync ${result.status}: ${result.message}`);
+        if (result.status === 'failed' || result.status === 'cancelled') throw new Error(result.message);
+        if (result.status === 'partial') throw new Error(`Some files failed: ${result.message}`);
+        return result;
+      } finally {
+        unlisten?.();
+      }
+    },
+
+    /** Zip (or .tar.gz) a file or folder into an archive in the same folder. Returns the archive's path. */
+    zip: async (where: unknown, path: string, archiveName: string) => {
+      if (/[/\\]/.test(archiveName)) throw new Error('The archive name cannot contain / or \\');
+      if (!/\.(zip|tar\.gz|tgz|tar)$/i.test(archiveName)) throw new Error('The archive name must end with .zip, .tar.gz or .tgz');
+      const c = await resolve(where);
+      const { parent, name } = splitPath(path);
+      const sep = parent.includes('\\') || /^[a-zA-Z]:/.test(parent) ? '\\' : '/';
+      const archive = parent.replace(/[/\\]+$/, '') + sep + archiveName;
+      if (testRun) {
+        wouldDo(`pack ${placeName(c, path)} into ${placeName(c, archive)}`);
+        return archive;
+      }
+      log(`Packing ${placeName(c, path)} into ${archiveName}`);
+      if (c === 'local') {
+        await invoke('compress_local', { sources: [path], destArchive: archive });
+      } else {
+        const credentials = useConnectionStore.getState().sshCredentials(c);
+        if (!credentials) throw new Error('Packing on a server needs an SFTP (SSH) connection');
+        await invoke('compress_remote', { credentials, parentDir: parent, sources: [name], destArchiveName: archiveName });
+      }
+      return archive;
+    },
+
+    /** Unpack a .zip / .tar.gz archive into a folder. */
+    unzip: async (where: unknown, archive: string, folder: string) => {
+      const c = await resolve(where);
+      if (testRun) return wouldDo(`unpack ${placeName(c, archive)} into ${placeName(c, folder)}`);
+      log(`Unpacking ${placeName(c, archive)} into ${folder}`);
+      if (c === 'local') {
+        await invoke('decompress_local', { archivePath: archive, destDir: folder });
+      } else {
+        const credentials = useConnectionStore.getState().sshCredentials(c);
+        if (!credentials) throw new Error('Unpacking on a server needs an SFTP (SSH) connection');
+        await invoke('decompress_remote', { credentials, archivePath: archive, destDir: folder });
+      }
+      return true;
+    },
+
+    /** Call a web address. Resolves with { status, ok, body } (body at most 100 000 characters). */
+    http: async (url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
+      if (!/^https?:\/\//i.test(String(url ?? ''))) throw new Error('A web address starts with https:// or http://');
+      const method = (options.method || 'GET').toUpperCase();
+      if (testRun && method !== 'GET' && method !== 'HEAD') {
+        wouldDo(`${method} ${url}`);
+        return { status: 0, ok: true, body: '' };
+      }
+      log(`${method} ${url}`);
+      const response = await fetch(url, { method, headers: options.headers, body: method === 'GET' || method === 'HEAD' ? undefined : options.body });
+      const body = (await response.text()).slice(0, 100_000);
+      if (!response.ok) throw new Error(`${url} answered ${response.status} ${response.statusText}`);
+      return { status: response.status, ok: response.ok, body };
+    },
+
+    /** A notification from the system (Windows, macOS, Linux). */
+    desktopNotify: async (title: string, message: string) => {
+      if (testRun) return wouldDo(`show the notification “${title}: ${message}”`);
+      await notifyDesktop('jobs', String(title), String(message), { evenIfFocused: true });
       return true;
     },
 

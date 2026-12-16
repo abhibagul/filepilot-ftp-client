@@ -156,6 +156,67 @@ pub async fn toggle_sync_job(state: State<'_, AppState>, id: String, enabled: bo
     Ok(())
 }
 
+/// A sync a workflow runs: what a job holds, without saving one.
+#[derive(Debug, Deserialize)]
+pub struct SyncOnceInput {
+    /// Shown in the Transfers panel, e.g. the workflow's name.
+    pub name: String,
+    pub source_profile: Option<String>,
+    pub source_path: String,
+    pub dest_profile: Option<String>,
+    pub dest_path: String,
+    #[serde(default)]
+    pub options: Option<JobOptions>,
+}
+
+/// What [`run_sync_once`] started: wait for "sync-job-finished" with this
+/// `job_id`; the transfer shows in the Transfers panel.
+#[derive(Debug, serde::Serialize)]
+pub struct SyncOnceStarted {
+    pub job_id: String,
+    pub transfer_id: String,
+}
+
+/// Copy only new and changed files from one folder to another once, with the
+/// scheduled jobs' engine (used by workflows' "Sync folders" step).
+#[tauri::command]
+pub async fn run_sync_once(
+    state: State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    sync: SyncOnceInput,
+) -> Result<SyncOnceStarted, String> {
+    let as_input = SyncJobInput {
+        name: sync.name.clone(),
+        source_profile: sync.source_profile.clone(),
+        source_path: sync.source_path.clone(),
+        dest_profile: sync.dest_profile.clone(),
+        dest_path: sync.dest_path.clone(),
+        schedule: "0 0 * * *".into(),
+        options: sync.options.clone(),
+    };
+    as_input.validate()?;
+    let job_id = format!("workflow:{}", Uuid::new_v4());
+    let job = SyncJob {
+        id: job_id.clone(),
+        name: if sync.name.trim().is_empty() { "Workflow".into() } else { sync.name.clone() },
+        direction: as_input.direction().to_string(),
+        options: Some(as_input.options_json()),
+        source_profile: sync.source_profile,
+        source_path: sync.source_path,
+        dest_profile: sync.dest_profile,
+        dest_path: sync.dest_path,
+        schedule: String::new(),
+        enabled: 0,
+        last_run: None,
+        created_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        last_status: None,
+        last_message: None,
+        last_duration_ms: None,
+    };
+    let transfer_id = scheduler::start_job_with(state.inner().clone(), app_handle, job, false).await?;
+    Ok(SyncOnceStarted { job_id, transfer_id })
+}
+
 /// Run a job now, whatever its schedule. Returns the transfer id.
 #[tauri::command]
 pub async fn run_sync_job_now(state: State<'_, AppState>, app_handle: tauri::AppHandle, id: String) -> Result<String, String> {

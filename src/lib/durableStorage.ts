@@ -17,6 +17,10 @@ export const DURABLE_KEYS = [
   'filepilot_recent_connections',
   'filepilot_last_folders',
   'filepilot_session',
+  'filepilot_workflows',
+  'filepilot_workflow_runs',
+  'filepilot_workflow_seen',
+  'filepilot_workflow_schedule',
 ] as const;
 
 export type DurableKey = (typeof DURABLE_KEYS)[number];

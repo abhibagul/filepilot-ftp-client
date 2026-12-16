@@ -225,6 +225,8 @@ export function startAutomations() {
       ...event,
       ...(names ? { server: names.server, profileId: event.profileId ?? names.profileId } : {}),
     };
+    // Workflows get the same event, with the server named.
+    window.dispatchEvent(new CustomEvent('filepilot:workflow-event', { detail: withTime }));
     for (const rule of useAutomationStore.getState().rules) {
       if (ruleMatches(rule, withTime)) {
         runRule(rule, withTime).catch((err) => console.warn(`Automation "${rule.name}" failed:`, err));
@@ -235,6 +237,8 @@ export function startAutomations() {
   // Scheduled jobs run in the background (Rust side).
   listen<SyncJobFinished>('sync-job-finished', (e) => {
     const j = e.payload;
+    // A workflow's "Sync folders" step: the workflow reports it itself.
+    if (j.job_id.startsWith('workflow:')) return;
     emitAutomationEvent({
       type: 'job_finished',
       job: j.name,

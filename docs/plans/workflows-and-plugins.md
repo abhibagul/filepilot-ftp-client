@@ -247,6 +247,17 @@ registry entries with sha256, marked verified):
   plugins as worked examples, debugging, publishing.
 - The editors link to the matching section; each block has a "?".
 
+## Progress
+
+- [x] Stage 1, foundations (commit 60d18c4).
+- [x] Stage 2, workflow engine. Not switched on yet: moving the old things
+  over and starting schedules and event triggers (`startWorkflows`) happen
+  with stage 3, so nothing changes until the Workflows screens exist.
+- [ ] Stage 3, builder.
+- [ ] Stage 4, recipes and guide.
+- [ ] Stage 5, plugin platform.
+- [ ] Stage 6, store and first-party plugins.
+
 ## Stages
 
 ### 1. Foundations

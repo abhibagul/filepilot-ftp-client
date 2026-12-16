@@ -143,6 +143,7 @@ pub fn run() {
             commands::scheduler::toggle_sync_job,
             commands::scheduler::update_sync_job,
             commands::scheduler::run_sync_job_now,
+            commands::scheduler::run_sync_once,
             commands::scheduler::cancel_sync_job,
             commands::scheduler::running_sync_jobs,
             commands::scheduler::preview_schedule,
