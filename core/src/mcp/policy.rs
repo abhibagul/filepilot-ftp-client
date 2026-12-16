@@ -15,6 +15,8 @@ pub const KEY_ENABLED: &str = "mcp_enabled";
 pub const KEY_DEFAULT_ACCESS: &str = "mcp_default_access";
 pub const KEY_ACCESS: &str = "mcp_access";
 pub const KEY_FOLDERS: &str = "mcp_folders";
+/// Per connection: the remote folder agents are kept inside.
+pub const KEY_ROOTS: &str = "mcp_roots";
 
 /// What an agent may do on one connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +24,8 @@ pub const KEY_FOLDERS: &str = "mcp_folders";
 pub enum Access {
     None,
     Read,
+    /// Read, and change files after the user allows each change in the app.
+    Ask,
     Write,
 }
 
@@ -30,9 +34,14 @@ impl Access {
         match s.trim() {
             "none" => Some(Self::None),
             "read" => Some(Self::Read),
+            "ask" => Some(Self::Ask),
             "write" => Some(Self::Write),
             _ => None,
         }
+    }
+
+    pub fn can_change(self) -> bool {
+        matches!(self, Self::Ask | Self::Write)
     }
 }
 
@@ -44,6 +53,8 @@ pub struct Policy {
     pub access: HashMap<String, Access>,
     /// Local folders agents may download into and upload from.
     pub folders: Vec<PathBuf>,
+    /// Per connection id: the remote folder agents are kept inside.
+    pub roots: HashMap<String, String>,
 }
 
 async fn setting(pool: &SqlitePool, key: &str) -> Option<String> {
@@ -79,19 +90,32 @@ impl Policy {
             .filter(|f| !f.trim().is_empty())
             .map(PathBuf::from)
             .collect();
+        let roots = setting(pool, KEY_ROOTS)
+            .await
+            .and_then(|v| serde_json::from_str::<HashMap<String, String>>(&v).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, r)| !r.trim().is_empty())
+            .collect();
         Self {
             enabled,
             default_access,
             access,
             folders,
+            roots,
         }
+    }
+
+    /// The remote folder agents are kept inside on `profile`, if any.
+    pub fn root_for(&self, profile: &ConnectionProfile) -> Option<String> {
+        self.roots.get(&profile.id).map(|r| normalize_remote(r.trim()))
     }
 
     /// The access an agent has to `profile`. Production connections are
     /// never writable.
     pub fn access_for(&self, profile: &ConnectionProfile) -> Access {
         let chosen = self.access.get(&profile.id).copied().unwrap_or(self.default_access);
-        if chosen == Access::Write && is_production(profile) {
+        if chosen.can_change() && is_production(profile) {
             Access::Read
         } else {
             chosen
@@ -101,6 +125,66 @@ impl Policy {
 
 pub fn is_production(profile: &ConnectionProfile) -> bool {
     profile.options.get("ui_production").map(|v| v == "true").unwrap_or(false)
+}
+
+// ── Remote folder limit ─────────────────────────────────────────────────
+
+/// A remote path with `.` and `..` worked out, `/` separators and no
+/// trailing slash. Never climbs above the start of the path.
+pub fn normalize_remote(path: &str) -> String {
+    let unified = path.replace('\\', "/");
+    let absolute = unified.starts_with('/');
+    // Keep a Windows drive ("C:") as the first part for "this computer".
+    let mut parts: Vec<&str> = Vec::new();
+    for part in unified.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{}", joined)
+    } else if joined.is_empty() {
+        ".".to_string()
+    } else {
+        joined
+    }
+}
+
+/// `path` checked to stay inside `root`. A relative path starts at `root`.
+/// `None` for `path` means `root` itself.
+pub fn scoped_path(root: &str, path: Option<&str>) -> Result<String, String> {
+    let root = normalize_remote(root);
+    let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return Ok(root);
+    };
+    let unified = path.replace('\\', "/");
+    let is_absolute = unified.starts_with('/') || unified.get(1..2) == Some(":");
+    let joined = if is_absolute { unified } else { format!("{}/{}", root, unified) };
+    let full = normalize_remote(&joined);
+    let inside = |p: &str, r: &str| {
+        let (p, r) = (p.to_lowercase(), r.to_lowercase());
+        let r = r.trim_end_matches('/');
+        p == r || r.is_empty() || p.starts_with(&format!("{}/", r))
+    };
+    // Paths on Windows ("this computer") are not case-sensitive.
+    let ok = if root.get(1..2) == Some(":") {
+        inside(&full, &root)
+    } else {
+        full == root || root == "/" || full.starts_with(&format!("{}/", root.trim_end_matches('/')))
+    };
+    if ok {
+        Ok(full)
+    } else {
+        Err(format!(
+            "'{}' is outside the folder agents may use on this connection ({})",
+            path, root
+        ))
+    }
 }
 
 // ── Local folders ───────────────────────────────────────────────────────
@@ -192,10 +276,30 @@ pub struct Activity {
     pub ok: bool,
     #[serde(default)]
     pub detail: Option<String>,
+    /// Set for changes, to find them again (undo).
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub connection_id: Option<String>,
+    /// How to reverse the change, when it can be.
+    #[serde(default)]
+    pub undo: Option<super::undo::UndoPlan>,
+    /// Filled in when reading the log: the change was reversed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undone: bool,
+}
+
+/// Where agent activity and undo copies are kept: the app's data folder.
+pub fn data_dir() -> PathBuf {
+    crate::paths::app_data_dir()
+}
+
+pub fn activity_file_in(dir: &std::path::Path) -> PathBuf {
+    dir.join("mcp-activity.jsonl")
 }
 
 pub fn activity_file() -> PathBuf {
-    crate::paths::app_data_dir().join("mcp-activity.jsonl")
+    activity_file_in(&data_dir())
 }
 
 const KEEP_LINES: usize = 2000;
@@ -217,16 +321,40 @@ pub fn record(path: &std::path::Path, entry: &Activity) {
 }
 
 /// The latest entries, newest first.
-pub fn recent(limit: usize) -> Vec<Activity> {
-    let Ok(text) = std::fs::read_to_string(activity_file()) else { return Vec::new() };
+pub fn recent_in(dir: &std::path::Path, limit: usize) -> Vec<Activity> {
+    let Ok(text) = std::fs::read_to_string(activity_file_in(dir)) else { return Vec::new() };
     text.lines()
         .rev()
-        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter_map(|l| serde_json::from_str::<Activity>(l).ok())
         .take(limit)
+        .map(|mut a| {
+            if let Some(id) = &a.id {
+                a.undone = super::undo::is_undone(dir, id);
+                // Copies are cleared after a while; then there is nothing to undo.
+                if a.undo.is_some() && !a.undone && !super::undo::is_available(dir, id) {
+                    a.undo = None;
+                }
+            }
+            a
+        })
         .collect()
 }
 
+pub fn recent(limit: usize) -> Vec<Activity> {
+    recent_in(&data_dir(), limit)
+}
+
+/// One entry by id.
+pub fn find_in(dir: &std::path::Path, id: &str) -> Option<Activity> {
+    let text = std::fs::read_to_string(activity_file_in(dir)).ok()?;
+    text.lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Activity>(l).ok())
+        .find(|a| a.id.as_deref() == Some(id))
+}
+
 pub fn clear_activity() -> std::io::Result<()> {
+    let _ = std::fs::remove_dir_all(super::undo::undo_root(&data_dir()));
     match std::fs::remove_file(activity_file()) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
@@ -268,6 +396,24 @@ mod tests {
     }
 
     #[test]
+    fn remote_paths_stay_in_their_folder() {
+        assert_eq!(normalize_remote("/var/www/./a/../b/"), "/var/www/b");
+        assert_eq!(normalize_remote("/../.."), "/");
+        let root = "/var/www/site";
+        assert_eq!(scoped_path(root, None).unwrap(), "/var/www/site");
+        assert_eq!(scoped_path(root, Some("css/app.css")).unwrap(), "/var/www/site/css/app.css");
+        assert_eq!(scoped_path(root, Some("/var/www/site/a")).unwrap(), "/var/www/site/a");
+        assert!(scoped_path(root, Some("/var/www/site2/a")).is_err());
+        assert!(scoped_path(root, Some("../other")).is_err());
+        assert!(scoped_path(root, Some("/var/www/site/../../etc/passwd")).is_err());
+        assert!(scoped_path(root, Some("/etc")).is_err());
+        assert_eq!(scoped_path("/", Some("/etc")).unwrap(), "/etc");
+        // "This computer" on Windows: drive letters, either slash, any case.
+        assert_eq!(scoped_path(r"C:\Work", Some(r"c:\work\a.txt")).unwrap(), "c:/work/a.txt");
+        assert!(scoped_path(r"C:\Work", Some(r"C:\Other")).is_err());
+    }
+
+    #[test]
     fn production_is_never_writable() {
         let mut p = ConnectionProfile {
             id: "p1".into(),
@@ -288,11 +434,16 @@ mod tests {
             default_access: Access::Read,
             access: HashMap::new(),
             folders: vec![],
+            roots: HashMap::new(),
         };
         assert_eq!(policy.access_for(&p), Access::Read);
         policy.access.insert("p1".into(), Access::Write);
         assert_eq!(policy.access_for(&p), Access::Write);
+        policy.access.insert("p1".into(), Access::Ask);
+        assert_eq!(policy.access_for(&p), Access::Ask);
         p.options.insert("ui_production".into(), "true".into());
+        assert_eq!(policy.access_for(&p), Access::Read);
+        policy.access.insert("p1".into(), Access::Write);
         assert_eq!(policy.access_for(&p), Access::Read);
         policy.access.insert("p1".into(), Access::None);
         assert_eq!(policy.access_for(&p), Access::None);

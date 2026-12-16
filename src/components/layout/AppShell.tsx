@@ -21,6 +21,7 @@ import { CommandPalette } from './CommandPalette';
 import { useAlertStore } from '../../stores/alertStore';
 import { AlertContainer } from './AlertContainer';
 import { ToastContainer } from './ToastContainer';
+import { McpApprovalDialog } from './McpApprovalDialog';
 import { MigrationWizardModal } from './MigrationWizardModal';
 import { MacroEditorTabPane } from './MacroEditorTabPane';
 import { MacroDocsTabPane } from './MacroDocsTabPane';
@@ -359,6 +360,7 @@ export function AppShell() {
 
       {/* Alert Modals Overlay */}
       <AlertContainer />
+      <McpApprovalDialog />
       <ToastContainer />
       </div>
     </div>

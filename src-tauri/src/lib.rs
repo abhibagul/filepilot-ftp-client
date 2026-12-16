@@ -1,4 +1,5 @@
 mod commands;
+mod mcp_broker;
 mod state;
 pub mod logger;
 mod scheduler;
@@ -90,6 +91,8 @@ pub fn run() {
             commands::mcp::mcp_add_to_app,
             commands::mcp::mcp_remove_from_app,
             commands::mcp::mcp_pick_folder,
+            commands::mcp::mcp_answer,
+            commands::mcp::mcp_undo,
             commands::ssh_keys::list_ssh_keys,
             commands::ssh_keys::create_ssh_key,
             commands::ssh_keys::install_ssh_key,
@@ -190,6 +193,8 @@ pub fn run() {
             tracing::info!("FilePilot {} starting", app.package_info().version);
             // Local copies of files edited in an external editor last time.
             commands::external_edit::clean_old_copies();
+            // Link for AI agents: "ask me" approvals and protected passwords.
+            mcp_broker::start(app.handle().clone());
 
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
@@ -245,8 +250,13 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                mcp_broker::stop();
+            }
+        });
 }
 
 fn emit_splash_status(app_handle: &tauri::AppHandle, percent: u32, text: &str) {

@@ -6,7 +6,7 @@
 import { getSetting, saveSetting } from './tauri-api';
 import { useTransferStore } from '../stores/transferStore';
 
-export type NotifyKind = 'transfers' | 'jobs' | 'update' | 'edit_failed';
+export type NotifyKind = 'transfers' | 'jobs' | 'update' | 'edit_failed' | 'agents';
 
 export interface NotificationSettings {
   enabled: boolean;
@@ -19,12 +19,13 @@ const KEYS: Record<NotifyKind, string> = {
   jobs: 'notify_jobs',
   update: 'notify_update',
   edit_failed: 'notify_edit_failed',
+  agents: 'notify_agents',
 };
 
 let settings: NotificationSettings = {
   enabled: true,
   backgroundOnly: true,
-  kinds: { transfers: true, jobs: true, update: true, edit_failed: true },
+  kinds: { transfers: true, jobs: true, update: true, edit_failed: true, agents: true },
 };
 
 export function notificationSettings(): NotificationSettings {
@@ -41,6 +42,7 @@ export async function loadNotificationSettings(): Promise<NotificationSettings> 
       jobs: await read(KEYS.jobs),
       update: await read(KEYS.update),
       edit_failed: await read(KEYS.edit_failed),
+      agents: await read(KEYS.agents),
     },
   };
   return settings;

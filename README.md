@@ -133,13 +133,16 @@ FilePilot includes a [Model Context Protocol](https://modelcontextprotocol.io) s
 2. Click **Add** next to Claude Code, Claude Desktop or Cursor. For another app, copy the command (`FilePilot mcp`, or `filepilot-cli mcp`) or the JSON snippet into its MCP settings.
 3. Choose what agents may do on each connection:
    * **Read only** (the default): list folders, read text files, search, and download.
-   * **Read & write**: also upload, edit, create folders, rename and delete. It is only given one connection at a time, and never to connections marked as production.
+   * **Ask me**: read, and change files after you allow each change in FilePilot (*Allow once*, *Allow for this session* or *Deny*).
+   * **Read & write**: also upload, edit, create folders, rename and delete without asking.
    * **No access**: hidden from agents.
+
+   Changes are only allowed one connection at a time, and never on connections marked as production. Optionally keep agents inside one folder of a connection (*Only inside*): paths outside it, `..` included, are refused.
 4. Add the **local folders** agents may download into and upload from. Paths elsewhere on your computer are refused.
 
-Every tool call, including refused ones, is listed under **Activity** on the same page. Settings apply right away, also to agents that are already running.
+Every tool call, including refused ones, is listed under **Activity** on the same page. Before an agent replaces or deletes anything, FilePilot keeps a copy on your computer, so each change can be **undone** from the list for a week. Changes whose copy would be over 100 MB are refused. Settings apply right away, also to agents that are already running.
 
-The agent starts its own copy of FilePilot in the background (`FilePilot mcp`). If your saved passwords are protected by a master password, set `FILEPILOT_MASTER_PASSWORD` in the agent's MCP settings, or use connections without a saved password (SSH keys, cloud sign-ins).
+The agent starts its own copy of FilePilot in the background (`FilePilot mcp`), which talks to the FilePilot app you have open. If your saved passwords are protected by a master password, FilePilot asks once per agent session whether the agent may open them, and the app must be unlocked. Without the app open, use connections without a saved password (SSH keys, cloud sign-ins) or set `FILEPILOT_MASTER_PASSWORD` in the agent's MCP settings.
 
 Tools: `list_connections`, `list_directory`, `get_info`, `read_text_file`, `find_files`, `download`, `upload`, `write_text_file`, `create_folder`, `rename`, `delete`.
 

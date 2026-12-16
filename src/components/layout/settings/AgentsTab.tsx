@@ -11,6 +11,7 @@ import {
   Loader2,
   RefreshCw,
   ShieldAlert,
+  Undo2,
   Trash2,
   X,
   XCircle,
@@ -18,6 +19,7 @@ import {
 import { getSetting, isMasterPasswordSet, saveSetting } from '../../../lib/tauri-api';
 import { useConnectionStore } from '../../../stores/connectionStore';
 import { useToastStore } from '../../../stores/toastStore';
+import { useModalStore } from '../../../stores/modalStore';
 import { isProduction } from '../../../lib/connectionMeta';
 import { Select } from '../../ui/Select';
 import { SettingsSection, Switch, settingsCard } from './PreferencesCards';
@@ -27,8 +29,9 @@ const KEY_ENABLED = 'mcp_enabled';
 const KEY_DEFAULT = 'mcp_default_access';
 const KEY_ACCESS = 'mcp_access';
 const KEY_FOLDERS = 'mcp_folders';
+const KEY_ROOTS = 'mcp_roots';
 
-type Access = 'none' | 'read' | 'write';
+type Access = 'none' | 'read' | 'ask' | 'write';
 type Choice = Access | 'default';
 
 interface McpCommand {
@@ -51,6 +54,15 @@ interface Activity {
   target?: string | null;
   ok: boolean;
   detail?: string | null;
+  id?: string | null;
+  undo?: { kind: 'restore' | 'remove' | 'rename_back'; path?: string; current?: string; original?: string } | null;
+  undone?: boolean;
+}
+
+function undoText(u: NonNullable<Activity['undo']>): string {
+  if (u.kind === 'restore') return `Puts back ${u.path} as it was before this change.`;
+  if (u.kind === 'remove') return `Deletes ${u.path}, which the agent created.`;
+  return `Renames ${u.current} back to ${u.original}, and puts back what it replaced.`;
 }
 
 const APP_NAMES: Record<AgentApp['id'], string> = {
@@ -72,6 +84,7 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   create_folder: ['Created folder', 'create folder'],
   rename: ['Renamed', 'rename'],
   delete: ['Deleted', 'delete'],
+  undo: ['Undid', 'undo'],
 };
 
 const toolLabel = (tool: string, ok: boolean) => {
@@ -108,6 +121,8 @@ export function AgentsTab() {
   const [defaultAccess, setDefaultAccess] = useState<'none' | 'read'>('read');
   const [access, setAccess] = useState<Record<string, Access>>({});
   const [folders, setFolders] = useState<string[]>([]);
+  const [roots, setRoots] = useState<Record<string, string>>({});
+  const [undoing, setUndoing] = useState<string | null>(null);
   const [command, setCommand] = useState<McpCommand | null>(null);
   const [apps, setApps] = useState<AgentApp[]>([]);
   const [busyApp, setBusyApp] = useState<string | null>(null);
@@ -124,12 +139,14 @@ export function AgentsTab() {
 
   useEffect(() => {
     (async () => {
-      const [en, def, acc, fol] = await Promise.all([
+      const [en, def, acc, fol, rts] = await Promise.all([
         getSetting(KEY_ENABLED).catch(() => null),
         getSetting(KEY_DEFAULT).catch(() => null),
         getSetting(KEY_ACCESS).catch(() => null),
         getSetting(KEY_FOLDERS).catch(() => null),
+        getSetting(KEY_ROOTS).catch(() => null),
       ]);
+      setRoots(parseJson(rts, {}));
       setEnabled(en === 'true');
       setDefaultAccess(def === 'none' ? 'none' : 'read');
       setAccess(parseJson(acc, {}));
@@ -169,6 +186,34 @@ export function AgentsTab() {
   const changeFolders = (next: string[]) => {
     setFolders(next);
     save(KEY_FOLDERS, JSON.stringify(next));
+  };
+
+  const changeRoot = (id: string, value: string) => {
+    const v = value.trim();
+    if ((roots[id] ?? '') === v) return;
+    const next = { ...roots };
+    if (v) next[id] = v;
+    else delete next[id];
+    setRoots(next);
+    save(KEY_ROOTS, JSON.stringify(next));
+  };
+
+  const undo = async (a: Activity) => {
+    if (!a.id || !a.undo) return;
+    const ok = await useModalStore
+      .getState()
+      .confirm('Undo this change?', `${undoText(a.undo)} Changes made to it since then are lost.`, { confirmLabel: 'Undo' });
+    if (!ok) return;
+    setUndoing(a.id);
+    try {
+      await invoke<string>('mcp_undo', { id: a.id });
+      toast('Change undone', 'success');
+    } catch (e) {
+      toast(`Could not undo: ${e}`, 'error');
+    } finally {
+      setUndoing(null);
+      loadActivity();
+    }
   };
 
   const addFolder = async () => {
@@ -223,7 +268,7 @@ export function AgentsTab() {
   );
   const effective = (id: string, production: boolean): Access => {
     const a = access[id] ?? defaultAccess;
-    return a === 'write' && production ? 'read' : a;
+    return (a === 'write' || a === 'ask') && production ? 'read' : a;
   };
   const usable = sorted.filter((p) => effective(p.id, isProduction(p)) !== 'none').length;
 
@@ -334,13 +379,13 @@ export function AgentsTab() {
         {/* Connections */}
         <SettingsSection
           title="Connections"
-          description={`What agents may do on each connection. ${usable} of ${sorted.length} available to agents. Connections marked as production are always read-only.`}
+          description={`What agents may do on each connection, and optionally the one folder they are kept inside. ${usable} of ${sorted.length} available to agents. Connections marked as production are always read-only.`}
         >
           <div className={settingsCard}>
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0">
                 <div className="text-xs font-bold text-text-primary">New and unlisted connections</div>
-                <div className="text-[11px] text-text-muted">Read & write is only ever given one connection at a time.</div>
+                <div className="text-[11px] text-text-muted">Changes are only ever allowed one connection at a time.</div>
               </div>
               <div className="w-40 shrink-0">
                 <Select
@@ -363,9 +408,11 @@ export function AgentsTab() {
               {sorted.map((p) => {
                 const production = isProduction(p);
                 const own = access[p.id];
-                const choice: Choice = own ?? 'default';
+                // Production stays read-only whatever was chosen before it was marked.
+                const choice: Choice = production && (own === 'ask' || own === 'write') ? 'read' : (own ?? 'default');
                 return (
-                  <div key={p.id} className="flex items-center gap-3 px-4 py-2.5">
+                  <div key={p.id} className="px-4 py-2.5 space-y-2">
+                  <div className="flex items-center gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-text-primary">
                         <span className="truncate">{p.name}</span>
@@ -390,6 +437,12 @@ export function AgentsTab() {
                           { value: 'none', label: 'No access' },
                           { value: 'read', label: 'Read only' },
                           {
+                            value: 'ask',
+                            label: 'Ask me',
+                            description: production ? 'Not for production connections' : 'Read; you allow each change in FilePilot',
+                            disabled: production,
+                          },
+                          {
                             value: 'write',
                             label: 'Read & write',
                             description: production ? 'Not for production connections' : 'Upload, edit, rename and delete',
@@ -398,6 +451,25 @@ export function AgentsTab() {
                         ]}
                       />
                     </div>
+                  </div>
+                  {effective(p.id, production) !== 'none' && (
+                    <label className="flex items-center gap-2 pl-0.5 text-[11px] text-text-muted">
+                      <FolderOpen size={11} className="shrink-0" />
+                      <span className="shrink-0">Only inside</span>
+                      <input
+                        key={roots[p.id] ?? ''}
+                        defaultValue={roots[p.id] ?? ''}
+                        placeholder="the whole connection"
+                        aria-label={`Folder agents are limited to on ${p.name}`}
+                        spellCheck={false}
+                        onBlur={(e) => changeRoot(p.id, e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                        }}
+                        className="flex-1 min-w-0 h-6 px-2 rounded-md bg-surface-1 border border-border focus:border-brand-500/60 outline-none font-mono text-[11px] text-text-primary placeholder:text-text-muted placeholder:font-sans"
+                      />
+                    </label>
+                  )}
                   </div>
                 );
               })}
@@ -444,7 +516,7 @@ export function AgentsTab() {
         </SettingsSection>
 
         {/* Activity */}
-        <SettingsSection title="Activity" description="What agents did with FilePilot, newest first.">
+        <SettingsSection title="Activity" description="What agents did with FilePilot, newest first. Changes can be undone for a week.">
           <div className={`${settingsCard} !space-y-0 !p-0`}>
             <div className="flex items-center justify-end gap-1 px-3 py-2 border-b border-border">
               <button
@@ -485,6 +557,22 @@ export function AgentsTab() {
                       </div>
                       {a.detail && <div className={`truncate ${a.ok ? 'text-text-muted' : 'text-accent-red'}`} title={a.detail}>{a.detail}</div>}
                     </div>
+                    {a.undone ? (
+                      <span className="shrink-0 self-center text-[10px] font-semibold text-text-muted">Undone</span>
+                    ) : (
+                      a.undo &&
+                      a.id && (
+                        <button
+                          type="button"
+                          disabled={undoing === a.id}
+                          onClick={() => undo(a)}
+                          title={undoText(a.undo)}
+                          className="shrink-0 self-center h-6 px-2 rounded-md border border-border bg-surface-1 hover:bg-surface-hover text-[11px] font-semibold text-text-secondary hover:text-text-primary cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                        >
+                          {undoing === a.id ? <Loader2 size={10} className="animate-spin" /> : <Undo2 size={10} />} Undo
+                        </button>
+                      )
+                    )}
                     <div className="shrink-0 text-right text-text-muted" title={new Date(a.time).toLocaleString()}>
                       <div>{timeAgo(a.time)}</div>
                       <div className="text-[10px] max-w-[120px] truncate">{a.client}</div>

@@ -278,3 +278,67 @@ pub async fn mcp_pick_folder() -> Option<String> {
         .await
         .map(|f| f.path().to_string_lossy().to_string())
 }
+
+/// The user's answer to an agent's question ("once", "session" or "deny").
+#[tauri::command]
+pub async fn mcp_answer(
+    broker: tauri::State<'_, std::sync::Arc<crate::mcp_broker::Broker>>,
+    id: String,
+    answer: String,
+) -> Result<bool, String> {
+    use crate::mcp_broker::Answer;
+    let answer = match answer.as_str() {
+        "once" => Answer::Once,
+        "session" => Answer::Session,
+        _ => Answer::Deny,
+    };
+    Ok(broker.answer(&id, answer).await)
+}
+
+/// Reverse a change an agent made.
+#[tauri::command]
+pub async fn mcp_undo(state: tauri::State<'_, crate::state::AppState>, id: String) -> Result<String, String> {
+    use filepilot_core::mcp::undo;
+    use filepilot_core::saved::{self, Secrets};
+    let dir = policy::data_dir();
+    let entry = policy::find_in(&dir, &id).ok_or("This change is no longer in the activity list")?;
+    let plan = entry.undo.clone().ok_or("This change cannot be undone")?;
+    let profile_id = entry.connection_id.clone().ok_or("This change cannot be undone")?;
+    let pool = state.db.read().await.clone().ok_or("FilePilot is still starting")?;
+    let profile = saved::find_profile(&pool, &profile_id)
+        .await
+        .map_err(|_| "The connection of this change was deleted".to_string())?;
+
+    // Passwords protected by the master password: use the unlocked one.
+    let master = state.master_password.read().await.clone();
+    let ask: saved::AskMaster = Box::new(move || {
+        master
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("FilePilot is locked: unlock it, then undo again"))
+    });
+    let secrets = Secrets::new(pool.clone(), Some(ask));
+    let mut remote = saved::connect_with(&pool, &secrets, &profile, false)
+        .await
+        .map_err(|e| format!("{:#}", e))?;
+    let result = undo::run(remote.as_ref(), &plan, &dir, &id).await;
+    let _ = remote.disconnect().await;
+    result?;
+
+    policy::record(
+        &policy::activity_file(),
+        &Activity {
+            time: chrono::Utc::now().to_rfc3339(),
+            client: "You, in FilePilot".into(),
+            tool: "undo".into(),
+            connection: Some(profile.name.clone()),
+            target: Some(plan.describe()),
+            ok: true,
+            detail: None,
+            id: None,
+            connection_id: Some(profile.id.clone()),
+            undo: None,
+            undone: false,
+        },
+    );
+    Ok(plan.describe())
+}

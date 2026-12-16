@@ -63,8 +63,8 @@ impl Env {
         let pool = crate::db::init_db(&base.join("filepilot.db")).await.unwrap();
         create_profile(&pool, &profile("p-local", "Local files", false)).await.unwrap();
         create_profile(&pool, &profile("p-prod", "Live site", true)).await.unwrap();
-        let log = base.join("activity.jsonl");
-        let server = Server::new(pool.clone()).with_activity_log(log.clone());
+        let log = super::policy::activity_file_in(&base);
+        let server = Server::new_in(pool.clone(), base.clone());
         Self {
             base,
             remote,
@@ -256,4 +256,163 @@ async fn agent_session() {
     assert!(lines.iter().all(|l| l["client"] == "test-agent 1.0"));
     assert!(lines.iter().any(|l| l["tool"] == "delete" && l["ok"] == true));
     assert!(lines.iter().any(|l| l["tool"] == "write_text_file" && l["ok"] == false && l["connection"] == "Live site"));
+}
+
+/// The id of the newest logged change.
+fn last_change(env: &Env) -> (String, Value) {
+    let log = std::fs::read_to_string(&env.log).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    (last["id"].as_str().expect("an id").to_string(), last)
+}
+
+async fn undo(env: &mut Env, id: &str) {
+    let entry = super::policy::find_in(&env.base, id).unwrap();
+    let remote = crate::provider::local::LocalProvider::new();
+    super::undo::run(&remote, entry.undo.as_ref().unwrap(), &env.base, id).await.unwrap();
+}
+
+#[tokio::test]
+async fn folder_limit_and_undo() {
+    let mut env = Env::new().await;
+    env.set("mcp_enabled", "true").await;
+    env.set("mcp_access", &json!({ "p-local": "write" }).to_string()).await;
+    let sub = s(&env.remote.join("sub"));
+    env.set("mcp_roots", &json!({ "p-local": sub }).to_string()).await;
+
+    // Kept inside the folder; relative paths start there.
+    let (failed, text) = env.call("list_directory", json!({ "connection": "Local files" })).await;
+    assert!(!failed && text.contains("deep.txt"), "{}", text);
+    let (failed, text) = env.call("read_text_file", json!({ "connection": "Local files", "path": "deep.txt" })).await;
+    assert!(!failed && text == "deep", "{}", text);
+    let hello = s(&env.remote.join("hello.txt"));
+    let (failed, text) = env.call("read_text_file", json!({ "connection": "Local files", "path": hello })).await;
+    assert!(failed && text.contains("outside the folder"), "{}", text);
+    let (failed, _) = env.call("read_text_file", json!({ "connection": "Local files", "path": "../hello.txt" })).await;
+    assert!(failed);
+    let (failed, text) = env.call("delete", json!({ "connection": "Local files", "path": sub, "recursive": true })).await;
+    assert!(failed && text.contains("not allowed"), "{}", text);
+    let (_, text) = env.call("list_connections", json!({})).await;
+    assert!(text.contains("\"folder\""), "{}", text);
+
+    // Undo an overwrite.
+    let deep = env.remote.join("sub").join("deep.txt");
+    let (failed, _) = env.call("write_text_file", json!({ "connection": "Local files", "path": "deep.txt", "content": "changed" })).await;
+    assert!(!failed);
+    assert_eq!(std::fs::read_to_string(&deep).unwrap(), "changed");
+    let (id, entry) = last_change(&env);
+    assert_eq!(entry["undo"]["kind"], "restore");
+    undo(&mut env, &id).await;
+    assert_eq!(std::fs::read_to_string(&deep).unwrap(), "deep");
+    assert!(super::policy::recent_in(&env.base, 1)[0].undone);
+    let again = super::undo::run(
+        &crate::provider::local::LocalProvider::new(),
+        super::policy::find_in(&env.base, &id).unwrap().undo.as_ref().unwrap(),
+        &env.base,
+        &id,
+    )
+    .await;
+    assert!(again.is_err());
+
+    // Undo a new file.
+    let (failed, _) = env.call("write_text_file", json!({ "connection": "Local files", "path": "new.txt", "content": "x" })).await;
+    assert!(!failed);
+    let (id, _) = last_change(&env);
+    undo(&mut env, &id).await;
+    assert!(!env.remote.join("sub").join("new.txt").exists());
+
+    // Undo a delete, and a rename that replaced a file.
+    let (failed, _) = env.call("delete", json!({ "connection": "Local files", "path": "deep.txt" })).await;
+    assert!(!failed);
+    assert!(!deep.exists());
+    let (id, _) = last_change(&env);
+    undo(&mut env, &id).await;
+    assert_eq!(std::fs::read_to_string(&deep).unwrap(), "deep");
+
+    std::fs::write(env.remote.join("sub").join("other.txt"), "other").unwrap();
+    let (failed, text) = env.call("rename", json!({ "connection": "Local files", "from": "other.txt", "to": "deep.txt" })).await;
+    assert!(!failed, "{}", text);
+    assert_eq!(std::fs::read_to_string(&deep).unwrap(), "other");
+    let (id, _) = last_change(&env);
+    undo(&mut env, &id).await;
+    assert_eq!(std::fs::read_to_string(&deep).unwrap(), "deep");
+    assert_eq!(std::fs::read_to_string(env.remote.join("sub").join("other.txt")).unwrap(), "other");
+
+    // Undo a folder delete: it comes back with its files.
+    let (failed, _) = env.call("create_folder", json!({ "connection": "Local files", "path": "box/inner" })).await;
+    assert!(!failed);
+    std::fs::write(env.remote.join("sub").join("box").join("inner").join("f.txt"), "f").unwrap();
+    let (failed, _) = env.call("delete", json!({ "connection": "Local files", "path": "box", "recursive": true })).await;
+    assert!(!failed);
+    let (id, _) = last_change(&env);
+    undo(&mut env, &id).await;
+    assert!(env.remote.join("sub").join("box").join("inner").join("f.txt").is_file());
+
+    // A failed change keeps no copy and offers no undo.
+    let (failed, _) = env.call("rename", json!({ "connection": "Local files", "from": "missing.txt", "to": "x.txt" })).await;
+    assert!(failed);
+    let log = std::fs::read_to_string(&env.log).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert!(last["undo"].is_null());
+    let id = last["id"].as_str().unwrap();
+    assert!(!super::undo::undo_root(&env.base).join(id).exists());
+}
+
+/// A stand-in for the open app: answers every request with `answer`.
+async fn fake_app(base: &Path, answer: super::broker::Reply) -> tokio::task::JoinHandle<Vec<super::broker::Request>> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let info = super::broker::BrokerInfo { port: listener.local_addr().unwrap().port(), token: "secret-token".into(), pid: 1 };
+    std::fs::write(super::broker::info_file(base), serde_json::to_string(&info).unwrap()).unwrap();
+    tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Ok(Ok((stream, _))) = tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept()).await {
+            let (r, mut w) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(r).read_line(&mut line).await.unwrap();
+            let env: super::broker::Envelope = serde_json::from_str(&line).unwrap();
+            assert_eq!(env.token, "secret-token");
+            seen.push(env.request);
+            let mut reply = serde_json::to_string(&answer).unwrap();
+            reply.push('\n');
+            w.write_all(reply.as_bytes()).await.unwrap();
+        }
+        seen
+    })
+}
+
+#[tokio::test]
+async fn ask_me_waits_for_the_app() {
+    let mut env = Env::new().await;
+    env.set("mcp_enabled", "true").await;
+    env.set("mcp_access", &json!({ "p-local": "ask" }).to_string()).await;
+    let target = s(&env.remote.join("asked.txt"));
+
+    // App not open: refused, with a hint.
+    let (failed, text) = env.call("write_text_file", json!({ "connection": "Local files", "path": target, "content": "x" })).await;
+    assert!(failed && text.contains("not open"), "{}", text);
+    // Reading needs no approval.
+    let (failed, _) = env.call("list_directory", json!({ "connection": "Local files", "path": s(&env.remote) })).await;
+    assert!(!failed);
+
+    // The user says no.
+    let app = fake_app(&env.base, super::broker::Reply::deny("The user did not allow this change")).await;
+    let (failed, text) = env.call("write_text_file", json!({ "connection": "Local files", "path": target, "content": "x" })).await;
+    assert!(failed && text.contains("did not allow"), "{}", text);
+    assert!(!env.remote.join("asked.txt").exists());
+    let seen = app.await.unwrap();
+    match &seen[..] {
+        [super::broker::Request::Approve { tool, connection, client, .. }] => {
+            assert_eq!(tool, "write_text_file");
+            assert_eq!(connection, "Local files");
+            assert_eq!(client, "unknown agent");
+        }
+        other => panic!("unexpected requests: {:?}", other),
+    }
+
+    // The user says yes.
+    let app = fake_app(&env.base, super::broker::Reply::allow(None)).await;
+    let (failed, text) = env.call("write_text_file", json!({ "connection": "Local files", "path": target, "content": "x" })).await;
+    assert!(!failed, "{}", text);
+    assert!(env.remote.join("asked.txt").is_file());
+    app.abort();
 }

@@ -88,6 +88,7 @@ const KIND_LABELS: Record<NotifyKind, string> = {
   jobs: 'Scheduled jobs finished or failed',
   update: 'A new version of FilePilot is available',
   edit_failed: 'A file edited in your editor could not be uploaded',
+  agents: 'An AI agent asks you to allow something',
 };
 
 export function NotificationsCard() {

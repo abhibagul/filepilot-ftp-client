@@ -48,15 +48,24 @@ pub async fn find_profile(pool: &SqlitePool, wanted: &str) -> Result<ConnectionP
 /// `FILEPILOT_MASTER_PASSWORD` is not set. `None`: it is not asked for.
 pub type AskMaster = Box<dyn Fn() -> Result<String> + Send + Sync>;
 
+/// Another place to get one decrypted secret when the master password is
+/// not available here (the open app, for agents).
+#[async_trait::async_trait]
+pub trait SecretSource: Send + Sync {
+    async fn secret(&self, credential_id: &str) -> Result<Option<String>>;
+}
+
 /// Reads saved secrets, decrypting them with the master password when the
 /// app has one.
 pub struct Secrets {
     pool: SqlitePool,
     master: tokio::sync::OnceCell<Option<String>>,
     ask: Option<AskMaster>,
+    fallback: Option<Box<dyn SecretSource>>,
 }
 
-/// Master password for the token-rotation hook (which runs outside async code).
+/// Master password for the token-rotation hook (which runs outside async
+/// code). Unset: not known. `Some(None)`: there is no master password.
 static MASTER: OnceLock<Option<String>> = OnceLock::new();
 
 impl Secrets {
@@ -65,7 +74,15 @@ impl Secrets {
             pool,
             master: tokio::sync::OnceCell::new(),
             ask,
+            fallback: None,
         }
+    }
+
+    /// Use `source` for encrypted secrets when the master password is not
+    /// available here.
+    pub fn with_fallback(mut self, source: Box<dyn SecretSource>) -> Self {
+        self.fallback = Some(source);
+        self
     }
 
     /// Whether the app protects saved passwords with a master password.
@@ -115,7 +132,12 @@ impl Secrets {
         if !crypto::looks_encrypted(&raw) {
             return Ok(Some(raw));
         }
-        let Some(master) = self.master_password().await? else {
+        let master = match (self.master_password().await, &self.fallback) {
+            (Ok(m), _) => m,
+            (Err(_), Some(source)) => return source.secret(id).await,
+            (Err(e), None) => return Err(e),
+        };
+        let Some(master) = master else {
             return Ok(Some(raw));
         };
         crypto::decrypt(&raw, &master)
@@ -137,6 +159,17 @@ pub async fn read_setting(pool: &SqlitePool, key: &str) -> Option<String> {
 
 /// Connect to a saved profile, the same way the app does.
 pub async fn connect(pool: &SqlitePool, secrets: &Secrets, profile: &ConnectionProfile) -> Result<Box<dyn TransferProvider>> {
+    connect_with(pool, secrets, profile, true).await
+}
+
+/// Like [`connect`], for use inside the app: the app already has a hook that
+/// saves renewed sign-in tokens, so `own_token_hook` is false there.
+pub async fn connect_with(
+    pool: &SqlitePool,
+    secrets: &Secrets,
+    profile: &ConnectionProfile,
+    own_token_hook: bool,
+) -> Result<Box<dyn TransferProvider>> {
     let password = match profile.credential_id.as_deref().filter(|c| !c.is_empty()) {
         Some(id) => Some(secrets.read(id).await?.ok_or_else(|| {
             anyhow!(
@@ -172,11 +205,18 @@ pub async fn connect(pool: &SqlitePool, secrets: &Secrets, profile: &ConnectionP
                 options.insert("ms_tenant".into(), t);
             }
         }
-        if let Some(cred) = profile.credential_id.clone() {
-            // Persist refresh tokens the service rotates (OneDrive).
-            secrets.master_password().await?;
-            install_rotation_hook(cred);
+        if !own_token_hook {
             options.insert("oauth_profile_id".into(), profile.id.clone());
+        } else if let Some(cred) = profile.credential_id.clone() {
+            // Persist refresh tokens the service rotates (OneDrive), encrypted
+            // like the rest. Without the master password here they are not
+            // saved; the earlier token stays usable.
+            if secrets.master_password().await.is_ok() {
+                install_rotation_hook(cred);
+                options.insert("oauth_profile_id".into(), profile.id.clone());
+            } else {
+                tracing::warn!("Renewed sign-in tokens of '{}' will not be saved (master password not available)", profile.name);
+            }
         }
     }
 
@@ -198,12 +238,14 @@ pub async fn connect(pool: &SqlitePool, secrets: &Secrets, profile: &ConnectionP
 
 fn install_rotation_hook(credential_id: String) {
     oauth::set_rotation_hook(Arc::new(move |_profile_id: String, token: String| {
-        let value = match MASTER.get().cloned().flatten() {
-            Some(master) => match crypto::encrypt(&token, &master) {
+        let value = match MASTER.get() {
+            Some(Some(master)) => match crypto::encrypt(&token, master) {
                 Ok(v) => v,
                 Err(_) => return,
             },
-            None => token,
+            Some(None) => token,
+            // Never store it in plain form when it may need encrypting.
+            None => return,
         };
         if let Err(e) = credentials::store_credential(&credential_id, &value) {
             tracing::warn!("Could not save the renewed sign-in token: {}", e);

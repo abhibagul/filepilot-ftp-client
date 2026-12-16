@@ -1724,6 +1724,7 @@ version = "0.3.0"
 dependencies = [
  "aes",
  "aes-gcm",
+ "anyhow",
  "async-trait",
  "base64 0.22.1",
  "bcrypt-pbkdf",

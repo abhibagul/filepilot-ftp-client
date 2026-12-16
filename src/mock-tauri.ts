@@ -2,16 +2,38 @@
 if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
   console.log("Injecting Tauri Browser Mock...");
   
+  // Events: listen() registers a callback; window.__mockEmit(event, payload)
+  // calls the ones listening (for screenshots and tests in the browser).
+  const callbacks = new Map<number, (data: any) => void>();
+  const listeners = new Map<string, number[]>();
+  (window as any).__mockEmit = (event: string, payload: any) => {
+    for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload });
+  };
+  (window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+
   (window as any).__TAURI_INTERNALS__ = {
     metadata: {
       currentWindow: { label: 'main' },
       currentWebview: { label: 'main' }
     },
-    transformCallback: (_callback: any) => {
-      return Promise.resolve(Math.floor(Math.random() * 1000000));
+    transformCallback: (callback: any) => {
+      const id = Math.floor(Math.random() * 1000000);
+      if (typeof callback === 'function') callbacks.set(id, callback);
+      return id;
     },
     invoke: async (cmd: string, args?: any) => {
       console.log("[Tauri Mock Invoke]", cmd, args);
+      if (cmd === 'plugin:event|listen') {
+        listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]);
+        return args.handler;
+      }
+      if (cmd === 'plugin:event|unlisten') {
+        listeners.set(args.event, (listeners.get(args.event) ?? []).filter((id) => id !== args.eventId));
+        return null;
+      }
+      if (cmd === 'mcp_undo') {
+        return 'Put back the earlier /var/www/.htaccess';
+      }
       if (cmd === 'get_system_drives') {
         return ['C:\\', 'D:\\'];
       }
@@ -111,7 +133,8 @@ FilePilotAPI.registerPanel("vault-stats", {
       if (cmd === 'get_setting') {
         const mcp: Record<string, string> = {
           mcp_enabled: 'true',
-          mcp_access: JSON.stringify({ p3: 'write' }),
+          mcp_access: JSON.stringify({ p3: 'write', p1: 'ask' }),
+          mcp_roots: JSON.stringify({ p3: '/var/www/staging' }),
           mcp_folders: JSON.stringify(['C:\\Users\\me\\Projects\\shop']),
         };
         return mcp[args?.key] ?? null;
@@ -129,7 +152,9 @@ FilePilotAPI.registerPanel("vault-stats", {
       if (cmd === 'mcp_activity') {
         const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
         return [
-          { time: ago(1), client: 'Claude Code 2.1', tool: 'write_text_file', connection: 'Staging', target: '/var/www/.htaccess', ok: true, detail: '1.2 KB' },
+          { time: ago(0.5), client: 'You, in FilePilot', tool: 'undo', connection: 'Staging', target: 'Delete /var/www/staging/tmp', ok: true },
+          { time: ago(0.7), client: 'Claude Code 2.1', tool: 'create_folder', connection: 'Staging', target: '/var/www/staging/tmp', ok: true, id: 'u3', undo: { kind: 'remove', path: '/var/www/staging/tmp', is_dir: true }, undone: true },
+          { time: ago(1), client: 'Claude Code 2.1', tool: 'write_text_file', connection: 'Staging', target: '/var/www/.htaccess', ok: true, detail: '1.2 KB', id: 'u1', undo: { kind: 'restore', path: '/var/www/.htaccess', is_dir: false } },
           { time: ago(2), client: 'Claude Code 2.1', tool: 'read_text_file', connection: 'Staging', target: '/var/www/.htaccess', ok: true, detail: '1.1 KB read' },
           { time: ago(3), client: 'Claude Code 2.1', tool: 'delete', connection: 'Shop server', target: '/var/www/cache', ok: false, detail: "'Shop server' is marked as production in FilePilot, so agents can only read it." },
           { time: ago(4), client: 'Claude Code 2.1', tool: 'list_directory', connection: 'Staging', target: '/var/www', ok: true, detail: '14 items' },
