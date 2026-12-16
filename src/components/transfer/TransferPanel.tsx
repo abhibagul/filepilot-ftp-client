@@ -148,9 +148,9 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
   };
 
   return (
-    <div className={`@container bg-surface-1 border-t border-border select-none flex flex-col overflow-hidden transition-all duration-150 ${
+    <div role="region" aria-label="Transfers and logs" data-region="Transfers panel" className={`@container bg-surface-1 border-t border-border select-none flex flex-col overflow-hidden transition-all duration-150 ${
       isMaximized 
-        ? 'fixed inset-0 z-[80] w-screen h-screen' 
+        ? 'fixed inset-0 z-[80]' 
         : expanded ? 'shrink-0 h-full w-full' : 'shrink-0 w-full'
     }`}>
       {/* Toggle header */}
@@ -450,7 +450,13 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
           </div>
 
           {/* List panel */}
-          <div className={`flex-1 flex flex-col min-h-0 bg-surface-0/20 ${activeTab !== 'terminal' && activeTab !== 'ssh' ? 'overflow-y-auto scrollbar-thin' : ''}`}>
+          <div
+            // Scrolls with the arrow keys once focused.
+            tabIndex={activeTab !== 'terminal' && activeTab !== 'ssh' ? 0 : undefined}
+            aria-label={activeTab !== 'terminal' && activeTab !== 'ssh' ? 'Panel content' : undefined}
+            role={activeTab !== 'terminal' && activeTab !== 'ssh' ? 'region' : undefined}
+            className={`flex-1 flex flex-col min-h-0 bg-surface-0/20 ${activeTab !== 'terminal' && activeTab !== 'ssh' ? 'overflow-y-auto scrollbar-thin' : ''}`}
+          >
             {activeTab === 'logs' && (
               <MessageLogPanel />
             )}

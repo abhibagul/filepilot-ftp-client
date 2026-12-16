@@ -1,0 +1,84 @@
+/**
+ * Actions on the selection of a file pane, shared by the toolbar and the
+ * keyboard (FileList).
+ */
+import { useFileSystemStore } from '../stores/fileSystemStore';
+import { useConnectionStore } from '../stores/connectionStore';
+import { useModalStore } from '../stores/modalStore';
+import { useToastStore } from '../stores/toastStore';
+import { productionWarning } from './productionGuard';
+
+export type Pane = 'local' | 'remote';
+
+/** Connection behind a pane: the left pane may be this computer or a server. */
+export function paneConnectionId(pane: Pane): string {
+  const fs = useFileSystemStore.getState();
+  return pane === 'local'
+    ? fs.leftConnectionId || 'local'
+    : useConnectionStore.getState().activeConnection?.connection_id || '';
+}
+
+const basename = (path: string) => path.split(/[/\\]/).pop() || path;
+
+/** Delete the selected items of a pane, after asking. */
+export async function deleteSelection(pane: Pane): Promise<void> {
+  const fs = useFileSystemStore.getState();
+  const paths = pane === 'local' ? fs.selectedLocalPaths : fs.selectedRemotePaths;
+  const connId = paneConnectionId(pane);
+  if (paths.size === 0 || !connId) return;
+
+  const warning = productionWarning(connId);
+  const what = paths.size === 1 ? `“${basename(Array.from(paths)[0])}”` : `${paths.size} items`;
+  const ok = await useModalStore
+    .getState()
+    .confirm('Delete', `Delete ${what}?${warning}`, { danger: true, confirmLabel: 'Delete' });
+  if (!ok) return;
+  try {
+    await fs.deleteSelected(connId);
+  } catch (err) {
+    useToastStore.getState().addToast(err instanceof Error ? err.message : 'Delete failed: ' + err, 'error', 10000);
+  }
+}
+
+/** Copy the selected items of a pane to the other pane (upload or download). */
+export function transferSelection(pane: Pane): boolean {
+  const fs = useFileSystemStore.getState();
+  if (!useConnectionStore.getState().activeConnection) {
+    useToastStore.getState().addToast('Connect to a server first.', 'warning');
+    return false;
+  }
+  const isUpload = pane === 'local';
+  const paths = isUpload ? fs.selectedLocalPaths : fs.selectedRemotePaths;
+  const entries = isUpload ? fs.localEntries : fs.remoteEntries;
+  const files = Array.from(paths).map((p) => ({
+    name: basename(p),
+    path: p,
+    size: entries.find((e) => e.path === p)?.size || 0,
+  }));
+  if (files.length === 0) return false;
+  // DualPaneView owns transfers: name conflicts, offline queue, the panel.
+  window.dispatchEvent(new CustomEvent('trigger-transfer-queue', { detail: { isUpload, files } }));
+  return true;
+}
+
+/** Commands for a file list from elsewhere (global shortcuts, the palette). */
+export type FileListCommand = 'focus' | 'new-folder';
+
+export function fileListCommand(pane: Pane, command: FileListCommand) {
+  window.dispatchEvent(new CustomEvent('file-list-command', { detail: { pane, command } }));
+}
+
+/** Actions for one row, sent by the list to the row that owns its dialogs. */
+export type RowAction = 'open' | 'rename' | 'menu';
+
+export function rowAction(pane: Pane, path: string, action: RowAction) {
+  window.dispatchEvent(new CustomEvent('file-row-action', { detail: { pane, path, action } }));
+}
+
+/** Focus a pane's file list (false: there is none, e.g. not connected). */
+export function focusFileList(pane: Pane): boolean {
+  const list = document.querySelector<HTMLElement>(`[data-file-list="${pane}"]`);
+  if (!list) return false;
+  list.focus();
+  return true;
+}

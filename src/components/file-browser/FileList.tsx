@@ -11,6 +11,8 @@ import { useToastStore } from '../../stores/toastStore';
 import { captureDrop, isOsFileDrag, stageDrop } from '../../lib/osDrop';
 import { useModalStore } from '../../stores/modalStore';
 import * as api from '../../lib/tauri-api';
+import { ContextMenu } from '../layout/sidebar/ContextMenu';
+import { deleteSelection, rowAction, transferSelection, type FileListCommand } from '../../lib/fileActions';
 
 interface FileListProps {
   pane: 'local' | 'remote';
@@ -45,22 +47,17 @@ export function FileList({
   const [paneMenuOpen, setPaneMenuOpen] = useState(false);
   const [paneMenuPos, setPaneMenuPos] = useState<{ x: number; y: number } | null>(null);
   const { prompt } = useModalStore();
-  const paneMenuRef = useRef<HTMLDivElement>(null);
   const [isPropertiesOpen, setIsPropertiesOpen] = useState(false);
 
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (paneMenuRef.current && !paneMenuRef.current.contains(event.target as Node)) {
-        setPaneMenuOpen(false);
-      }
-    }
-    if (paneMenuOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, [paneMenuOpen]);
+  // Keyboard: the list is one focusable element (role="listbox"); the
+  // "cursor" is the row the keys act on, shown with a ring.
+  const listRef = useRef<HTMLDivElement>(null);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const typeahead = useRef({ text: '', at: 0 });
+  /** After going up a folder: put the cursor on the folder we came from. */
+  const cursorOnName = useRef<string | null>(null);
+  const currentPath = pane === 'local' ? localPath : remotePath;
+  const paneLabel = pane === 'local' ? (leftConnectionId ? 'Left' : 'This computer') : 'Server';
 
   const handlePaneContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -169,6 +166,7 @@ export function FileList({
       selectSingle(clickedEntry.path, e.ctrlKey || e.metaKey);
       lastSelectedIndexRef.current = clickedIndex;
     }
+    setCursor(clickedIndex);
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -180,6 +178,8 @@ export function FileList({
     }
 
     e.preventDefault();
+    // preventDefault() keeps the list from taking focus: give it focus.
+    listRef.current?.focus({ preventScroll: true });
     setIsSelecting(true);
     
     const rect = parentRef.current?.getBoundingClientRect();
@@ -278,10 +278,15 @@ export function FileList({
     }
   };
 
+  const sortLabel = (column: 'name' | 'size' | 'modified' | 'perms', name: string) =>
+    sortColumn === column
+      ? `${name}, sorted ${sortDirection === 'asc' ? 'ascending' : 'descending'}. Click to reverse.`
+      : `Sort by ${name.toLowerCase()}`;
+
   const renderSortArrow = (column: 'name' | 'size' | 'modified' | 'perms') => {
     if (sortColumn !== column) return null;
     return (
-      <span className="inline-block ml-1 text-brand-500 font-extrabold text-[11px]">
+      <span aria-hidden className="inline-block ml-1 text-brand-500 font-extrabold text-[11px]">
         {sortDirection === 'asc' ? '▲' : '▼'}
       </span>
     );
@@ -349,6 +354,209 @@ export function FileList({
   });
 
   const getFilename = (path: string) => path.split(/[/\\]/).pop() || '';
+
+  // A new folder: the cursor goes to the top (or to the folder we came from).
+  useEffect(() => {
+    setCursor(null);
+  }, [currentPath]);
+  useEffect(() => {
+    if (cursorOnName.current) {
+      const i = displayEntries.findIndex((e) => e.name === cursorOnName.current);
+      if (i >= 0) {
+        cursorOnName.current = null;
+        setCursor(i);
+        virtualizer.scrollToIndex(i, { align: 'center' });
+        return;
+      }
+    }
+    setCursor((c) => (c === null ? c : Math.min(c, displayEntries.length - 1)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [displayEntries.length, entries]);
+
+  // Commands from global shortcuts.
+  useEffect(() => {
+    const onCommand = (e: Event) => {
+      const { pane: target, command } = (e as CustomEvent<{ pane: string; command: FileListCommand }>).detail;
+      if (target !== pane) return;
+      if (command === 'focus') listRef.current?.focus();
+      else if (command === 'new-folder') handleNewFolder();
+    };
+    window.addEventListener('file-list-command', onCommand);
+    return () => window.removeEventListener('file-list-command', onCommand);
+  });
+
+  const selection = () => {
+    const store = useFileSystemStore.getState();
+    return pane === 'local'
+      ? { paths: store.selectedLocalPaths, one: store.selectLocal, many: store.selectLocalPaths, clear: store.clearLocalSelection }
+      : { paths: store.selectedRemotePaths, one: store.selectRemote, many: store.selectRemotePaths, clear: store.clearRemoteSelection };
+  };
+
+  const pathsBetween = (a: number, b: number) =>
+    displayEntries
+      .slice(Math.min(a, b), Math.max(a, b) + 1)
+      .filter((en) => en.path !== 'PARENT_DIR')
+      .map((en) => en.path);
+
+  /** Move the cursor; plain keys select that row, Shift a range, Ctrl nothing. */
+  const moveCursor = (index: number, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+    if (displayEntries.length === 0) return;
+    const i = Math.max(0, Math.min(displayEntries.length - 1, index));
+    setCursor(i);
+    virtualizer.scrollToIndex(i, { align: 'auto' });
+    if (e.ctrlKey || e.metaKey) return;
+    const sel = selection();
+    if (e.shiftKey) {
+      const anchor = lastSelectedIndexRef.current ?? cursor ?? i;
+      lastSelectedIndexRef.current = anchor;
+      sel.many(pathsBetween(anchor, i), true);
+    } else {
+      lastSelectedIndexRef.current = i;
+      if (displayEntries[i].path === 'PARENT_DIR') sel.clear();
+      else sel.one(displayEntries[i].path, false);
+    }
+  };
+
+  const goUp = () => {
+    if (!showParentRow) return;
+    cursorOnName.current = getFilename(currentPath.replace(/[/\\]+$/, ''));
+    onOpen(displayEntries[0]);
+  };
+
+  const onListKeyDown = (e: React.KeyboardEvent) => {
+    const ctrl = e.ctrlKey || e.metaKey;
+    const count = displayEntries.length;
+    const at = cursor ?? -1;
+    const current = cursor !== null ? displayEntries[cursor] : undefined;
+    const page = Math.max(1, Math.floor((parentRef.current?.clientHeight ?? 320) / 32) - 2);
+    let handled = true;
+
+    switch (e.key) {
+      case 'ArrowDown':
+        moveCursor(at + 1, e);
+        break;
+      case 'ArrowUp':
+        if (e.altKey) goUp();
+        else moveCursor(cursor === null ? count - 1 : at - 1, e);
+        break;
+      case 'PageDown':
+        moveCursor(at + page, e);
+        break;
+      case 'PageUp':
+        moveCursor(Math.max(0, at - page), e);
+        break;
+      case 'Home':
+        moveCursor(0, e);
+        break;
+      case 'End':
+        moveCursor(count - 1, e);
+        break;
+      case ' ':
+        if (current && current.path !== 'PARENT_DIR') {
+          selection().one(current.path, true);
+          lastSelectedIndexRef.current = cursor;
+        }
+        break;
+      case 'Enter':
+        if (ctrl) transferSelection(pane);
+        else if (current) rowAction(pane, current.path, 'open');
+        break;
+      case 'Backspace':
+        goUp();
+        break;
+      case 'Delete':
+        void deleteSelection(pane);
+        break;
+      case 'F2': {
+        const paths = selection().paths;
+        if (paths.size > 1) setRenamePaths(Array.from(paths));
+        else if (current && current.path !== 'PARENT_DIR') rowAction(pane, current.path, 'rename');
+        break;
+      }
+      case 'F5':
+        void handleRefresh();
+        break;
+      case 'ContextMenu':
+      case 'F10':
+        if (e.key === 'F10' && !e.shiftKey) {
+          handled = false;
+          break;
+        }
+        if (current && current.path !== 'PARENT_DIR') {
+          rowAction(pane, current.path, 'menu');
+        } else {
+          const box = listRef.current?.getBoundingClientRect();
+          setPaneMenuPos({ x: (box?.left ?? 0) + 24, y: (box?.top ?? 0) + 24 });
+          setPaneMenuOpen(true);
+        }
+        break;
+      case 'Tab': {
+        // Dual-pane habit: Tab jumps to the other file list.
+        const other = document.querySelector<HTMLElement>(`[data-file-list="${pane === 'local' ? 'remote' : 'local'}"]`);
+        if (e.shiftKey || ctrl || e.altKey || !other) handled = false;
+        else other.focus();
+        break;
+      }
+      default:
+        handled = false;
+    }
+
+    if (!handled && ctrl && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === 'a' && !e.shiftKey) {
+        selection().many(pathsBetween(0, count - 1), true);
+        handled = true;
+      } else if (key === 'n' && e.shiftKey) {
+        void handleNewFolder();
+        handled = true;
+      }
+    }
+
+    // Type the start of a name to jump to it.
+    if (!handled && e.key.length === 1 && !ctrl && !e.altKey && /\S/.test(e.key) && count > 0) {
+      const now = Date.now();
+      const t = typeahead.current;
+      t.text = now - t.at > 800 ? e.key.toLowerCase() : t.text + e.key.toLowerCase();
+      t.at = now;
+      const start = t.text.length === 1 ? at + 1 : Math.max(0, at);
+      const order = [...displayEntries.keys()].map((k) => (start + k) % count);
+      const hit = order.find((k) => displayEntries[k].name.toLowerCase().startsWith(t.text));
+      if (hit !== undefined) moveCursor(hit, { shiftKey: false, ctrlKey: false, metaKey: false });
+      handled = true;
+    }
+
+    if (handled) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  const onListFocus = () => {
+    useFileSystemStore.getState().setActivePane(pane);
+    if (cursor === null && displayEntries.length > 0) {
+      const paths = selection().paths;
+      const first = displayEntries.findIndex((en) => paths.has(en.path));
+      setCursor(first >= 0 ? first : 0);
+    }
+  };
+
+  const rowId = (index: number) => `${pane}-file-${index}`;
+  const listLabel = `${paneLabel} files: ${currentPath}`;
+
+  const paneMenu = paneMenuOpen && paneMenuPos && (
+    <ContextMenu
+      x={paneMenuPos.x}
+      y={paneMenuPos.y}
+      onClose={() => setPaneMenuOpen(false)}
+      items={[
+        { kind: 'item', label: 'New Folder…', icon: <FolderPlus size={13} />, onSelect: handleNewFolder },
+        { kind: 'item', label: 'New File…', icon: <FilePlus size={13} />, onSelect: handleNewFile },
+        { kind: 'item', label: 'Refresh', icon: <RefreshCw size={13} />, onSelect: handleRefresh },
+        { kind: 'separator' },
+        { kind: 'item', label: 'Properties', icon: <Info size={13} />, onSelect: handleProperties },
+      ]}
+    />
+  );
 
   const handleDragEnter = (e: React.DragEvent) => {
     e.preventDefault();
@@ -469,7 +677,17 @@ export function FileList({
   if (displayEntries.length === 0) {
     return (
       <div
-        ref={parentRef}
+        ref={(el) => {
+          parentRef.current = el;
+          listRef.current = el;
+        }}
+        tabIndex={0}
+        role="listbox"
+        aria-label={`${listLabel} (empty)`}
+        data-file-list={pane}
+        data-region-focus
+        onKeyDown={onListKeyDown}
+        onFocus={onListFocus}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onDragEnter={handleDragEnter}
@@ -477,52 +695,16 @@ export function FileList({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         onContextMenu={handlePaneContextMenu}
-        className={`flex-1 flex items-center justify-center h-full transition-colors duration-150 relative ${
+        className={`file-list flex-1 flex items-center justify-center h-full transition-colors duration-150 relative focus:outline-none ${
           isDragOver ? 'bg-brand-500/10' : ''
         }`}
       >
         <div className={`flex flex-col items-center gap-2 text-text-muted ${isDragOver ? 'pointer-events-none' : ''}`}>
-          <FolderOpen size={24} className="opacity-40" />
+          <FolderOpen size={24} className="opacity-40" aria-hidden />
           <span className="text-xs">{filterText ? 'No matching files' : 'Empty directory'}</span>
         </div>
 
-        {paneMenuOpen && paneMenuPos && (
-          <div
-            ref={paneMenuRef}
-            className="fixed z-50 min-w-[160px] bg-surface-1 border border-border rounded-lg shadow-lg py-1 text-xs select-none"
-            style={{ left: paneMenuPos.x, top: paneMenuPos.y }}
-          >
-            <button
-              onClick={handleNewFolder}
-              className="w-full text-left px-3 py-2 hover:bg-surface-hover hover:text-brand-500 font-semibold transition-all border-none bg-transparent cursor-pointer flex items-center gap-2 text-text-primary"
-            >
-              <FolderPlus size={14} className="text-brand-500" />
-              New Folder
-            </button>
-            <button
-              onClick={handleNewFile}
-              className="w-full text-left px-3 py-2 hover:bg-surface-hover hover:text-brand-500 font-semibold transition-all border-none bg-transparent cursor-pointer flex items-center gap-2 text-text-primary"
-            >
-              <FilePlus size={14} className="text-blue-500" />
-              New File
-            </button>
-            <button
-              onClick={handleRefresh}
-              className="w-full text-left px-3 py-2 hover:bg-surface-hover hover:text-brand-500 font-semibold transition-all border-none bg-transparent cursor-pointer flex items-center gap-2 text-text-primary"
-            >
-              <RefreshCw size={14} className="text-purple-500" />
-              Refresh
-            </button>
-            <div className="h-[1px] bg-border my-1"></div>
-            <button
-              onClick={handleProperties}
-              className="w-full text-left px-3 py-2 hover:bg-surface-hover hover:text-brand-500 font-semibold transition-all border-none bg-transparent cursor-pointer flex items-center gap-2 text-text-primary"
-            >
-              <Info size={14} className="text-cyan-500" />
-              Properties
-            </button>
-          </div>
-        )}
+        {paneMenu}
 
         <PropertiesModal
           isOpen={isPropertiesOpen}
@@ -551,36 +733,54 @@ export function FileList({
     >
       {/* Column headers */}
       <div className={`flex items-center gap-2 px-3 py-2 bg-surface-2 border-b border-border sticky top-0 z-10 select-none ${isDragOver ? 'pointer-events-none' : ''}`}>
-        <div className="w-[14px] shrink-0" /> {/* Icon spacer */}
-        <div
+        <div className="w-[14px] shrink-0" aria-hidden /> {/* Icon spacer */}
+        <button
+          type="button"
           onClick={() => handleHeaderClick('name')}
-          className="flex-1 text-[11px] font-semibold text-text-muted uppercase tracking-wider hover:text-text-primary cursor-pointer transition-colors flex items-center"
+          aria-label={sortLabel('name', 'Name')}
+          className="flex-1 text-left text-[11px] font-semibold text-text-muted uppercase tracking-wider hover:text-text-primary cursor-pointer transition-colors flex items-center bg-transparent border-none p-0"
         >
           Name {renderSortArrow('name')}
-        </div>
-        <div
+        </button>
+        <button
+          type="button"
           onClick={() => handleHeaderClick('size')}
-          className="w-20 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hover:text-text-primary cursor-pointer transition-colors flex items-center justify-end"
+          aria-label={sortLabel('size', 'Size')}
+          className="w-20 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hover:text-text-primary cursor-pointer transition-colors flex items-center justify-end bg-transparent border-none p-0"
         >
           Size {renderSortArrow('size')}
-        </div>
-        <div
+        </button>
+        <button
+          type="button"
           onClick={() => handleHeaderClick('modified')}
-          className="w-32 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden lg:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors"
+          aria-label={sortLabel('modified', 'Modified')}
+          className="w-32 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden lg:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors bg-transparent border-none p-0"
         >
           Modified {renderSortArrow('modified')}
-        </div>
-        {showPerms && <div
+        </button>
+        {showPerms && <button
+          type="button"
           onClick={() => handleHeaderClick('perms')}
-          className="w-20 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden xl:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors"
+          aria-label={sortLabel('perms', 'Permissions')}
+          className="w-20 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden xl:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors bg-transparent border-none p-0"
         >
           Perms {renderSortArrow('perms')}
-        </div>}
+        </button>}
       </div>
 
       {/* Virtualized rows */}
       <div
-        className={isDragOver ? 'pointer-events-none' : ''}
+        ref={listRef}
+        tabIndex={0}
+        role="listbox"
+        aria-multiselectable="true"
+        aria-label={listLabel}
+        aria-activedescendant={cursor !== null && cursor < displayEntries.length ? rowId(cursor) : undefined}
+        data-file-list={pane}
+        data-region-focus
+        onKeyDown={onListKeyDown}
+        onFocus={onListFocus}
+        className={`file-list focus:outline-none ${isDragOver ? 'pointer-events-none' : ''}`}
         style={{
           height: `${virtualizer.getTotalSize()}px`,
           width: '100%',
@@ -605,6 +805,9 @@ export function FileList({
                 pane={pane}
                 entry={entry}
                 index={virtualRow.index}
+                rowId={rowId(virtualRow.index)}
+                isCursor={cursor === virtualRow.index}
+                setSize={displayEntries.length}
                 isSelected={selectedPaths.has(entry.path)}
                 onSelect={handleSelect}
                 onOpen={onOpen}
@@ -620,6 +823,7 @@ export function FileList({
       {/* Spacing block at the bottom of the list to ensure empty area to right click */}
       <div 
         className="w-full h-48 cursor-default" 
+        aria-hidden
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             if (pane === 'local') {
@@ -654,43 +858,7 @@ export function FileList({
         />
       )}
 
-      {paneMenuOpen && paneMenuPos && (
-        <div
-          ref={paneMenuRef}
-          className="fixed z-50 min-w-[160px] bg-surface-1 border border-border rounded-lg shadow-lg py-1 text-xs select-none"
-          style={{ left: paneMenuPos.x, top: paneMenuPos.y }}
-        >
-          <button
-            onClick={handleNewFolder}
-            className="w-full text-left px-3 py-2 hover:bg-surface-hover hover:text-brand-500 font-semibold transition-all border-none bg-transparent cursor-pointer flex items-center gap-2 text-text-primary"
-          >
-            <FolderPlus size={14} className="text-brand-500" />
-            New Folder
-          </button>
-          <button
-            onClick={handleNewFile}
-            className="w-full text-left px-3 py-2 hover:bg-surface-hover hover:text-brand-500 font-semibold transition-all border-none bg-transparent cursor-pointer flex items-center gap-2 text-text-primary"
-          >
-            <FilePlus size={14} className="text-blue-500" />
-            New File
-          </button>
-          <button
-            onClick={handleRefresh}
-            className="w-full text-left px-3 py-2 hover:bg-surface-hover hover:text-brand-500 font-semibold transition-all border-none bg-transparent cursor-pointer flex items-center gap-2 text-text-primary"
-          >
-            <RefreshCw size={14} className="text-purple-500" />
-            Refresh
-          </button>
-          <div className="h-[1px] bg-border my-1"></div>
-          <button
-            onClick={handleProperties}
-            className="w-full text-left px-3 py-2 hover:bg-surface-hover hover:text-brand-500 font-semibold transition-all border-none bg-transparent cursor-pointer flex items-center gap-2 text-text-primary"
-          >
-            <Info size={14} className="text-cyan-500" />
-            Properties
-          </button>
-        </div>
-      )}
+      {paneMenu}
 
       <PropertiesModal
         isOpen={isPropertiesOpen}

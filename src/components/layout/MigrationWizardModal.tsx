@@ -312,14 +312,14 @@ export function MigrationWizardModal({ onClose }: MigrationWizardModalProps) {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-border">
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Mode</div>
-              <label className="flex items-center gap-2 text-xs text-text-primary cursor-pointer">
-                <input type="radio" checked={!move} onChange={() => setMove(false)} className="accent-[#00b857]" />
+            <div className="space-y-1" role="radiogroup" aria-labelledby="migration-mode-label">
+              <div id="migration-mode-label" className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Mode</div>
+              <label className="flex items-center gap-2 min-h-[28px] text-xs text-text-primary cursor-pointer">
+                <input type="radio" name="migration-mode" checked={!move} onChange={() => setMove(false)} className="accent-[#00b857] w-4 h-4" />
                 Copy (keep the source)
               </label>
-              <label className="flex items-center gap-2 text-xs text-text-primary cursor-pointer">
-                <input type="radio" checked={move} onChange={() => setMove(true)} className="accent-[#00b857]" />
+              <label className="flex items-center gap-2 min-h-[28px] text-xs text-text-primary cursor-pointer">
+                <input type="radio" name="migration-mode" checked={move} onChange={() => setMove(true)} className="accent-[#00b857] w-4 h-4" />
                 Move (delete the source once every file is copied)
               </label>
             </div>

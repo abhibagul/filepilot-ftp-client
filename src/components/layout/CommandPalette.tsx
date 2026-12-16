@@ -575,7 +575,7 @@ export function CommandPalette() {
   let absoluteIndex = 0;
 
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] flex items-start justify-center pt-[12vh] p-4 select-none">
+    <div role="dialog" aria-modal="true" aria-label={isModeFile ? 'Go to file' : 'Command palette'} className="fixed inset-0 z-[100] flex items-start justify-center pt-[12vh] p-4 select-none">
       {/* Premium glassmorphic background overlay */}
       <div 
         className="absolute inset-0 bg-[#000a10]/80 backdrop-blur-md transition-opacity duration-200 animate-fade-in" 
@@ -601,6 +601,12 @@ export function CommandPalette() {
               setSelectedIndex(0);
             }}
             onKeyDown={handleKeyDown}
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="palette-results"
+            aria-autocomplete="list"
+            aria-activedescendant={orderedItems.length > 0 ? `palette-item-${safeSelectedIndex}` : undefined}
+            aria-label={isModeFile ? 'File name' : 'Command, or > and a file name'}
             placeholder={
               isModeFile
                 ? "Search files in active directory (Backspace to exit)..."
@@ -608,7 +614,7 @@ export function CommandPalette() {
             }
             className="flex-1 bg-transparent border-none text-text-primary text-xs focus:outline-none placeholder:text-text-muted font-sans"
           />
-          <div className="shrink-0 flex items-center gap-1.5 bg-surface-0 border border-border rounded-md px-2 py-0.5 text-[11px] font-black text-text-secondary">
+          <div aria-hidden className="shrink-0 flex items-center gap-1.5 bg-surface-0 border border-border rounded-md px-2 py-0.5 text-[11px] font-black text-text-secondary">
             <Command size={8} />
             <span>ESC</span>
           </div>
@@ -617,18 +623,21 @@ export function CommandPalette() {
         {/* Grouped Category Options List */}
         <div
           ref={scrollContainerRef}
+          id="palette-results"
+          role="listbox"
+          aria-label="Results"
           className="flex-1 overflow-y-auto py-2 max-h-[320px] scrollbar-thin scrollbar-thumb-[#113243]"
         >
           {orderedItems.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-10 text-center text-text-muted gap-2">
-              <HelpCircle size={22} className="opacity-30" />
+            <div role="status" className="flex flex-col items-center justify-center py-10 text-center text-text-muted gap-2">
+              <HelpCircle size={22} className="opacity-30" aria-hidden />
               <span className="text-[11px] font-bold">No results found for "{query}"</span>
             </div>
           ) : (
             Object.keys(categories).map((catName) => (
-              <div key={catName} className="space-y-0.5">
+              <div key={catName} role="group" aria-label={catName} className="space-y-0.5">
                 {/* Category Header */}
-                <div className="px-3.5 py-1 text-[11px] uppercase tracking-wider text-[#00b857] font-black bg-surface-1 opacity-75">
+                <div aria-hidden className="px-3.5 py-1 text-[11px] uppercase tracking-wider text-[#00b857] font-black bg-surface-1">
                   {catName}
                 </div>
 
@@ -641,6 +650,9 @@ export function CommandPalette() {
                   return (
                     <div
                       key={item.id}
+                      id={`palette-item-${currentAbsIdx}`}
+                      role="option"
+                      aria-selected={isActive}
                       onMouseEnter={() => setSelectedIndex(currentAbsIdx)}
                       onClick={() => {
                         closePalette();
@@ -653,7 +665,7 @@ export function CommandPalette() {
                         }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <Icon size={12} className={isActive ? 'text-[#00b857]' : 'text-text-muted'} />
+                        <Icon size={12} aria-hidden className={isActive ? 'text-[#00b857]' : 'text-text-muted'} />
                         <div className="flex flex-col min-w-0">
                           <span className="text-[11px] font-semibold truncate leading-tight">
                             {highlightText(item.name, query)}
@@ -668,6 +680,7 @@ export function CommandPalette() {
 
                       {!isModeFile && item.shortcut && (
                         <span className="text-[11px] font-mono font-bold text-text-muted bg-surface-0 border border-border px-1.5 py-0.5 rounded shrink-0">
+                          <span className="sr-only">, shortcut </span>
                           {item.shortcut}
                         </span>
                       )}

@@ -64,7 +64,8 @@ export default function App() {
     useMacroStore.getState().loadScripts();
     const startupTimer = setTimeout(() => startAutomations(), 1000);
 
-    // Close splashscreen and show main window after dependencies are initialized
+    // The page has drawn: the app swaps the splash for this window as soon as
+    // starting up has finished.
     const splashTimer = setTimeout(async () => {
       try {
         const { invoke } = await import('@tauri-apps/api/core');
@@ -72,7 +73,7 @@ export default function App() {
       } catch (err) {
         console.error('Failed to transition from splashscreen to main window:', err);
       }
-    }, 2500);
+    }, 100);
 
     // Listen for transfer progress events from Rust backend
     const unlisten = listen<TransferProgress>('transfer-progress', (event) => {

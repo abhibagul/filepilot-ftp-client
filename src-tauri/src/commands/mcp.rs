@@ -14,23 +14,122 @@ pub struct McpCommand {
     pub args: Vec<String>,
 }
 
+/// The program agents start. On Windows a copy of FilePilot (see
+/// [`server_copy`]); elsewhere FilePilot itself.
+fn server_program() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    {
+        Ok(server_copy::path())
+    }
+    #[cfg(not(windows))]
+    {
+        // An AppImage runs from a temporary mount; agents must start the file itself.
+        std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_exe().ok())
+            .ok_or_else(|| "Could not find FilePilot's own program file".to_string())
+    }
+}
+
+fn display_path(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().to_string();
+    text.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(text)
+}
+
 fn server_command() -> Result<McpCommand, String> {
-    // An AppImage runs from a temporary mount; agents must start the file itself.
-    let program = std::env::var_os("APPIMAGE")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
-        .ok_or("Could not find FilePilot's own program file")?;
-    let program = program.to_string_lossy().to_string();
-    let program = program.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(program);
+    #[cfg(windows)]
+    server_copy::ensure()?;
     Ok(McpCommand {
-        program,
+        program: display_path(&server_program()?),
         args: vec!["mcp".into()],
     })
 }
 
+/// Agents run a copy of FilePilot on Windows, kept in FilePilot's data folder.
+///
+/// Windows cannot replace a program file while it runs, and agent apps keep
+/// their MCP servers running for as long as they are open. Started from
+/// FilePilot's own file, they would make updates (and rebuilds) fail with
+/// "Access is denied". The copy is refreshed when FilePilot starts; a copy in
+/// use is renamed out of the way (Windows allows that) and removed later.
+#[cfg(windows)]
+pub mod server_copy {
+    use std::path::{Path, PathBuf};
+
+    const NAME: &str = "FilePilot-mcp.exe";
+    const OLD: &str = "FilePilot-mcp.old-";
+
+    fn dir() -> PathBuf {
+        filepilot_core::mcp::policy::data_dir().join("mcp-server")
+    }
+
+    pub fn path() -> PathBuf {
+        dir().join(NAME)
+    }
+
+    /// Same size and time: copying keeps the file's modified time.
+    fn same(a: &Path, b: &Path) -> bool {
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.len() == b.len() && a.modified().ok() == b.modified().ok(),
+            _ => false,
+        }
+    }
+
+    /// Copies that were in use earlier, and half-written ones.
+    fn clean_up(dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(OLD) || name.ends_with(".tmp") {
+                // Still running: try again next time.
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+
+    /// Make the copy match this FilePilot.
+    pub fn ensure() -> Result<PathBuf, String> {
+        let exe = std::env::current_exe().map_err(|e| format!("Finding FilePilot's program file: {}", e))?;
+        let dir = dir();
+        let target = dir.join(NAME);
+        clean_up(&dir);
+        if same(&exe, &target) {
+            return Ok(target);
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Creating {}: {}", dir.display(), e))?;
+        let tmp = dir.join(format!("{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::copy(&exe, &tmp).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Copying FilePilot for agents to {}: {}", dir.display(), e)
+        })?;
+        if std::fs::rename(&tmp, &target).is_err() {
+            // An agent is running the old copy: move it aside, it keeps running.
+            let old = dir.join(format!("{}{}.exe", OLD, uuid::Uuid::new_v4()));
+            let moved = std::fs::rename(&target, &old).and_then(|_| std::fs::rename(&tmp, &target));
+            if let Err(e) = moved {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("Updating FilePilot's copy for agents: {}", e));
+            }
+        }
+        tracing::info!("Updated FilePilot's copy for agents at {}", target.display());
+        Ok(target)
+    }
+
+    /// At startup: refresh the copy if agents use one (it's not made until
+    /// FilePilot is added to an agent app).
+    pub fn refresh() {
+        if path().exists() {
+            if let Err(e) = ensure() {
+                tracing::warn!("{}", e);
+            }
+        }
+    }
+}
+
 #[tauri::command]
-pub fn mcp_server_command() -> Result<McpCommand, String> {
-    server_command()
+pub async fn mcp_server_command() -> Result<McpCommand, String> {
+    // Copying FilePilot for agents takes a moment.
+    tokio::task::spawn_blocking(server_command).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -94,7 +193,24 @@ pub struct AgentApp {
     pub installed: bool,
     /// Whether FilePilot is already in its settings (`None`: unknown).
     pub added: Option<bool>,
+    /// Added, but starting another FilePilot program than this one would.
+    pub outdated: bool,
     pub config_path: Option<String>,
+}
+
+/// The command an agent app's settings give for FilePilot.
+fn registered_program(config: &Value) -> Option<String> {
+    config.get("mcpServers")?.get("filepilot")?.get("command")?.as_str().map(str::to_string)
+}
+
+fn is_outdated(registered: Option<&str>) -> bool {
+    let (Some(registered), Ok(expected)) = (registered, server_program()) else { return false };
+    let expected = display_path(&expected);
+    if cfg!(windows) {
+        !registered.eq_ignore_ascii_case(&expected)
+    } else {
+        registered != expected
+    }
 }
 
 /// Claude Code's `claude` command. Its installers put it in folders that are
@@ -141,22 +257,23 @@ fn which(name: &str) -> Option<PathBuf> {
 
 #[tauri::command]
 pub fn mcp_agent_apps() -> Vec<AgentApp> {
+    let claude_code = dirs::home_dir().and_then(|h| read_json(&h.join(".claude.json")).ok());
     let mut apps = vec![AgentApp {
         id: "claude_code".into(),
         installed: find_claude().is_some(),
-        added: dirs::home_dir().and_then(|h| {
-            let v = read_json(&h.join(".claude.json")).ok()?;
-            Some(v.get("mcpServers").and_then(|s| s.get("filepilot")).is_some())
-        }),
+        added: claude_code.as_ref().map(|v| v.get("mcpServers").and_then(|s| s.get("filepilot")).is_some()),
+        outdated: is_outdated(claude_code.as_ref().and_then(registered_program).as_deref()),
         config_path: None,
     }];
     for (id, path) in [("claude_desktop", claude_desktop_config()), ("cursor", cursor_config())] {
         let installed = path.as_ref().and_then(|p| p.parent()).map(|d| d.is_dir()).unwrap_or(false);
-        let added = path.as_ref().and_then(|p| read_json(p).ok()).map(|v| v.get("mcpServers").and_then(|s| s.get("filepilot")).is_some());
+        let config = path.as_ref().and_then(|p| read_json(p).ok());
+        let added = config.as_ref().map(|v| v.get("mcpServers").and_then(|s| s.get("filepilot")).is_some());
         apps.push(AgentApp {
             id: id.into(),
             installed,
             added,
+            outdated: is_outdated(config.as_ref().and_then(registered_program).as_deref()),
             config_path: path.map(|p| p.to_string_lossy().to_string()),
         });
     }
@@ -166,7 +283,7 @@ pub fn mcp_agent_apps() -> Vec<AgentApp> {
 /// Add FilePilot to an agent app's MCP servers. Returns what was done.
 #[tauri::command]
 pub async fn mcp_add_to_app(client: String) -> Result<String, String> {
-    let cmd = server_command()?;
+    let cmd = tokio::task::spawn_blocking(server_command).await.map_err(|e| e.to_string())??;
     if client == "claude_code" {
         return tokio::task::spawn_blocking(move || add_to_claude_code(&cmd))
             .await

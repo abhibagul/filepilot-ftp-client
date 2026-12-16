@@ -1,39 +1,92 @@
 // Splash screen progress (a separate file: the content security policy blocks inline scripts).
-const progressEl = document.getElementById('progress');
+const footerEl = document.getElementById('footer');
+const trackEl = document.getElementById('track');
+const barEl = document.getElementById('bar');
 const statusEl = document.getElementById('status');
+const versionEl = document.getElementById('version');
+const tipEl = document.getElementById('tip');
 
-function updateProgress(percent, text) {
-  progressEl.style.width = `${percent}%`;
-  statusEl.textContent = text;
+let shown = 0;
+
+function update(percent, text) {
+  // Never move backwards: an event and the first status query can cross.
+  if (percent < shown) return;
+  shown = percent;
+  barEl.style.width = `${Math.max(4, percent)}%`;
+  trackEl.setAttribute('aria-valuenow', String(percent));
+  if (text) statusEl.textContent = text;
+  const failed = percent >= 100 && text && text !== 'Ready';
+  footerEl.classList.toggle('error', !!failed);
+  barEl.classList.toggle('done', percent >= 100);
 }
 
-// Listen for real-time initialization events from Rust backend
-if (window.__TAURI__) {
-  window.__TAURI__.event.listen('splash-status', (event) => {
-    const { percent, text } = event.payload;
-    updateProgress(percent, text);
-  });
-} else {
-  // Fallback simulation for browser previews
-  const milestones = [
-    { percent: 10, text: 'Loading native configuration...' },
-    { percent: 25, text: 'Resolving database connections...' },
-    { percent: 45, text: 'Loading profile synchronization metadata...' },
-    { percent: 65, text: 'Initializing external KMS adapters...' },
-    { percent: 85, text: 'Loading extensions and macros...' },
-    { percent: 95, text: 'Starting secure user session...' },
-    { percent: 100, text: 'Ready' }
-  ];
+function showVersion(version) {
+  if (!version) return;
+  versionEl.textContent = `v${version}`;
+  versionEl.classList.add('shown');
+}
 
-  let currentStep = 0;
-  function runMilestones() {
-    if (currentStep < milestones.length) {
-      const milestone = milestones[currentStep];
-      updateProgress(milestone.percent, milestone.text);
-      currentStep++;
-      const nextDelay = currentStep === milestones.length - 1 ? 400 : 250;
-      setTimeout(runMilestones, nextDelay);
-    }
+// Something useful to read while waiting: a tip, a different one each start.
+const TIPS = [
+  ['Press', 'Ctrl+K', 'to run any command'],
+  ['Press', 'Ctrl+P', 'to jump to a file'],
+  ['Press', 'F6', 'to move between parts of the window'],
+  ['Press', 'Ctrl+N', 'for a new connection'],
+  ['Press', 'Ctrl+Enter', 'to transfer the selected files'],
+  ['Press', '?', 'to see every keyboard shortcut'],
+  ['Press', 'Ctrl+L', 'to type a folder path'],
+  ['Press', 'Ctrl+T', 'for a new tab'],
+  ['Drag files from Explorer or Finder onto a pane to upload them'],
+  ['Right-click a folder to pin it for quick access'],
+];
+
+function renderTip(tip) {
+  tipEl.textContent = '';
+  if (tip.length === 1) {
+    tipEl.textContent = tip[0];
+    return;
   }
-  setTimeout(runMilestones, 150);
+  const [before, key, after] = tip;
+  const kbd = document.createElement('kbd');
+  kbd.textContent = key;
+  tipEl.append(`${before} `, kbd, ` ${after}`);
 }
+
+let tipIndex = Math.floor(Math.random() * TIPS.length);
+function nextTip() {
+  tipEl.classList.add('out');
+  setTimeout(() => {
+    renderTip(TIPS[tipIndex % TIPS.length]);
+    tipIndex += 1;
+    tipEl.classList.remove('out');
+  }, 350);
+}
+setTimeout(nextTip, 450);
+setInterval(nextTip, 3200);
+
+const tauri = window.__TAURI__;
+if (tauri) {
+  // Progress sent before this page loaded is only in the status query.
+  tauri.event
+    .listen('splash-status', (event) => update(event.payload.percent, event.payload.text))
+    .catch(() => {});
+  tauri.core
+    .invoke('get_splash_status')
+    .then((s) => {
+      showVersion(s.version);
+      if (s.text) update(s.percent, s.text);
+    })
+    .catch(() => {});
+} else {
+  // Browser preview: walk through the steps.
+  const steps = [
+    [10, 'Starting up…'],
+    [30, 'Opening your connections…'],
+    [60, 'Loading settings…'],
+    [80, 'Starting scheduled tasks…'],
+    [100, 'Ready'],
+  ];
+  steps.forEach(([percent, text], i) => setTimeout(() => update(percent, text), 300 + i * 350));
+}
+
+update(0, '');

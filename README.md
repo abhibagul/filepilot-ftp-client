@@ -142,7 +142,7 @@ FilePilot includes a [Model Context Protocol](https://modelcontextprotocol.io) s
 
 Every tool call, including refused ones, is listed under **Activity** on the same page. Before an agent replaces or deletes anything, FilePilot keeps a copy on your computer, so each change can be **undone** from the list for a week. Changes whose copy would be over 100 MB are refused. Settings apply right away, also to agents that are already running.
 
-The agent starts its own copy of FilePilot in the background (`FilePilot mcp`), which talks to the FilePilot app you have open. If your saved passwords are protected by a master password, FilePilot asks once per agent session whether the agent may open them, and the app must be unlocked. Without the app open, use connections without a saved password (SSH keys, cloud sign-ins) or set `FILEPILOT_MASTER_PASSWORD` in the agent's MCP settings.
+The agent starts its own copy of FilePilot in the background (`FilePilot mcp`), which talks to the FilePilot app you have open. On Windows that copy lives in FilePilot's data folder (`mcp-server`), so an agent left open never blocks FilePilot's updates; FilePilot keeps it up to date. If Settings → AI agents shows **Update** next to an app, click it once. If your saved passwords are protected by a master password, FilePilot asks once per agent session whether the agent may open them, and the app must be unlocked. Without the app open, use connections without a saved password (SSH keys, cloud sign-ins) or set `FILEPILOT_MASTER_PASSWORD` in the agent's MCP settings.
 
 Tools: `list_connections`, `list_directory`, `get_info`, `read_text_file`, `find_files`, `download`, `upload`, `write_text_file`, `create_folder`, `rename`, `delete`.
 

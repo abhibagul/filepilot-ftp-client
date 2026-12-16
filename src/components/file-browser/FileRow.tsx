@@ -46,11 +46,19 @@ import { productionWarning, guardProduction } from '../../lib/productionGuard';
 import { useExternalEditStore } from '../../stores/externalEditStore';
 import { webUrlFor } from '../../lib/connectionMeta';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { useClampedPosition, useMenuKeys } from '../../lib/useMenuKeys';
+import type { RowAction } from '../../lib/fileActions';
 
 interface FileRowProps {
   pane: 'local' | 'remote';
   entry: RemoteEntry;
   index: number;
+  /** Id for the list's aria-activedescendant. */
+  rowId: string;
+  /** The keyboard cursor is on this row. */
+  isCursor: boolean;
+  /** Rows in the list (it is virtualized: most are not in the page). */
+  setSize: number;
   isSelected: boolean;
   onSelect: (entry: RemoteEntry, index: number, e: React.MouseEvent) => void;
   onOpen: (entry: RemoteEntry) => void;
@@ -63,6 +71,9 @@ export function FileRow({
   pane,
   entry,
   index,
+  rowId,
+  isCursor,
+  setSize,
   isSelected,
   onSelect,
   onOpen,
@@ -79,6 +90,10 @@ export function FileRow({
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const isImage = /\.(png|jpe?g|gif|webp|svg|ico|bmp)$/i.test(entry.name);
   const menuRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const closeMenu = () => setMenuOpen(false);
+  useMenuKeys(menuRef, closeMenu, menuOpen);
+  const menuAt = useClampedPosition(menuRef, menuPos.x, menuPos.y, menuOpen);
 
   const {
     refreshLocal,
@@ -172,6 +187,23 @@ export function FileRow({
       }
     }
   };
+
+  // Keys pressed in the list (Enter, F2, the menu key) for this row.
+  useEffect(() => {
+    const onAction = (e: Event) => {
+      const { pane: p, path, action } = (e as CustomEvent<{ pane: string; path: string; action: RowAction }>).detail;
+      if (p !== pane || path !== entry.path) return;
+      if (action === 'open') void handleDoubleClick();
+      else if (action === 'rename') void handleRename();
+      else if (action === 'menu') {
+        const box = rowRef.current?.getBoundingClientRect();
+        setMenuPos({ x: (box?.left ?? 0) + 32, y: (box?.bottom ?? 0) - 4 });
+        setMenuOpen(true);
+      }
+    };
+    window.addEventListener('file-row-action', onAction);
+    return () => window.removeEventListener('file-row-action', onAction);
+  });
 
   const handleDragStart = (e: React.DragEvent) => {
     if (entry.path === 'PARENT_DIR') {
@@ -515,9 +547,29 @@ export function FileRow({
     }
   }
 
+  const rowLabel =
+    entry.path === 'PARENT_DIR'
+      ? 'Up to the parent folder'
+      : [
+          entry.name,
+          entry.entry_type === 'directory' ? 'folder' : entry.entry_type === 'symlink' ? 'link' : formatBytes(entry.size),
+          entry.modified ? `modified ${formatDate(entry.modified)}` : '',
+          gitStatus ? `git ${gitStatus}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+
   return (
     <>
       <div
+        ref={rowRef}
+        id={rowId}
+        role="option"
+        aria-selected={isSelected}
+        aria-setsize={setSize}
+        aria-posinset={index + 1}
+        aria-label={rowLabel}
+        data-cursor={isCursor ? 'true' : undefined}
         data-path={entry.path}
         draggable={entry.path !== 'PARENT_DIR' ? 'true' : 'false'}
         onDragStart={handleDragStart}
@@ -601,11 +653,16 @@ export function FileRow({
       {menuOpen && createPortal(
         <div
           ref={menuRef}
-          className="fixed z-50 min-w-[160px] bg-surface-1/95 backdrop-blur-md border border-border shadow-2xl rounded-lg py-1 text-xs"
-          style={{ top: menuPos.y, left: menuPos.x }}
+          role="menu"
+          aria-label={`Actions for ${entry.name}`}
+          onContextMenu={(e) => e.preventDefault()}
+          className="file-menu fixed z-50 min-w-[160px] bg-surface-1/95 backdrop-blur-md border border-border shadow-2xl rounded-lg py-1 text-xs"
+          style={{ top: menuAt.top, left: menuAt.left }}
         >
           {activeConnection && (
             <button
+              role="menuitem"
+              type="button"
               onClick={handleTransfer}
               className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
             >
@@ -625,6 +682,8 @@ export function FileRow({
 
           {entry.entry_type === 'file' && (
             <button
+              role="menuitem"
+              type="button"
               onClick={() => {
                 setMenuOpen(false);
                 if (isImage) {
@@ -642,6 +701,8 @@ export function FileRow({
 
           {entry.entry_type === 'file' && !isLocalFs && (
             <button
+              role="menuitem"
+              type="button"
               onClick={async () => {
                 setMenuOpen(false);
                 if (!(await guardProduction(connectionId, 'edit', `Open “${entry.name}” in your editor. Every save uploads it to the server.`))) return;
@@ -662,6 +723,8 @@ export function FileRow({
 
           {entry.entry_type === 'file' && opposingEntries && opposingEntries.some(o => o.name.replace(/[/\\]$/, '').toLowerCase() === entry.name.replace(/[/\\]$/, '').toLowerCase() && o.entry_type === 'file') && (
             <button
+              role="menuitem"
+              type="button"
               onClick={() => { setMenuOpen(false); setIsDiffOpen(true); }}
               className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
             >
@@ -672,6 +735,8 @@ export function FileRow({
 
           {entry.entry_type === 'directory' && entry.name !== '..' && entry.name !== '.' && (
             <button
+              role="menuitem"
+              type="button"
               onClick={() => {
                 setMenuOpen(false);
                 if (isPinned) {
@@ -697,6 +762,8 @@ export function FileRow({
 
           {entry.name !== '..' && entry.name !== '.' && (
             <button
+              role="menuitem"
+              type="button"
               disabled={!isSftpSupported}
               onClick={handleCompress}
               className={`flex items-center gap-2 w-full px-3 py-1.5 transition-colors text-left border-none bg-transparent ${
@@ -712,6 +779,8 @@ export function FileRow({
 
           {entry.entry_type === 'file' && /\.(zip|tar\.gz|tgz|tar)$/i.test(entry.name) && (
             <button
+              role="menuitem"
+              type="button"
               disabled={!isSftpSupported}
               onClick={handleExtract}
               className={`flex items-center gap-2 w-full px-3 py-1.5 transition-colors text-left border-none bg-transparent ${
@@ -726,6 +795,8 @@ export function FileRow({
           )}
 
           <button
+            role="menuitem"
+            type="button"
             onClick={() => {
               setMenuOpen(false);
               navigator.clipboard.writeText(entry.path).then(
@@ -741,6 +812,8 @@ export function FileRow({
 
           {pane === 'remote' && activeConnection && (
             <button
+              role="menuitem"
+              type="button"
               onClick={() => {
                 setMenuOpen(false);
                 const link = `${activeConnection.protocol.toLowerCase()}://${activeConnection.host}${entry.path}`;
@@ -762,6 +835,8 @@ export function FileRow({
             if (!paneProfile.options?.ui_web_url) {
               return (
                 <button
+                  role="menuitem"
+                  type="button"
                   onClick={() => {
                     setMenuOpen(false);
                     window.dispatchEvent(new CustomEvent('edit-connection-profile', { detail: paneProfile.id }));
@@ -778,6 +853,8 @@ export function FileRow({
             return (
               <>
                 <button
+                  role="menuitem"
+                  type="button"
                   onClick={() => {
                     setMenuOpen(false);
                     navigator.clipboard.writeText(url).then(
@@ -791,6 +868,8 @@ export function FileRow({
                   <span>Copy Web URL</span>
                 </button>
                 <button
+                  role="menuitem"
+                  type="button"
                   onClick={() => {
                     setMenuOpen(false);
                     openUrl(url).catch((err) => notify('Could not open the browser: ' + err, 'error'));
@@ -806,6 +885,8 @@ export function FileRow({
 
           {pane === 'remote' && activeConnection?.capabilities?.can_presign && entry.entry_type === 'file' && (
             <button
+              role="menuitem"
+              type="button"
               onClick={async () => {
                 setMenuOpen(false);
                 const input = window.prompt('Share link valid for how many hours? (max 168)', '24');
@@ -831,6 +912,8 @@ export function FileRow({
           )}
 
           <button
+            role="menuitem"
+            type="button"
             onClick={handleNewFolder}
             className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
           >
@@ -839,6 +922,8 @@ export function FileRow({
           </button>
 
           <button
+            role="menuitem"
+            type="button"
             onClick={handleNewFile}
             className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
           >
@@ -847,6 +932,8 @@ export function FileRow({
           </button>
 
           <button
+            role="menuitem"
+            type="button"
             onClick={handleRename}
             className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
           >
@@ -855,6 +942,8 @@ export function FileRow({
           </button>
 
           <button
+            role="menuitem"
+            type="button"
             onClick={() => {
               setMenuOpen(false);
               if (onBatchRename) onBatchRename();
@@ -866,6 +955,8 @@ export function FileRow({
           </button>
 
           <button
+            role="menuitem"
+            type="button"
             onClick={handlePermissions}
             className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
           >
@@ -874,6 +965,8 @@ export function FileRow({
           </button>
 
           <button
+            role="menuitem"
+            type="button"
             onClick={handleRefresh}
             className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
           >
@@ -882,6 +975,8 @@ export function FileRow({
           </button>
 
           <button
+            role="menuitem"
+            type="button"
             onClick={handleProperties}
             className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
           >
@@ -889,9 +984,11 @@ export function FileRow({
             <span>Properties</span>
           </button>
 
-          <div className="border-t border-border my-1" />
+          <div role="separator" className="border-t border-border my-1" />
 
           <button
+            role="menuitem"
+            type="button"
             onClick={handleDelete}
             className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-accent-red/20 text-accent-red hover:text-accent-red transition-colors text-left border-none bg-transparent cursor-pointer"
           >

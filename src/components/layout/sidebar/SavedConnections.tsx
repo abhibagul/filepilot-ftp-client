@@ -407,7 +407,7 @@ export function SavedConnections({ onConnect, onPinClick, onImportBackup, onExpo
             onClick={() => useConnectionTestStore.getState().open('All connections', regular)}
             title="Test all connections"
             aria-label="Test all connections"
-            className="p-1 rounded hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors cursor-pointer border-none bg-transparent"
+            className="w-6 h-6 flex items-center justify-center rounded hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors cursor-pointer border-none bg-transparent"
           >
             <Activity size={11} />
           </button>
@@ -415,7 +415,7 @@ export function SavedConnections({ onConnect, onPinClick, onImportBackup, onExpo
             onClick={headerMenu}
             title="More"
             aria-label="More connection actions"
-            className="p-1 rounded hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors cursor-pointer border-none bg-transparent"
+            className="w-6 h-6 flex items-center justify-center rounded hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors cursor-pointer border-none bg-transparent"
           >
             <MoreHorizontal size={11} />
           </button>

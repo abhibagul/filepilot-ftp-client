@@ -31,6 +31,12 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
         listeners.set(args.event, (listeners.get(args.event) ?? []).filter((id) => id !== args.eventId));
         return null;
       }
+      if (cmd === 'window_frame') {
+        return { custom: true, outline: true };
+      }
+      if (cmd === 'plugin:window|is_maximized') {
+        return false;
+      }
       if (cmd === 'mcp_undo') {
         return 'Put back the earlier /var/www/.htaccess';
       }
@@ -144,9 +150,9 @@ FilePilotAPI.registerPanel("vault-stats", {
       }
       if (cmd === 'mcp_agent_apps') {
         return [
-          { id: 'claude_code', installed: true, added: true, config_path: null },
-          { id: 'claude_desktop', installed: true, added: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\Claude\\claude_desktop_config.json' },
-          { id: 'cursor', installed: false, added: false, config_path: 'C:\\Users\\me\\.cursor\\mcp.json' },
+          { id: 'claude_code', installed: true, added: true, outdated: true, config_path: null },
+          { id: 'claude_desktop', installed: true, added: false, outdated: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\Claude\\claude_desktop_config.json' },
+          { id: 'cursor', installed: false, added: false, outdated: false, config_path: 'C:\\Users\\me\\.cursor\\mcp.json' },
         ];
       }
       if (cmd === 'mcp_activity') {

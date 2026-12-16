@@ -5,6 +5,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/stop-dev-mcp.mjs",
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",

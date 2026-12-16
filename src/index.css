@@ -66,9 +66,11 @@
   --color-surface-4: #e1f3ea;
   --color-surface-hover: #f4f6f6;
 
+  /* Muted text still reads at 4.5:1 (WCAG AA) on every surface. */
   --color-text-primary: #1c2d38;
-  --color-text-secondary: #5c6c75;
-  --color-text-muted: #889aa3;
+  --color-text-secondary: #46565f;
+  --color-text-muted: #5f717a;
+  --color-accent-red: #b91c1c;
 
   --color-border: #d8e2e0;
   --color-border-hover: #b2c2bf;
@@ -85,8 +87,9 @@
   --color-surface-hover: #12303f !important;
 
   --color-text-primary: #e8f0f2 !important;
-  --color-text-secondary: #9fb2bc !important;
-  --color-text-muted: #6f8794 !important;
+  --color-text-secondary: #a7b9c3 !important;
+  --color-text-muted: #859dab !important;
+  --color-accent-red: #f87171 !important;
 
   --color-border: #183444 !important;
   --color-border-hover: #29495b !important;
@@ -172,6 +175,96 @@ body {
 /* Its dimmed backdrop stays put while the dialog scrolls. */
 [role='dialog'][aria-modal='true'].fixed.inset-0 > .absolute.inset-0:first-child {
   position: fixed;
+}
+
+/* ── Contrast ──────────────────────────────────────────────────────── */
+
+/* White on the bright brand green is too faint to read (2.6:1): solid green
+   buttons and highlights use dark text instead (7:1). */
+:where(.bg-\[\#00b857\], .bg-brand-500, .bg-brand-400, .bg-\[\#00e660\]).text-white,
+:where(.hover\:bg-\[\#00b857\], .hover\:bg-brand-500, .hover\:bg-brand-400):hover.hover\:text-white:hover,
+.file-menu [role='menuitem']:hover {
+  color: #04131b;
+}
+
+/* Green text and icons on light backgrounds: a deeper green (5.5:1, also
+   on the light green highlights). */
+:root:not([data-theme='dark']) :where(.text-brand-500, .text-brand-400, .text-\[\#00b857\], .text-brand-300, .text-accent-green) {
+  color: #006b30;
+}
+
+/* Fixed greys from before the themes had their own: the theme's muted grey,
+   which is readable on both. */
+:root:not([data-theme='dark']) :where(.text-slate-400, .text-slate-450, .text-slate-455),
+[data-theme='dark'] :where(.text-slate-500, .text-slate-550) {
+  color: var(--color-text-muted);
+}
+
+/* ── Keyboard focus ────────────────────────────────────────────────── */
+
+/* A clear ring on whatever the keyboard is on. Unlayered, so it wins over
+   utilities like outline-none; text fields keep their own focus border. */
+:where(button, a[href], summary, [role='button'], [role='tab'], [role='switch'], [role='checkbox'],
+  [role='radio'], [role='menuitem'], [role='menuitemcheckbox'], [role='option'], [role='treeitem'],
+  [tabindex]:not([tabindex='-1']), input[type='checkbox'], input[type='radio'], input[type='range'],
+  select):focus-visible {
+  outline: 2px solid var(--color-brand-400);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Items in menus and lists: inside the item, so nothing clips it. */
+:where([role='menuitem'], [role='menuitemcheckbox'], [role='option']):focus-visible {
+  outline-offset: -2px;
+}
+.file-menu [role='menuitem']:focus-visible {
+  background: var(--color-brand-500);
+  color: #04131b;
+}
+
+/* A file list shows its keyboard cursor on a row, the list itself has no ring. */
+.file-list:focus-visible {
+  outline: none;
+}
+.file-list:focus [data-cursor='true'] {
+  box-shadow: inset 0 0 0 1.5px var(--color-brand-400);
+}
+.file-list:focus-visible [data-cursor='true'] {
+  box-shadow: inset 0 0 0 2px var(--color-brand-400);
+}
+
+/* ── Reduced motion (system setting, or Settings → Accessibility) ─────── */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+:root.reduce-motion *, :root.reduce-motion *::before, :root.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* ── Own title bar (frameless window) ───────────────────────────────── */
+
+/* Full-window layers (dialogs, backdrops, menus' click-catchers) start below
+   the title bar, so it stays visible and the window buttons keep working. */
+:root[data-titlebar] {
+  --titlebar-h: 2rem;
+}
+:root[data-titlebar] .fixed.inset-0,
+:root[data-titlebar] [role='dialog'][aria-modal='true'].fixed.inset-0 > .absolute.inset-0:first-child {
+  top: var(--titlebar-h);
+}
+
+/* Border around the window where the system draws none (Windows 10, Linux). */
+.window-outline {
+  inset: 0;
 }
 
 /* ── Selection ─────────────────────────────────────────────────────── */

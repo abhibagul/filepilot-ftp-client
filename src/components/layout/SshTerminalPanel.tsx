@@ -1936,6 +1936,7 @@ export function SshTerminalPanel() {
               type="text"
               value={sshHost}
               onChange={(e) => setSshHost(e.target.value)}
+              aria-label="Host"
               className="w-40 px-2.5 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono transition-all"
               placeholder="e.g. 192.168.1.1"
             />
@@ -1947,6 +1948,7 @@ export function SshTerminalPanel() {
               type="text"
               value={sshPort}
               onChange={(e) => setSshPort(e.target.value)}
+              aria-label="Port"
               className="w-12 px-2 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono text-center transition-all"
             />
           </div>
@@ -1957,6 +1959,7 @@ export function SshTerminalPanel() {
               type="text"
               value={sshUser}
               onChange={(e) => setSshUser(e.target.value)}
+              aria-label="User"
               className="w-24 px-2.5 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono transition-all"
             />
           </div>
@@ -1970,6 +1973,7 @@ export function SshTerminalPanel() {
               value={sshPass}
               onChange={(e) => setSshPass(e.target.value)}
               placeholder="••••••••"
+              aria-label="Password"
               className="w-32 px-2.5 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono transition-all"
             />
           </div>
@@ -1982,6 +1986,7 @@ export function SshTerminalPanel() {
               type="number"
               value={keepaliveInterval}
               onChange={(e) => setKeepaliveInterval(Math.max(0, parseInt(e.target.value) || 0))}
+              aria-label="Keepalive in seconds"
               className="w-14 px-2 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono text-center transition-all"
             />
           </div>

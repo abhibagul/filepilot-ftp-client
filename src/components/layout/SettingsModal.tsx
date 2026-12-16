@@ -6,7 +6,13 @@ import { AgentsTab } from './settings/AgentsTab';
 import { BackupCard } from './MaintenanceCards';
 import { SettingsSection, NotificationsCard, VerifyUploadsCard, RestoreSessionCard, ExternalEditorCard } from './settings/PreferencesCards';
 import { AboutTab, CreditsTab } from './settings/AboutTab';
-import { X, Award, AlertCircle, CheckCircle, Loader2, Globe, Eye, EyeOff, Server, Lock, Cpu, Timer, Check } from 'lucide-react';
+import { KeyboardTab } from './settings/KeyboardTab';
+import { AccessibilityTab } from './settings/AccessibilityTab';
+import {
+  X, Award, AlertCircle, CheckCircle, Loader2, Globe, Eye, EyeOff, Server, Lock, Cpu, Timer, Check, Search,
+  SlidersHorizontal, Accessibility, Keyboard, Shield, Bot, Zap, Puzzle, Building2, Import, Info, Heart,
+  type LucideIcon,
+} from 'lucide-react';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { getSetting, saveSetting, testWebhookNotification, fetchVaultProfiles, testVaultConnection, reloadBandwidthSettings } from '../../lib/tauri-api';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
@@ -17,7 +23,112 @@ interface SettingsModalProps {
   initialTab?: TabType;
 }
 
-type TabType = 'general' | 'security' | 'enterprise' | 'migration' | 'plugins' | 'automation' | 'agents' | 'about' | 'credits';
+type TabType =
+  | 'general'
+  | 'accessibility'
+  | 'keyboard'
+  | 'security'
+  | 'enterprise'
+  | 'migration'
+  | 'plugins'
+  | 'automation'
+  | 'agents'
+  | 'about'
+  | 'credits';
+
+interface Section {
+  id: TabType;
+  label: string;
+  icon: LucideIcon;
+  group: string;
+  description: string;
+  /** Extra words the settings search finds this section by. */
+  keywords: string;
+}
+
+const SECTIONS: Section[] = [
+  {
+    id: 'general',
+    label: 'General',
+    icon: SlidersHorizontal,
+    group: 'Preferences',
+    description: 'Transfers, notifications, your editor and what happens when FilePilot starts.',
+    keywords: 'transfer parallel threads speed bandwidth limit schedule checksum verify upload notifications sounds editor vs code restore session tabs webhook backup export',
+  },
+  {
+    id: 'accessibility',
+    label: 'Accessibility',
+    icon: Accessibility,
+    group: 'Preferences',
+    description: 'Size, motion, keyboard use and screen readers.',
+    keywords: 'zoom size bigger smaller text font scale motion animation reduce screen reader narrator nvda voiceover',
+  },
+  {
+    id: 'keyboard',
+    label: 'Keyboard shortcuts',
+    icon: Keyboard,
+    group: 'Preferences',
+    description: 'Every shortcut, and how to use FilePilot without a mouse.',
+    keywords: 'keys hotkeys shortcut keyboard navigation f6 tab',
+  },
+  {
+    id: 'security',
+    label: 'Security',
+    icon: Shield,
+    group: 'Preferences',
+    description: 'Encryption of transferred files and which addresses may connect.',
+    keywords: 'encryption password ip allowlist firewall decrypt',
+  },
+  {
+    id: 'agents',
+    label: 'AI agents',
+    icon: Bot,
+    group: 'Connect',
+    description: 'Let Claude Code, Claude Desktop, Cursor and other agents use your connections.',
+    keywords: 'mcp claude cursor agent ai approve undo',
+  },
+  {
+    id: 'automation',
+    label: 'Automations',
+    icon: Zap,
+    group: 'Connect',
+    description: 'Run macros and actions when something happens.',
+    keywords: 'automation rules trigger macro event script',
+  },
+  {
+    id: 'plugins',
+    label: 'Plugins',
+    icon: Puzzle,
+    group: 'Connect',
+    description: 'Add storage types and tools made by others.',
+    keywords: 'plugin extension marketplace install protocol',
+  },
+  {
+    id: 'migration',
+    label: 'Import sites',
+    icon: Import,
+    group: 'Connect',
+    description: 'Bring your saved sites from FileZilla, WinSCP, Cyberduck and others.',
+    keywords: 'import migrate filezilla winscp cyberduck transmit putty sites ssh config',
+  },
+  {
+    id: 'enterprise',
+    label: 'Enterprise',
+    icon: Building2,
+    group: 'Connect',
+    description: 'Shared vaults of connections and team notifications.',
+    keywords: 'vault corporate team webhook audit enterprise sync',
+  },
+  {
+    id: 'about',
+    label: 'About',
+    icon: Info,
+    group: 'FilePilot',
+    description: 'Version, updates, logs and support.',
+    keywords: 'version update logs diagnostics license support',
+  },
+  { id: 'credits', label: 'Credits', icon: Heart, group: 'FilePilot', description: 'The open-source projects FilePilot is built with.', keywords: 'credits thanks open source licenses' },
+];
 
 export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
   const {
@@ -28,7 +139,41 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
   } = useFileSystemStore();
 
 
-  const [activeTab, setActiveTab] = useState<TabType>(initialTab || 'general');
+  const [activeTab, setActiveTabState] = useState<TabType>(
+    SECTIONS.some((s) => s.id === initialTab) ? (initialTab as TabType) : 'general'
+  );
+  const setActiveTab = (tab: TabType) => {
+    setActiveTabState(tab);
+    setError(null);
+    setSuccess(null);
+  };
+  const [query, setQuery] = useState('');
+  const tabRefs = useRef<Partial<Record<TabType, HTMLButtonElement | null>>>({});
+  const visibleSections = (() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return SECTIONS;
+    return SECTIONS.filter((s) => `${s.label} ${s.description} ${s.keywords}`.toLowerCase().includes(q));
+  })();
+  const section = SECTIONS.find((s) => s.id === activeTab) ?? SECTIONS[0];
+
+  const goToTab = (tab: TabType, focus = false) => {
+    setActiveTab(tab);
+    if (focus) requestAnimationFrame(() => tabRefs.current[tab]?.focus());
+  };
+
+  const onNavKey = (e: React.KeyboardEvent) => {
+    const ids = visibleSections.map((s) => s.id);
+    const i = ids.indexOf(activeTab);
+    let next: TabType | undefined;
+    if (e.key === 'ArrowDown') next = ids[(i + 1) % ids.length];
+    else if (e.key === 'ArrowUp') next = ids[(i - 1 + ids.length) % ids.length];
+    else if (e.key === 'Home') next = ids[0];
+    else if (e.key === 'End') next = ids[ids.length - 1];
+    if (next) {
+      e.preventDefault();
+      goToTab(next, true);
+    }
+  };
   const [webhookUrl, setWebhookUrl] = useState('');
   const [vaults, setVaults] = useState<{ id: string; name: string; url: string; token: string; }[]>([]);
   const [newVaultUrl, setNewVaultUrl] = useState('');
@@ -243,175 +388,150 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
 
 
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div role="dialog" aria-modal="true" aria-labelledby="settings-dialog-title" className="fixed inset-0 z-50 flex items-center justify-center p-4">
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
 
       {/* Modal Content */}
-      <div className="relative w-full max-w-4xl bg-surface-1 text-text-primary rounded-2xl shadow-2xl overflow-hidden flex h-[min(660px,calc(100vh-2rem))] animate-fade-in text-xs">
+      <div className="relative w-full max-w-[960px] bg-surface-1 text-text-primary rounded-2xl border border-border shadow-2xl overflow-hidden flex h-[min(700px,calc(100vh-2rem-var(--titlebar-h,0px)))] animate-fade-in text-xs">
         
-        {/* Sidebar Nav */}
-        <div className="w-48 border-r border-border bg-surface-1 p-4 flex flex-col justify-between shrink-0 select-none">
-          <div className="space-y-4">
-            <div className="px-1">
-              <h2 className="text-xs font-bold text-text-primary tracking-wider uppercase">Settings</h2>
-              <p className="text-[11px] text-slate-400 mt-0.5">Configure Client</p>
-            </div>
-            
-            <nav className="flex flex-col gap-1.5 font-sans">
-              <button
-                type="button"
-                onClick={() => { setActiveTab('general'); setError(null); setSuccess(null); }}
-                className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
-                  activeTab === 'general'
-                    ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-              >
-                General & Transfer
-              </button>
-              <button
-                type="button"
-                onClick={() => { setActiveTab('security'); setError(null); setSuccess(null); }}
-                className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
-                  activeTab === 'security'
-                    ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-              >
-                Security & IP
-              </button>
-              <button
-                type="button"
-                onClick={() => { setActiveTab('enterprise'); setError(null); setSuccess(null); }}
-                className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
-                  activeTab === 'enterprise'
-                    ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-              >
-                Enterprise Sync
-              </button>
-              <button
-                type="button"
-                onClick={() => { setActiveTab('migration'); setError(null); setSuccess(null); }}
-                className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
-                  activeTab === 'migration'
-                    ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-              >
-                Migration & Import
-              </button>
-              <button
-                type="button"
-                onClick={() => { setActiveTab('plugins'); setError(null); setSuccess(null); }}
-                className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
-                  activeTab === 'plugins'
-                    ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-              >
-                Plugins & Extensions
-              </button>
-              <button
-                type="button"
-                onClick={() => { setActiveTab('automation'); setError(null); setSuccess(null); }}
-                className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
-                  activeTab === 'automation'
-                    ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-              >
-                Automations
-              </button>
-              <button
-                type="button"
-                onClick={() => { setActiveTab('agents'); setError(null); setSuccess(null); }}
-                className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
-                  activeTab === 'agents'
-                    ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-              >
-                AI agents
-              </button>
-              <button
-                type="button"
-                onClick={() => { setActiveTab('about'); setError(null); setSuccess(null); }}
-                className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
-                  activeTab === 'about'
-                    ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-              >
-                About FilePilot
-              </button>
-              <button
-                type="button"
-                onClick={() => { setActiveTab('credits'); setError(null); setSuccess(null); }}
-                className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
-                  activeTab === 'credits'
-                    ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-              >
-                Credits & Thanks
-              </button>
-            </nav>
+        {/* Sections */}
+        <div className="w-56 border-r border-border bg-surface-2/60 flex flex-col shrink-0 select-none min-h-0">
+          <div className="px-4 pt-4 pb-3 space-y-3">
+            <h2 id="settings-dialog-title" className="text-sm font-bold text-text-primary">
+              Settings
+            </h2>
+            <label className="relative block">
+              <span className="sr-only">Find a setting</span>
+              <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" aria-hidden />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && visibleSections[0]) {
+                    e.preventDefault();
+                    goToTab(visibleSections[0].id, true);
+                  } else if (e.key === 'ArrowDown' && visibleSections[0]) {
+                    e.preventDefault();
+                    goToTab(visibleSections.some((s) => s.id === activeTab) ? activeTab : visibleSections[0].id, true);
+                  }
+                }}
+                placeholder="Find a setting"
+                className="w-full h-8 pl-7 pr-2 rounded-lg bg-surface-1 border border-border text-[11px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-brand-500"
+              />
+            </label>
           </div>
 
-          <div className="px-1 text-[11px] text-slate-500 font-mono leading-relaxed border-t border-border pt-3">
-            FilePilot Client<br />v{__APP_VERSION__}
+          <nav
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label="Settings sections"
+            onKeyDown={onNavKey}
+            className="flex-1 min-h-0 overflow-y-auto px-2 pb-3 space-y-0.5"
+          >
+            {visibleSections.length === 0 && (
+              <p role="presentation" className="px-2 py-2 text-[11px] text-text-muted">
+                No setting matches “{query}”.
+              </p>
+            )}
+            {visibleSections.map((s, i) => {
+              const Icon = s.icon;
+              const selected = s.id === activeTab;
+              const groupStart = i === 0 || visibleSections[i - 1].group !== s.group;
+              return (
+                <div key={s.id} role="presentation">
+                  {groupStart && (
+                    <div role="presentation" className={`px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-text-muted ${i === 0 ? 'pt-0.5' : 'pt-3'}`}>
+                      {s.group}
+                    </div>
+                  )}
+                  <button
+                    ref={(el) => {
+                      tabRefs.current[s.id] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    id={`settings-tab-${s.id}`}
+                    aria-selected={selected}
+                    aria-controls="settings-panel"
+                    tabIndex={selected || (!visibleSections.some((v) => v.id === activeTab) && i === 0) ? 0 : -1}
+                    onClick={() => goToTab(s.id)}
+                    className={`relative w-full flex items-center gap-2.5 text-left pl-3 pr-2 py-1.5 rounded-lg text-xs border-none cursor-pointer transition-colors ${
+                      selected
+                        ? 'bg-brand-500/12 text-text-primary font-semibold'
+                        : 'bg-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary'
+                    }`}
+                  >
+                    {selected && <span aria-hidden className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-[#00b857]" />}
+                    <Icon size={14} aria-hidden className={selected ? 'text-[#00b857]' : 'text-text-muted'} />
+                    <span className="truncate">{s.label}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </nav>
+
+          <div className="px-4 py-3 border-t border-border text-[11px] text-text-muted flex items-center justify-between gap-2">
+            <span className="font-mono">v{__APP_VERSION__}</span>
+            <span>
+              <kbd className="font-mono">Esc</kbd> to close
+            </span>
           </div>
         </div>
 
-        {/* Form Body Area */}
+        {/* Section */}
         <div className="flex-1 flex flex-col min-w-0 bg-surface-1 text-text-primary">
           {/* Header */}
-          <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-surface-2 shrink-0">
-            <span className="font-bold text-text-primary text-xs uppercase tracking-wider">
-              {activeTab === 'general' ? 'General Configuration' : 
-               activeTab === 'security' ? 'Security Policies' : 
-               activeTab === 'enterprise' ? 'Corporate Integrations' : 
-               activeTab === 'migration' ? 'Import sites from other clients' : 
-               activeTab === 'plugins' ? 'Plugin & Extension Manager' : 
-               activeTab === 'automation' ? 'Automations' :
-               activeTab === 'agents' ? 'AI agents' :
-               activeTab === 'about' ? 'About FilePilot' : 'Credits & Thanks'}
-            </span>
+          <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-border shrink-0">
+            <div className="min-w-0">
+              <h3 id="settings-section-title" className="text-base font-bold text-text-primary leading-tight">
+                {section.label}
+              </h3>
+              <p className="text-[11px] text-text-secondary mt-1">{section.description}</p>
+            </div>
             <button aria-label="Close settings"
+              title="Close (Esc)"
               type="button"
               onClick={onClose}
-              className="p-1 rounded-lg hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
+              className="p-1.5 -mr-1.5 rounded-lg hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer shrink-0"
             >
-              <X size={15} />
+              <X size={16} />
             </button>
           </div>
 
           {/* Body Content */}
-          <div className="flex-1 overflow-y-auto p-5 space-y-4">
-            
-            {loading && (
-              <div className="flex items-center gap-2 p-2.5 rounded bg-blue-50 border border-blue-100 text-[11px] text-blue-700">
-                <Loader2 size={13} className="animate-spin shrink-0 text-blue-500" />
-                <span>Processing operation, please wait...</span>
-              </div>
-            )}
+          <div
+            id="settings-panel"
+            role="tabpanel"
+            aria-labelledby={`settings-tab-${activeTab}`}
+            className="flex-1 overflow-y-auto px-6 py-5 space-y-4"
+          >
+            <div role="status" aria-live="polite" className="space-y-2 empty:hidden">
+              {loading && (
+                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-accent-cyan/10 border border-accent-cyan/25 text-[11px] text-text-primary">
+                  <Loader2 size={13} className="animate-spin shrink-0 text-accent-cyan" aria-hidden />
+                  <span>Working on it…</span>
+                </div>
+              )}
 
-            {success && (
-              <div className="flex items-start gap-2 p-2.5 rounded bg-green-50 border border-green-100 text-[11px] text-green-700 animate-fade-in text-left">
-                <CheckCircle size={13} className="shrink-0 mt-0.5 text-green-600" />
-                <span>{success}</span>
-              </div>
-            )}
-            
+              {success && (
+                <div className="flex items-start gap-2 p-2.5 rounded-lg bg-accent-green/10 border border-accent-green/25 text-[11px] text-text-primary animate-fade-in text-left">
+                  <CheckCircle size={13} className="shrink-0 mt-0.5 text-accent-green" aria-hidden />
+                  <span>{success}</span>
+                </div>
+              )}
+            </div>
+
             {error && (
-              <div className="flex items-start gap-2 p-2.5 rounded bg-red-50 border border-red-100 text-[11px] text-red-600 animate-fade-in text-left">
-                <AlertCircle size={13} className="shrink-0 mt-0.5 text-red-500" />
+              <div role="alert" className="flex items-start gap-2 p-2.5 rounded-lg bg-accent-red/10 border border-accent-red/25 text-[11px] text-text-primary animate-fade-in text-left">
+                <AlertCircle size={13} className="shrink-0 mt-0.5 text-accent-red" aria-hidden />
                 <span>{error}</span>
               </div>
             )}
+
+            {activeTab === 'accessibility' && <AccessibilityTab onShowShortcuts={() => goToTab('keyboard')} />}
+            {activeTab === 'keyboard' && <KeyboardTab />}
 
             {/* GENERAL TAB */}
             {activeTab === 'general' && (

@@ -19,7 +19,7 @@ export function SettingsSection({ title, description, children }: { title: strin
   return (
     <section className="space-y-3">
       <div>
-        <h3 className="text-[11px] font-bold uppercase tracking-wider text-text-muted">{title}</h3>
+        <h4 className="text-[11px] font-bold uppercase tracking-wider text-text-muted">{title}</h4>
         {description && <p className="text-[11px] text-text-secondary mt-0.5">{description}</p>}
       </div>
       <div className="space-y-3">{children}</div>

@@ -5,9 +5,10 @@ pub mod logger;
 mod scheduler;
 mod secrets;
 mod shell;
+mod window_frame;
 
 use state::AppState;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 /// `FilePilot mcp`: the MCP server for AI agents, on stdin/stdout. Returns
 /// the exit code.
@@ -180,7 +181,9 @@ pub fn run() {
             commands::plugin::select_and_install_plugin,
             commands::plugin::fetch_plugin_registry,
             commands::plugin::install_plugin_from_url,
-            close_splashscreen,
+            window_frame::close_splashscreen,
+            window_frame::get_splash_status,
+            window_frame::window_frame,
             // Diagnostics, backup
             commands::diagnostics::get_diagnostics,
             commands::diagnostics::open_log_folder,
@@ -191,10 +194,21 @@ pub fn run() {
             // Logs to the console and to daily files in the app's log folder.
             commands::diagnostics::init_logging(app.path().app_log_dir().ok());
             tracing::info!("FilePilot {} starting", app.package_info().version);
+            // The app draws its own title bar (native on macOS).
+            window_frame::start_splash(app.handle());
+            if let Some(main) = app.get_webview_window("main") {
+                window_frame::setup(&main, true);
+            }
+            if let Some(splash) = app.get_webview_window("splashscreen") {
+                window_frame::setup(&splash, false);
+            }
             // Local copies of files edited in an external editor last time.
             commands::external_edit::clean_old_copies();
             // Link for AI agents: "ask me" approvals and protected passwords.
             mcp_broker::start(app.handle().clone());
+            // Agents run a copy of FilePilot on Windows: bring it up to date.
+            #[cfg(windows)]
+            std::thread::spawn(commands::mcp::server_copy::refresh);
 
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
@@ -213,37 +227,40 @@ pub fn run() {
 
             // Initialize database in background
             tauri::async_runtime::spawn(async move {
-                emit_splash_status(&app_handle, 10, "Initializing native configuration...");
+                window_frame::splash_status(&app_handle, 10, "Starting up…");
 
                 let app_dir = match app_handle.path().app_data_dir() {
                     Ok(dir) => dir,
                     Err(e) => {
                         tracing::error!("No app data folder: {}", e);
-                        emit_splash_status(&app_handle, 100, "Could not find the app data folder!");
+                        window_frame::splash_status(&app_handle, 100, "Could not find the app data folder");
+                        window_frame::splash_done(false);
                         return;
                     }
                 };
                 let db_path = app_dir.join("filepilot.db");
 
-                emit_splash_status(&app_handle, 30, "Connecting to database...");
+                window_frame::splash_status(&app_handle, 30, "Opening your connections…");
                 match filepilot_core::db::init_db(&db_path).await {
                     Ok(pool) => {
-                        emit_splash_status(&app_handle, 60, "Running database migrations...");
+                        window_frame::splash_status(&app_handle, 60, "Loading settings…");
                         let state = app_handle.state::<AppState>();
                         state.set_db(pool).await;
                         tracing::info!("Database initialized at {:?}", db_path);
                         crate::commands::transfer::load_bandwidth_settings(&state).await;
                         
-                        emit_splash_status(&app_handle, 80, "Starting background scheduler...");
+                        window_frame::splash_status(&app_handle, 80, "Starting scheduled tasks…");
                         let state_clone = state.inner().clone();
                         let handle_clone = app_handle.clone();
                         crate::scheduler::start_scheduler(state_clone, handle_clone);
 
-                        emit_splash_status(&app_handle, 100, "Ready");
+                        window_frame::splash_status(&app_handle, 100, "Ready");
+                        window_frame::splash_done(true);
                     }
                     Err(e) => {
                         tracing::error!("Failed to initialize database: {}", e);
-                        emit_splash_status(&app_handle, 100, "Database initialization failed!");
+                        window_frame::splash_status(&app_handle, 100, "Could not open the FilePilot database");
+                        window_frame::splash_done(false);
                     }
                 }
             });
@@ -257,24 +274,4 @@ pub fn run() {
                 mcp_broker::stop();
             }
         });
-}
-
-fn emit_splash_status(app_handle: &tauri::AppHandle, percent: u32, text: &str) {
-    if let Some(splashscreen) = app_handle.get_webview_window("splashscreen") {
-        let _ = splashscreen.emit("splash-status", serde_json::json!({
-            "percent": percent,
-            "text": text
-        }));
-    }
-}
-
-#[tauri::command]
-async fn close_splashscreen(app_handle: tauri::AppHandle) {
-    if let Some(splashscreen) = app_handle.get_webview_window("splashscreen") {
-        let _ = splashscreen.close();
-    }
-    if let Some(main) = app_handle.get_webview_window("main") {
-        let _ = main.show();
-        let _ = main.set_focus();
-    }
 }

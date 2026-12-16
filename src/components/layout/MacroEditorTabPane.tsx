@@ -379,7 +379,7 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
                   stopAllScripts();
                   addLog('--- Stopped ---');
                 }}
-                className="px-4 py-1.5 rounded-lg font-bold border-none cursor-pointer flex items-center gap-1.5 text-xs bg-accent-red text-white hover:opacity-90"
+                className="px-4 py-1.5 rounded-lg font-bold border-none cursor-pointer flex items-center gap-1.5 text-xs bg-red-700 text-white hover:opacity-90"
               >
                 <Square size={12} />
                 <span>Stop</span>

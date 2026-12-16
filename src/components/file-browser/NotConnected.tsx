@@ -56,7 +56,7 @@ export function NotConnected() {
         <div className="mx-auto mb-3 w-11 h-11 rounded-full bg-brand-500/10 text-brand-400 flex items-center justify-center">
           <Plug size={20} />
         </div>
-        <h3 className="text-sm font-semibold text-text-primary">Not connected</h3>
+        <h2 className="text-sm font-semibold text-text-primary">Not connected</h2>
         <p className="mt-1 text-xs text-text-secondary">
           Connect to a server or cloud storage to browse it here.
         </p>

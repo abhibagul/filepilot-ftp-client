@@ -31,6 +31,10 @@ import { SshMacroEditorTabPane } from './SshMacroEditorTabPane';
 
 import { useThemeStore } from '../../stores/themeStore';
 import { UpdateBanner } from './UpdateBanner';
+import { TitleBar, WindowOutline } from './TitleBar';
+import { useA11yPrefs } from '../../lib/a11yPrefs';
+import { isTypingTarget } from '../../lib/shortcuts';
+import { fileListCommand, focusFileList } from '../../lib/fileActions';
 
 // alert() from plugins and macro scripts shows the app's own dialog instead of
 // the browser one. (App code uses typed toasts; the type here is a guess from
@@ -165,20 +169,38 @@ export function AppShell() {
     const handleKeyDown = (e: KeyboardEvent) => {
       const isCtrl = e.ctrlKey || e.metaKey;
 
+      const key = e.key.toLowerCase();
+      const refreshActive = () => {
+        if (activePane === 'local') refreshLocal();
+        else if (activeConnection) refreshRemote(activeConnection.connection_id);
+      };
+
       // DevTools toggle shortcut (Ctrl+Shift+D) — works everywhere
-      if (isCtrl && e.shiftKey && e.key.toLowerCase() === 'd') {
+      if (isCtrl && e.shiftKey && key === 'd') {
         e.preventDefault();
         toggleDevtools().catch(console.error);
         return;
       }
 
-      const target = e.target as HTMLElement;
-      if (
-        (target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) ||
-        target.isContentEditable
-      ) {
+      // Bigger / smaller / normal size: anywhere, also while typing.
+      if (isCtrl && !e.altKey && ['=', '+', '-', '_', '0'].includes(e.key)) {
+        e.preventDefault();
+        const prefs = useA11yPrefs.getState();
+        if (e.key === '0') prefs.setZoom(1);
+        else if (e.key === '-' || e.key === '_') prefs.zoomOut();
+        else prefs.zoomIn();
         return;
       }
+
+      // F5 and Ctrl+R would reload the whole app in the web view: they
+      // refresh the file list instead (a file list handles them itself).
+      if (e.key === 'F5' || (isCtrl && key === 'r')) {
+        e.preventDefault();
+        if (!e.defaultPrevented && !isTypingTarget(e.target)) refreshActive();
+        return;
+      }
+
+      if (e.defaultPrevented || isTypingTarget(e.target)) return;
 
 
       if ((isCtrl && e.shiftKey && e.key.toLowerCase() === 'p') || (isCtrl && e.key.toLowerCase() === 'k')) {
@@ -194,28 +216,33 @@ export function AppShell() {
       } else if (isCtrl && !e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         setFilePaletteOpen(true);
-      } else if (isCtrl && e.key.toLowerCase() === 'n') {
+      } else if (isCtrl && key === 'n' && e.shiftKey) {
+        e.preventDefault();
+        fileListCommand(activePane, 'new-folder');
+      } else if (isCtrl && key === 'n') {
         e.preventDefault();
         setEditingProfile(null);
         setShowConnectionModal(true);
-      } else if (isCtrl && e.key.toLowerCase() === 's') {
+      } else if (isCtrl && (key === 's' || e.key === ',')) {
         e.preventDefault();
         setShowSettingsModal(true);
-      } else if (isCtrl && e.key.toLowerCase() === 'f') {
+      } else if (isCtrl && key === 'f') {
         e.preventDefault();
         setSearchOpen(true);
-      } else if (isCtrl && e.key.toLowerCase() === 'r') {
+      } else if (isCtrl && !e.shiftKey && !e.altKey && (e.key === '1' || e.key === '2')) {
+        // Left / right file list (when the tab shows files).
         e.preventDefault();
-        if (activePane === 'local') {
-          refreshLocal();
-        } else if (activeConnection) {
-          refreshRemote(activeConnection.connection_id);
+        focusFileList(e.key === '1' ? 'local' : 'remote');
+      } else if (isCtrl && (key === 'j' || e.key === '`')) {
+        e.preventDefault();
+        const fs = useFileSystemStore.getState();
+        if (fs.showMessageLog || fs.showTransferPanel) {
+          if (fs.showMessageLog) fs.toggleMessageLog();
+          if (fs.showTransferPanel) fs.toggleTransferPanel();
+        } else {
+          fs.toggleTransferPanel();
         }
-      } else if (e.key === 'Tab' && !isCtrl) {
-        e.preventDefault();
-        const nextPane = activePane === 'local' ? 'remote' : 'local';
-        useFileSystemStore.getState().setActivePane(nextPane);
-      } else if (e.key === '?') {
+      } else if (e.key === '?' || e.key === 'F1') {
         e.preventDefault();
         setShowShortcutsModal((prev) => !prev);
       } else if (e.key === 'Escape') {
@@ -245,6 +272,7 @@ export function AppShell() {
 
   return (
     <div className={`flex flex-col h-screen w-screen overflow-hidden bg-surface-0 theme-${theme}`}>
+      <TitleBar />
       <UpdateBanner />
       <div className="flex flex-1 min-h-0">
       <Sidebar
@@ -258,7 +286,8 @@ export function AppShell() {
       />
 
       {/* Main content area */}
-      <div className="flex flex-col flex-1 min-w-0 bg-surface-0">
+      <main className="flex flex-col flex-1 min-w-0 bg-surface-0">
+        <h1 className="sr-only">FilePilot</h1>
         <Toolbar />
 
         {/* TabBar and Workspace Wrapper (Edge-to-Edge) */}
@@ -309,7 +338,7 @@ export function AppShell() {
 
         {/* Status bar */}
         <StatusBar />
-      </div>
+      </main>
 
       {/* Connection modal */}
       {showConnectionModal && (
@@ -362,6 +391,7 @@ export function AppShell() {
       <AlertContainer />
       <McpApprovalDialog />
       <ToastContainer />
+      <WindowOutline />
       </div>
     </div>
   );

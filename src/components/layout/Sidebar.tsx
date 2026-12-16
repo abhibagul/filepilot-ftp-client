@@ -18,6 +18,7 @@ import {
   PanelLeftClose,
 } from 'lucide-react';
 import { useConnectionStore } from '../../stores/connectionStore';
+import { useWindowFrame } from './TitleBar';
 import { useThemeStore } from '../../stores/themeStore';
 import type { PinnedItem } from '../../stores/bookmarkStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
@@ -67,6 +68,7 @@ function savedLayout(): { section: Section; open: boolean } {
 
 export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: SidebarProps) {
   const profiles = useConnectionStore((s) => s.profiles);
+  const customFrame = useWindowFrame((s) => s.custom);
   const sessions = useConnectionStore((s) => s.sessions);
   const activeConnection = useConnectionStore((s) => s.activeConnection);
   const activeProfileId = useConnectionStore((s) => s.activeProfileId);
@@ -230,8 +232,11 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
   return (
     <div className="flex h-full shrink-0 select-none text-xs">
       {/* Activity bar */}
-      <nav aria-label="Sidebar" className="flex flex-col items-center gap-1 w-12 py-2 bg-surface-2 border-r border-border shrink-0">
-        <img src="/filepilotico.png" alt="" className="w-7 h-7 object-contain mb-1" title={`FilePilot v${__APP_VERSION__}`} />
+      <nav aria-label="Sidebar" data-region="Sidebar" className="flex flex-col items-center gap-1 w-12 py-2 bg-surface-2 border-r border-border shrink-0">
+        {/* The logo is in the title bar when the app draws its own. */}
+        {!customFrame && (
+          <img src="/filepilotico.png" alt="" className="w-7 h-7 object-contain mb-1" title={`FilePilot v${__APP_VERSION__}`} />
+        )}
         <ActivityButton label="New connection" hint="Quick Connect (Ctrl+N)" icon={<Plus size={18} />} onClick={onConnect} tone="primary" />
         <div className="w-6 my-1 border-t border-border" />
         {SECTIONS.map((s) => (
@@ -275,7 +280,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
 
       {/* Panel */}
       {open && (
-        <aside id="sidebar-panel" aria-label={current.label} className="flex flex-col w-52 xl:w-60 shrink-0 bg-surface-1 border-r border-border min-h-0">
+        <aside id="sidebar-panel" aria-label={current.label} data-region="Sidebar panel" className="flex flex-col w-52 xl:w-60 shrink-0 bg-surface-1 border-r border-border min-h-0">
           <div className="flex items-center gap-1 h-10 px-3 border-b border-border shrink-0">
             <h2 className="flex-1 text-[11px] font-bold uppercase tracking-wider text-text-secondary truncate">{current.label}</h2>
             {headerAction}

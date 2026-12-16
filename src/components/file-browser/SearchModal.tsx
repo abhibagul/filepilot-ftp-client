@@ -231,7 +231,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
   return (
     <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
       <div className="absolute inset-0 bg-transparent" onClick={onClose} />
-      <div className="relative flex flex-col w-full max-w-3xl h-[min(600px,calc(100vh-2rem))] bg-surface-1 border border-border rounded-xl shadow-2xl overflow-hidden animate-fade-in text-xs select-none" onClick={(e) => e.stopPropagation()}>
+      <div className="relative flex flex-col w-full max-w-3xl h-[min(600px,calc(100vh-2rem-var(--titlebar-h,0px)))] bg-surface-1 border border-border rounded-xl shadow-2xl overflow-hidden animate-fade-in text-xs select-none" onClick={(e) => e.stopPropagation()}>
         
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 bg-surface-2 border-b border-border shrink-0">

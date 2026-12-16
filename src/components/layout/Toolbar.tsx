@@ -8,7 +8,7 @@ import { useConnectionStore } from '../../stores/connectionStore';
 import { useToastStore } from '../../stores/toastStore';
 import * as api from '../../lib/tauri-api';
 import { useModalStore } from '../../stores/modalStore';
-import { productionWarning } from '../../lib/productionGuard';
+import { deleteSelection, transferSelection } from '../../lib/fileActions';
 
 /** True while the connection chip takes room on the right of the toolbar. */
 const ChipShown = createContext(false);
@@ -18,14 +18,11 @@ export function Toolbar() {
     activePane,
     localPath,
     remotePath,
-    localEntries,
-    remoteEntries,
     selectedLocalPaths,
     selectedRemotePaths,
     refreshLocal,
     refreshRemote,
     createDirectory,
-    deleteSelected,
     compareActive,
     synchronizedBrowsing,
     toggleCompareActive,
@@ -43,8 +40,6 @@ export function Toolbar() {
   const { confirm, prompt } = useModalStore();
   const notify = useToastStore.getState().addToast;
 
-  const getFilename = (path: string) => path.split(/[/\\]/).pop() || '';
-
   /** Connection behind a pane: the left pane may be local or a server. */
   const paneConnId = (pane: 'local' | 'remote') =>
     pane === 'local' ? (leftConnectionId || 'local') : (activeConnection?.connection_id || '');
@@ -57,19 +52,8 @@ export function Toolbar() {
     }
   };
 
-  // DualPaneView owns transfers: it resolves name conflicts and queues the
-  // work for later when offline.
   const queueTransfer = (isUpload: boolean) => {
-    if (!activeConnection) return;
-    const paths = isUpload ? selectedLocalPaths : selectedRemotePaths;
-    const entries = isUpload ? localEntries : remoteEntries;
-    const files = Array.from(paths).map((p) => ({
-      name: getFilename(p),
-      path: p,
-      size: entries.find((e) => e.path === p)?.size || 0,
-    }));
-    if (files.length === 0) return;
-    window.dispatchEvent(new CustomEvent('trigger-transfer-queue', { detail: { isUpload, files } }));
+    transferSelection(isUpload ? 'local' : 'remote');
   };
 
   const handleNewFolder = async () => {
@@ -107,25 +91,16 @@ export function Toolbar() {
     }
   };
 
-  const handleDelete = async () => {
-    const paths = activePane === 'local' ? selectedLocalPaths : selectedRemotePaths;
-    const connId = paneConnId(activePane);
-    if (paths.size === 0 || !connId) return;
-
-    const warning = productionWarning(connId);
-    const confirmMsg = `Are you sure you want to delete ${paths.size} item(s)?${warning}`;
-    if (!await confirm('Delete Confirmation', confirmMsg, warning ? { danger: true, confirmLabel: 'Delete' } : undefined)) return;
-
-    try {
-      await deleteSelected(connId);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Delete failed: ' + err, 'error', 10000);
-    }
-  };
+  const handleDelete = () => deleteSelection(activePane);
 
   return (
     <ChipShown.Provider value={!!activeConnection}>
-    <div className="@container h-11 bg-surface-2 flex items-center px-3 gap-1 shrink-0 select-none text-xs text-text-primary border-b border-border relative z-50">
+    <div
+      role="toolbar"
+      aria-label="File actions"
+      data-region="Toolbar"
+      className="@container h-11 bg-surface-2 flex items-center px-3 gap-1 shrink-0 select-none text-xs text-text-primary border-b border-border relative z-50"
+    >
       <ToolbarButton
         icon={RefreshCw}
         label="Refresh"

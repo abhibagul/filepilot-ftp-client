@@ -116,6 +116,12 @@ export function FileBrowser({
   return (
     <div
       onClick={() => setActivePane(icon)}
+      onFocusCapture={() => {
+        if (!isFocused) setActivePane(icon);
+      }}
+      role="region"
+      aria-label={icon === 'local' ? 'Left pane' : 'Right pane'}
+      data-region={icon === 'local' ? 'Left file list' : 'Right file list'}
       data-pane={icon}
       data-focused={isFocused ? 'true' : undefined}
       className="@container flex flex-col h-full bg-surface-1 overflow-hidden transition-colors duration-150"

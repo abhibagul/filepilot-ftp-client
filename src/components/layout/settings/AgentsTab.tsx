@@ -43,6 +43,8 @@ interface AgentApp {
   id: 'claude_code' | 'claude_desktop' | 'cursor';
   installed: boolean;
   added: boolean | null;
+  /** Added, but it starts another FilePilot program (an older setup). */
+  outdated: boolean;
   config_path: string | null;
 }
 
@@ -318,7 +320,9 @@ export function AgentsTab() {
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-bold text-text-primary">{APP_NAMES[app.id]}</div>
                   <div className="text-[11px] text-text-muted truncate" title={app.config_path ?? undefined}>
-                    {app.added
+                    {app.added && app.outdated
+                      ? 'Set up for an older FilePilot: update it, then restart the app'
+                      : app.added
                       ? 'FilePilot is added'
                       : app.installed
                         ? app.id === 'claude_code'
@@ -327,7 +331,18 @@ export function AgentsTab() {
                         : 'Not found on this computer'}
                   </div>
                 </div>
-                {app.added && <CheckCircle2 size={14} className="text-accent-green shrink-0" aria-label="Added" />}
+                {app.added && !app.outdated && <CheckCircle2 size={14} className="text-accent-green shrink-0" aria-label="Added" />}
+                {app.added && app.outdated && (
+                  <button
+                    type="button"
+                    disabled={busyApp === app.id || !command}
+                    onClick={() => addToApp(app)}
+                    className="h-7 px-3 rounded-lg border-none bg-[#00b857] hover:bg-[#009b46] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    {busyApp === app.id && <Loader2 size={11} className="animate-spin" />}
+                    Update
+                  </button>
+                )}
                 {app.added ? (
                   <button
                     type="button"

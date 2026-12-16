@@ -4,108 +4,321 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FilePilot</title>
+  <!-- Picks the light or dark look before anything is drawn. -->
+  <script src="splash-theme.js"></script>
   <style>
-    body {
+    :root {
+      --bg: #04131b;
+      --bg-2: #0a2230;
+      --text: #eef6f8;
+      --muted: #84a0ad;
+      --track: rgba(255, 255, 255, 0.08);
+      --edge: rgba(255, 255, 255, 0.08);
+      --ring: rgba(0, 224, 108, 0.22);
+      --blob-1: rgba(0, 184, 87, 0.42);
+      --blob-2: rgba(8, 145, 178, 0.38);
+      --grid: rgba(255, 255, 255, 0.045);
+      --brand: #00b857;
+      --brand-2: #00e06c;
+      --chip: rgba(255, 255, 255, 0.06);
+    }
+    :root.light {
+      --bg: #f7fbfa;
+      --bg-2: #e8f3ef;
+      --text: #12232d;
+      --muted: #55707c;
+      --track: rgba(0, 0, 0, 0.08);
+      --edge: rgba(0, 0, 0, 0.1);
+      --ring: rgba(0, 160, 75, 0.25);
+      --blob-1: rgba(0, 184, 87, 0.28);
+      --blob-2: rgba(8, 145, 178, 0.2);
+      --grid: rgba(0, 0, 0, 0.05);
+      --brand: #00a04b;
+      --brand-2: #00b857;
+      --chip: rgba(0, 0, 0, 0.05);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
       margin: 0;
-      padding: 0;
-      background-color: #001721;
-      color: #ffffff;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    body {
+      position: relative;
+      background: linear-gradient(160deg, var(--bg) 0%, var(--bg-2) 100%);
+      color: var(--text);
+      font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+      user-select: none;
+      cursor: default;
+      /* Frameless windows on Windows 10 have no border: draw a faint one. */
+      box-shadow: inset 0 0 0 1px var(--edge);
+    }
+
+    /* Two soft lights drifting behind everything. */
+    .blob {
+      position: absolute;
+      width: 340px;
+      height: 340px;
+      border-radius: 50%;
+      filter: blur(60px);
+      pointer-events: none;
+    }
+    .blob.one {
+      background: var(--blob-1);
+      left: -60px;
+      top: -120px;
+      animation: drift-1 9s ease-in-out infinite alternate;
+    }
+    .blob.two {
+      background: var(--blob-2);
+      right: -90px;
+      bottom: -150px;
+      animation: drift-2 11s ease-in-out infinite alternate;
+    }
+
+    /* A grid in perspective, like a runway, fading into the distance. */
+    .grid {
+      position: absolute;
+      left: -50%;
+      right: -50%;
+      bottom: -10px;
+      height: 190px;
+      background-image:
+        linear-gradient(var(--grid) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+      background-size: 32px 32px;
+      transform: perspective(260px) rotateX(58deg);
+      transform-origin: bottom;
+      -webkit-mask-image: linear-gradient(to top, #000 0%, transparent 85%);
+      mask-image: linear-gradient(to top, #000 0%, transparent 85%);
+      animation: runway 1.6s linear infinite;
+      pointer-events: none;
+    }
+
+    .brand {
+      position: absolute;
+      inset: 0 0 74px 0;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      height: 100vh;
-      overflow: hidden;
-      user-select: none;
     }
 
-    .logo-container {
+    /* The logo with an orbit: a dot circles it like a file in flight. */
+    .emblem {
       position: relative;
-      margin-bottom: 1.5rem;
+      width: 116px;
+      height: 116px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 14px;
+      animation: pop 0.7s cubic-bezier(0.2, 0.9, 0.25, 1.2) both;
     }
-
+    .orbit {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 1px dashed var(--ring);
+      animation: spin 14s linear infinite;
+    }
+    .satellite {
+      position: absolute;
+      inset: -3px;
+      animation: spin 2.8s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+    }
+    .satellite::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 50%;
+      width: 8px;
+      height: 8px;
+      margin-left: -4px;
+      border-radius: 50%;
+      background: var(--brand-2);
+      box-shadow: 0 0 10px 2px rgba(0, 224, 108, 0.7);
+    }
+    .halo {
+      position: absolute;
+      inset: 18px;
+      border-radius: 24px;
+      background: radial-gradient(circle, rgba(0, 224, 108, 0.45), transparent 70%);
+      filter: blur(14px);
+      animation: breathe 2.6s ease-in-out infinite;
+    }
     .logo {
-      width: 100px;
-      height: 100px;
-      object-fit: contain;
-      animation: pulse 2.5s infinite ease-in-out;
-    }
-
-    @keyframes pulse {
-      0%, 100% {
-        transform: scale(1);
-        filter: drop-shadow(0 0 10px rgba(0, 184, 87, 0.2));
-      }
-      50% {
-        transform: scale(1.05);
-        filter: drop-shadow(0 0 25px rgba(0, 184, 87, 0.6));
-      }
-    }
-
-    .title {
-      font-size: 1.6rem;
-      font-weight: 800;
-      letter-spacing: -0.025em;
-      margin: 0;
-      background: linear-gradient(135deg, #ffffff 30%, #00b857 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-
-    .subtitle {
-      font-size: 0.75rem;
-      color: #64748b;
-      margin-top: 0.25rem;
-      margin-bottom: 2rem;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.12em;
-    }
-
-    .progress-container {
-      width: 280px;
-      height: 6px;
-      background-color: #002230;
-      border-radius: 9999px;
-      overflow: hidden;
       position: relative;
-      box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.3);
+      width: 76px;
+      height: 76px;
+      border-radius: 20px;
+      box-shadow: 0 0 0 1px var(--edge), 0 12px 30px -10px rgba(0, 0, 0, 0.55);
+      animation: float 4s ease-in-out infinite;
     }
 
-    .progress-bar {
-      height: 100%;
-      width: 0%;
-      background: linear-gradient(90deg, #00b857 0%, #00e06c 100%);
-      box-shadow: 0 0 10px #00b857;
-      border-radius: 9999px;
-      transition: width 0.3s ease-out;
+    .name {
+      margin: 0;
+      font-size: 30px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.05;
+      display: flex;
+    }
+    .name span {
+      display: inline-block;
+      animation: letter 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    }
+    .name .accent {
+      background: linear-gradient(135deg, var(--brand) 0%, var(--brand-2) 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
     }
 
-    .status-text {
-      font-size: 0.65rem;
-      color: #94a3b8;
-      margin-top: 0.75rem;
-      font-family: monospace;
-      text-align: center;
-      width: 280px;
-      white-space: nowrap;
+    .tip {
+      height: 18px;
+      margin: 10px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+      transition: opacity 0.35s, transform 0.35s;
+    }
+    .tip.out {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    .tip kbd {
+      font: 600 10.5px/1 "Cascadia Mono", Consolas, ui-monospace, monospace;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: var(--chip);
+      border: 1px solid var(--edge);
+      color: var(--text);
+    }
+
+    .footer {
+      position: absolute;
+      left: 26px;
+      right: 26px;
+      bottom: 22px;
+      animation: fade 0.6s 0.25s both;
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 9px;
+    }
+
+    .status {
+      min-width: 0;
       overflow: hidden;
+      white-space: nowrap;
       text-overflow: ellipsis;
+    }
+
+    .version {
+      flex-shrink: 0;
+      font: 600 10.5px/1 "Cascadia Mono", Consolas, ui-monospace, monospace;
+      padding: 3px 7px;
+      border-radius: 999px;
+      background: var(--chip);
+      border: 1px solid var(--edge);
+      opacity: 0;
+      transition: opacity 0.25s;
+    }
+    .version.shown { opacity: 1; }
+
+    .track {
+      position: relative;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--track);
+      overflow: hidden;
+    }
+
+    .bar {
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 0%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, var(--brand), var(--brand-2));
+      box-shadow: 0 0 12px rgba(0, 224, 108, 0.55);
+      transition: width 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+      overflow: hidden;
+    }
+
+    /* A light sweep along the bar while starting up. */
+    .bar::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.6), transparent);
+      transform: translateX(-100%);
+      animation: sweep 1.2s ease-in-out infinite;
+    }
+    .bar.done::after { animation: none; }
+
+    .error .status { color: #f87171; }
+    .error .bar { background: #ef4444; box-shadow: none; }
+
+    @keyframes drift-1 { to { transform: translate(90px, 50px) scale(1.15); } }
+    @keyframes drift-2 { to { transform: translate(-80px, -40px) scale(1.1); } }
+    @keyframes runway { to { background-position: 0 32px; } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes breathe { 50% { opacity: 0.55; transform: scale(1.12); } }
+    @keyframes float { 50% { transform: translateY(-3px); } }
+    @keyframes pop {
+      from { opacity: 0; transform: scale(0.7); }
+      to { opacity: 1; transform: none; }
+    }
+    @keyframes letter {
+      from { opacity: 0; transform: translateY(10px); filter: blur(4px); }
+      to { opacity: 1; transform: none; filter: none; }
+    }
+    @keyframes fade { from { opacity: 0; } }
+    @keyframes sweep { to { transform: translateX(100%); } }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation: none !important;
+        transition: none !important;
+      }
     }
   </style>
 </head>
 <body>
-  <div class="logo-container">
-    <img src="filepiloticobg.png" alt="FilePilot" class="logo" />
-  </div>
-  <h2 class="title">FilePilot</h2>
-  <div class="subtitle">FTP Client v0.1.0</div>
+  <div class="blob one" aria-hidden="true"></div>
+  <div class="blob two" aria-hidden="true"></div>
+  <div class="grid" aria-hidden="true"></div>
 
-  <div class="progress-container">
-    <div id="progress" class="progress-bar"></div>
-  </div>
-  <div id="status" class="status-text">Initializing dependencies...</div>
+  <main class="brand">
+    <div class="emblem" aria-hidden="true">
+      <div class="halo"></div>
+      <div class="orbit"></div>
+      <div class="satellite"></div>
+      <img src="filepiloticobg.png" alt="" class="logo" draggable="false" />
+    </div>
+    <h1 class="name" aria-label="FilePilot">
+      <span style="animation-delay: 0.15s">F</span><span style="animation-delay: 0.19s">i</span><span style="animation-delay: 0.23s">l</span><span style="animation-delay: 0.27s">e</span><span class="accent" style="animation-delay: 0.31s">P</span><span class="accent" style="animation-delay: 0.35s">i</span><span class="accent" style="animation-delay: 0.39s">l</span><span class="accent" style="animation-delay: 0.43s">o</span><span class="accent" style="animation-delay: 0.47s">t</span>
+    </h1>
+    <p id="tip" class="tip out"></p>
+  </main>
+
+  <footer id="footer" class="footer">
+    <div class="row">
+      <span id="status" class="status" role="status" aria-live="polite">Starting up…</span>
+      <span id="version" class="version"></span>
+    </div>
+    <div class="track" role="progressbar" aria-label="Starting FilePilot" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="track">
+      <div id="bar" class="bar"></div>
+    </div>
+  </footer>
 
   <script src="splash.js"></script>
 </body>

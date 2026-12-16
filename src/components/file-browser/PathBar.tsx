@@ -29,10 +29,10 @@ export function PathBar({ path, onNavigate, placeholder }: PathBarProps) {
     }
   }, [editing]);
 
-  // Ctrl+L / F6 edit the path of the pane the keyboard focus is in.
+  // Ctrl+L edits the path of the pane the keyboard focus is in.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const isEditKey = (e.ctrlKey && (e.key === 'l' || e.key === 'L')) || e.key === 'F6';
+      const isEditKey = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'l' || e.key === 'L');
       if (!isEditKey) return;
       const pane = rootRef.current?.closest('[data-pane]');
       if (!pane || !(pane as HTMLElement).dataset.focused) return;
@@ -43,10 +43,18 @@ export function PathBar({ path, onNavigate, placeholder }: PathBarProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  /** Back to the pane's file list after typing a path (or giving up). */
+  const backToList = () => {
+    requestAnimationFrame(() =>
+      rootRef.current?.closest('[data-pane]')?.querySelector<HTMLElement>('[data-file-list]')?.focus()
+    );
+  };
+
   const commit = () => {
     setEditing(false);
     const target = text.trim();
     if (target && target !== path) onNavigate(target);
+    backToList();
   };
 
   return (
@@ -76,6 +84,7 @@ export function PathBar({ path, onNavigate, placeholder }: PathBarProps) {
               e.stopPropagation();
               setText(path);
               setEditing(false);
+              backToList();
             }
           }}
           onBlur={() => {

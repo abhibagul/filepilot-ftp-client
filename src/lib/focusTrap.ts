@@ -66,6 +66,27 @@ function closeControl(dialog: HTMLElement): HTMLElement | null {
   return (candidates.find(usable) as HTMLElement | undefined) ?? null;
 }
 
+let dialogIds = 0;
+
+/**
+ * A screen reader announces a dialog by its name: dialogs that don't set
+ * one are named after their first heading (or title-like text).
+ */
+function nameDialog(d: HTMLElement) {
+  if (d.getAttribute('aria-label') || d.getAttribute('aria-labelledby')) return;
+  requestAnimationFrame(() => {
+    if (d.getAttribute('aria-label') || d.getAttribute('aria-labelledby')) return;
+    const title =
+      d.querySelector<HTMLElement>('[data-dialog-title]') ||
+      d.querySelector<HTMLElement>('h1, h2, h3, h4') ||
+      d.querySelector<HTMLElement>('.font-bold, .font-extrabold, .font-semibold');
+    const text = title?.textContent?.trim();
+    if (!title || !text) return;
+    if (!title.id) title.id = `dialog-title-${++dialogIds}`;
+    d.setAttribute('aria-labelledby', title.id);
+  });
+}
+
 let installed = false;
 const returnFocus = new WeakMap<HTMLElement, HTMLElement>();
 const known = new Set<HTMLElement>();
@@ -135,6 +156,7 @@ export function installFocusTrap(): void {
     for (const d of now) {
       if (known.has(d)) continue;
       known.add(d);
+      nameDialog(d);
       const prev = document.activeElement as HTMLElement | null;
       if (prev && prev !== document.body && !d.contains(prev)) returnFocus.set(d, prev);
       // Let the dialog render (and autoFocus run) first.

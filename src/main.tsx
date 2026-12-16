@@ -8,10 +8,14 @@ import { restoreDurable } from './lib/durableStorage';
 import { installErrorLogging } from './lib/errorLogging';
 import { startUpdateChecks } from './stores/updateStore';
 import { installNotifications } from './lib/notifications';
+import { installKeyboardNav } from './lib/keyboardNav';
+import { initA11yPrefs } from './lib/a11yPrefs';
 
 installErrorLogging();
 installNotifications();
 installFocusTrap();
+installKeyboardNav();
+initA11yPrefs();
 startLogListener();
 startTransferReportListener();
 // The saved global speed limit (shown in the Transfers panel).

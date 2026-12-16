@@ -1,5 +1,11 @@
 import type { ReactNode } from 'react';
 
+/** "Quick Connect (Ctrl+N)" → "Control+N", for screen readers. */
+function keyShortcut(hint?: string): string | undefined {
+  const m = hint?.match(/\(((?:Ctrl|Shift|Alt)\+[^)]+)\)/);
+  return m ? m[1].replace(/Ctrl/g, 'Control') : undefined;
+}
+
 /** An icon button of the sidebar's activity bar, with a tooltip to its right. */
 export function ActivityButton({
   label,
@@ -39,7 +45,9 @@ export function ActivityButton({
       <button
         type="button"
         onClick={onClick}
-        aria-label={label}
+        // The count is part of the name ("Macros, 3"), as it is visible.
+        aria-label={badge ? `${label}, ${badge > 99 ? '99+' : badge}` : label}
+        aria-keyshortcuts={keyShortcut(hint)}
         aria-pressed={tone === 'primary' ? undefined : !!active}
         aria-controls={ariaControls}
         className={`relative flex items-center justify-center w-9 h-9 rounded-lg border-none cursor-pointer transition-colors ${base}`}
@@ -50,10 +58,10 @@ export function ActivityButton({
             {badge > 99 ? '99+' : badge}
           </span>
         )}
-        {dot && <span className="absolute top-1 right-1 w-2 h-2 rounded-full ring-2 ring-surface-2" style={{ background: dot }} />}
+        {dot && <span aria-hidden className="absolute top-1 right-1 w-2 h-2 rounded-full ring-2 ring-surface-2" style={{ background: dot }} />}
       </button>
       <span
-        role="tooltip"
+        aria-hidden
         className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-[80] whitespace-nowrap rounded-md bg-text-primary px-2 py-1 text-[11px] font-medium text-surface-1 opacity-0 shadow-lg transition-opacity duration-100 group-hover/act:opacity-100 group-focus-within/act:opacity-100"
       >
         {label}

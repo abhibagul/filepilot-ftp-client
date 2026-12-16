@@ -205,6 +205,7 @@ export const TabBar: React.FC = () => {
 
   return (
     <div
+      data-region="Tabs"
       className="flex items-end bg-surface-2 border-b border-border h-9 select-none w-full shrink-0 px-2 gap-1"
       onDoubleClick={(e) => {
         if (e.target === e.currentTarget || e.target === scrollRef.current) addTab();
@@ -242,6 +243,7 @@ export const TabBar: React.FC = () => {
               role="tab"
               aria-selected={isActive}
               tabIndex={isActive ? 0 : -1}
+              data-region-focus={isActive ? true : undefined}
               title={tooltip}
               onPointerDown={(e) => onPointerDown(e, index, tab)}
               onPointerMove={onPointerMove}
@@ -255,10 +257,20 @@ export const TabBar: React.FC = () => {
               }}
               onContextMenu={(e) => openMenu(e, tab, index)}
               onKeyDown={(e) => {
-                if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-                  const next = tabs[index + (e.key === 'ArrowRight' ? 1 : -1)];
-                  if (next) setActiveTabId(next.id);
+                let to = -1;
+                if (e.key === 'ArrowRight') to = (index + 1) % tabs.length;
+                else if (e.key === 'ArrowLeft') to = (index - 1 + tabs.length) % tabs.length;
+                else if (e.key === 'Home') to = 0;
+                else if (e.key === 'End') to = tabs.length - 1;
+                else if (e.key === 'Delete' && tabs.length > 1) {
+                  e.preventDefault();
+                  closeTab(tab.id);
+                  return;
                 }
+                if (to < 0) return;
+                e.preventDefault();
+                setActiveTabId(tabs[to].id);
+                tabRefs.current[to]?.focus();
               }}
               style={{
                 transform: shift ? `translateX(${shift}px)` : undefined,
