@@ -16,6 +16,7 @@ import { useToastStore } from '../../stores/toastStore';
 import { listSyncJobs, type SyncJob } from '../../lib/tauri-api';
 import { runningScriptCount, stopAllScripts } from '../../lib/macroSandbox';
 import { formatAgo } from '../../lib/schedule';
+import { Select } from '../ui/Select';
 
 const inputCls =
   'h-8 px-2.5 bg-surface-1 border border-border rounded-md text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:border-brand-500';
@@ -359,22 +360,19 @@ function RuleEditor({
 
           <div className="space-y-1.5">
             {label('When')}
-            <select value={event} onChange={(e) => changeEvent(e.target.value as AutomationEventType)} className={`${inputCls} w-full`}>
-              {(Object.keys(EVENT_LABELS) as AutomationEventType[]).map((e) => (
-                <option key={e} value={e}>
-                  {EVENT_LABELS[e]}
-                </option>
-              ))}
-            </select>
+            <Select
+              value={event}
+              onChange={(v) => changeEvent(v as AutomationEventType)}
+              aria-label="When"
+              options={(Object.keys(EVENT_LABELS) as AutomationEventType[]).map((e) => ({ value: e, label: EVENT_LABELS[e] }))}
+            />
             {isConnectionEvent(event) && (
-              <select value={profileId} onChange={(e) => setProfileId(e.target.value)} className={`${inputCls} w-full`} aria-label="Only for connection">
-                <option value="">on any connection</option>
-                {profiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    only on {p.name}
-                  </option>
-                ))}
-              </select>
+              <Select
+                value={profileId}
+                onChange={setProfileId}
+                aria-label="Only for connection"
+                options={[{ value: '', label: 'On any connection' }, ...profiles.map((p) => ({ value: p.id, label: `Only on ${p.name}`, group: p.folder || undefined }))]}
+              />
             )}
             {isTransferEvent(event) && (
               <input
@@ -387,19 +385,21 @@ function RuleEditor({
             )}
             {event === 'job_finished' && (
               <div className="flex gap-2">
-                <select value={jobId} onChange={(e) => setJobId(e.target.value)} className={`${inputCls} flex-1`} aria-label="Job">
-                  <option value="">any job</option>
-                  {jobs.map((j) => (
-                    <option key={j.id} value={j.id}>
-                      {j.name}
-                    </option>
-                  ))}
-                </select>
-                <select value={jobStatus} onChange={(e) => setJobStatus(e.target.value as 'any')} className={`${inputCls} w-44`} aria-label="Result">
-                  <option value="any">whatever the result</option>
-                  <option value="success">only when it succeeded</option>
-                  <option value="problem">only when it had problems</option>
-                </select>
+                <div className="flex-1 min-w-0">
+                  <Select value={jobId} onChange={setJobId} aria-label="Job" options={[{ value: '', label: 'Any job' }, ...jobs.map((j) => ({ value: j.id, label: j.name }))]} />
+                </div>
+                <div className="w-48">
+                  <Select
+                    value={jobStatus}
+                    onChange={(v) => setJobStatus(v as 'any')}
+                    aria-label="Result"
+                    options={[
+                      { value: 'any', label: 'Whatever the result' },
+                      { value: 'success', label: 'Only when it succeeded' },
+                      { value: 'problem', label: 'Only when it had problems' },
+                    ]}
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -445,14 +445,15 @@ function RuleEditor({
             ) : (
               <>
                 <div className="flex gap-2">
-                  <select value={scriptId} onChange={(e) => setScriptId(e.target.value)} className={`${inputCls} flex-1`} aria-label="Script">
-                    {scripts.length === 0 && <option value="">No scripts yet</option>}
-                    {scripts.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex-1 min-w-0">
+                    <Select
+                      value={scriptId}
+                      onChange={setScriptId}
+                      aria-label="Script"
+                      placeholder="No scripts yet"
+                      options={scripts.map((s) => ({ value: s.id, label: s.name }))}
+                    />
+                  </div>
                   <button type="button" onClick={newScript} className={btnCls}>
                     <Plus size={12} /> New script
                   </button>

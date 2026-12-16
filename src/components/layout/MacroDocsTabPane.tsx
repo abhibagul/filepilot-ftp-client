@@ -79,7 +79,7 @@ export function MacroDocsTabPane() {
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Tells the script to look inside a folder and return a list of all files inside it.
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`// Look inside C:\\temp on your computer
 const files = await fp.list(null, 'C:\\\\temp');
 
@@ -97,7 +97,7 @@ for (const file of files) {
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Copies a file or folder from one place to another. Works between your computer and remote servers.
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`// Copy C:\\logs folder to a server's /backups folder
 await fp.copy(null, 'C:\\\\logs', server, '/backups'); // server = await fp.connect('My S3 bucket')`}
               </pre>
@@ -110,7 +110,7 @@ await fp.copy(null, 'C:\\\\logs', server, '/backups'); // server = await fp.conn
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Moves a file or folder. This is like copying, except it deletes the original file after it safely arrives at the destination.
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`// Move file from server to local folder
 await fp.move(server, '/outbox/report.pdf', null, 'D:\\\\reports');`}
               </pre>
@@ -123,7 +123,7 @@ await fp.move(server, '/outbox/report.pdf', null, 'D:\\\\reports');`}
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Renames a file or folder. You just need to specify the path and the new name.
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`// Rename old.txt to new.txt locally
 await fp.rename(null, 'C:\\\\old.txt', 'new.txt');`}
               </pre>
@@ -136,7 +136,7 @@ await fp.rename(null, 'C:\\\\old.txt', 'new.txt');`}
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Permanently deletes a file or folder. Be careful with this one!
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`// Delete temporary file from computer
 await fp.delete(null, 'C:\\\\temp\\\\unneeded.tmp');`}
               </pre>
@@ -149,7 +149,7 @@ await fp.delete(null, 'C:\\\\temp\\\\unneeded.tmp');`}
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Sends a chat message to a Slack or Discord channel. Useful for notifying your team when a backup is complete.
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`const url = 'https://discord.com/api/webhooks/...';
 await fp.notify(url, '🎉 Macro Sync complete successfully!');`}
               </pre>
@@ -162,7 +162,7 @@ await fp.notify(url, '🎉 Macro Sync complete successfully!');`}
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Prints a text message to the black "Console Log Output" panel on the right side of the screen so you can track progress.
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`fp.log('Script is at step 3: copying files now...');`}
               </pre>
             </div>
@@ -174,7 +174,7 @@ await fp.notify(url, '🎉 Macro Sync complete successfully!');`}
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Tells the script to pause and wait for a specified number of milliseconds (1000 milliseconds = 1 second).
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`fp.log('Waiting 5 seconds...');
 await fp.sleep(5000);`}
               </pre>
@@ -187,7 +187,7 @@ await fp.sleep(5000);`}
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Downloads files directly from a public web URL into the local or remote target destination.
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`await fp.downloadUrl("https://example.com/data.zip", null, "C:\\\\temp");`}
               </pre>
             </div>
@@ -199,7 +199,7 @@ await fp.sleep(5000);`}
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Creates a new folder directory in the target workspace destination (local or remote).
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`await fp.mkdir("sftp-server", "/backups/today");`}
               </pre>
             </div>
@@ -211,7 +211,7 @@ await fp.sleep(5000);`}
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Modifies file permissions on target local or remote files. Uses standard UNIX octals.
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`await fp.chmod("sftp-server", "/backups/script.sh", "755");`}
               </pre>
             </div>
@@ -223,7 +223,7 @@ await fp.sleep(5000);`}
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Encrypts or decrypts local files using FilePilot's AES-256 E2EE algorithm.
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`await fp.encrypt("C:\\\\temp\\\\raw.txt", "C:\\\\temp\\\\raw.enc", "pass123");`}
               </pre>
             </div>
@@ -235,7 +235,7 @@ await fp.sleep(5000);`}
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Connects to a remote server using SSH and runs a command, returning the stdout console output.
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`const output = await fp.ssh({ host: "10.0.0.5", username: "admin", password: "pwd" }, "ls -la");
 fp.log("SSH output: " + output);`}
               </pre>
@@ -248,7 +248,7 @@ fp.log("SSH output: " + output);`}
               <p className="text-[11px] text-text-secondary leading-relaxed">
                 Triggers a premium, in-app toast notification alert in the main workspace view. Types include 'info', 'success', 'warning', and 'error'.
               </p>
-              <pre className="bg-slate-900 p-3 rounded-xl text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`fp.toast("Backup transfer successfully completed!", "success");`}
               </pre>
             </div>

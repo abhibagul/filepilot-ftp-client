@@ -26,7 +26,7 @@ export function FilePreviewModal({
     <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] flex flex-col bg-black/90 backdrop-blur-md text-text-primary p-4 animate-fade-in select-text text-xs">
       
       {/* Lightbox Header */}
-      <div className="flex items-center justify-between border-b border-white/10 pb-3 mb-4 shrink-0">
+      <div className="flex items-center justify-between border-b border-border pb-3 mb-4 shrink-0">
         <div className="flex items-center gap-2 text-left">
           <div className="p-1.5 rounded bg-white/5 text-brand-400">
             {contentType === 'image' ? <ImageIcon size={16} /> : <FileText size={16} />}
@@ -51,7 +51,7 @@ export function FilePreviewModal({
       {/* Main Lightbox Body (Responsive Centered Container) */}
       <div className="flex-1 min-h-0 flex items-center justify-center p-2">
         {contentType === 'image' ? (
-          <div className="relative max-w-full max-h-[80vh] flex items-center justify-center bg-white/[0.02] p-2 rounded-lg border border-white/5 shadow-2xl">
+          <div className="relative max-w-full max-h-[80vh] flex items-center justify-center bg-white/[0.02] p-2 rounded-lg border border-border shadow-2xl">
             <img
               src={content}
               alt={name}

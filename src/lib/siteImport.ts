@@ -9,6 +9,16 @@
  */
 import type { ConnectionProfile, Protocol } from '../types/connection';
 
+/** A saved password still locked the way the other client stored it; the
+ *  backend (unlock_imported_passwords) can unlock it, some only with the
+ *  client's master password. */
+export type LockedPassword =
+  | { kind: 'filezilla'; pubkey: string; data: string }
+  | { kind: 'winscp'; value: string }
+  | { kind: 'securefx_v1'; value: string }
+  | { kind: 'securefx_v2'; value: string }
+  | { kind: 'cyberduck'; protocol: string; host: string; port?: number; user?: string };
+
 export interface ImportedSite {
   /** Unique within one import batch. */
   key: string;
@@ -20,6 +30,11 @@ export interface ImportedSite {
   port?: number;
   username?: string;
   password?: string;
+  /** Set while the saved password is still locked. */
+  locked?: LockedPassword;
+  /** Why unlocking failed: "needs_master_password", "wrong_master_password",
+   *  "not_found" or "unreadable". */
+  lockError?: string;
   options: Record<string, string>;
   /** Private key file to read when importing (SFTP key logins). */
   keyFile?: string;
@@ -152,6 +167,7 @@ function fileZillaServer(el: Element, folder: string[]): ImportedSite {
 
   let username = (childText(el, 'User') || '').trim() || undefined;
   let password: string | undefined;
+  let locked: LockedPassword | undefined;
   let keyFile: string | undefined;
   const passEl = Array.from(el.children).find((x) => x.tagName === 'Pass');
   if (logon === 0) {
@@ -166,7 +182,9 @@ function fileZillaServer(el: Element, folder: string[]): ImportedSite {
         notes.push('The saved password could not be decoded.');
       }
     } else if (encoding === 'crypt') {
-      notes.push('Password is protected by a FileZilla master password: enter it after importing.');
+      const pubkey = passEl.getAttribute('pubkey') || '';
+      if (pubkey && content) locked = { kind: 'filezilla', pubkey, data: content.trim() };
+      else notes.push('The saved password could not be read.');
     } else if (content) {
       password = content;
     }
@@ -189,6 +207,7 @@ function fileZillaServer(el: Element, folder: string[]): ImportedSite {
     port,
     username,
     password,
+    locked,
     options,
     keyFile,
     source: 'FileZilla',
@@ -295,10 +314,16 @@ function winScpSession(sessionName: string, v: Record<string, string>): Imported
   }
 
   let password: string | undefined;
+  let locked: LockedPassword | undefined;
   if (v.password) {
-    const decoded = decodeWinScpPassword(v.password, username || '', host);
-    if (decoded === null) notes.push('Password is protected by a WinSCP master password: enter it after importing.');
-    else if (decoded) password = decoded;
+    if (/^a35d/i.test(v.password)) {
+      // Saved with WinSCP's master password.
+      locked = { kind: 'winscp', value: v.password };
+    } else {
+      const decoded = decodeWinScpPassword(v.password, username || '', host);
+      if (decoded === null) notes.push('The saved password could not be read.');
+      else if (decoded) password = decoded;
+    }
   }
   const keyFile = v.publickeyfile ? urlDecode(v.publickeyfile) : undefined;
   const port = protocol === 'webdav' || protocol === 's3' ? undefined : v.portnumber ? parseInt(v.portnumber, 10) : defaultPort(protocol, options);
@@ -311,6 +336,7 @@ function winScpSession(sessionName: string, v: Record<string, string>): Imported
     port,
     username,
     password,
+    locked,
     options,
     keyFile: protocol === 'sftp' ? keyFile : undefined,
     source: 'WinSCP',
@@ -452,7 +478,7 @@ export function parseCyberduck(xml: string): ImportedSite[] {
   const host = (d.Hostname || '').trim();
   if (!host) return [];
   const proto = (d.Protocol || '').toLowerCase();
-  const notes = ['Cyberduck keeps passwords in the system keychain: enter it after importing.'];
+  const notes: string[] = [];
   const options: Record<string, string> = {};
   let protocol: Protocol | null = null;
   let unsupported: string | undefined;
@@ -494,6 +520,8 @@ export function parseCyberduck(xml: string): ImportedSite[] {
       host: siteHost,
       port: protocol === 'webdav' || protocol === 's3' ? undefined : port ?? defaultPort(protocol, options),
       username: d.Username || undefined,
+      // The password is in Windows Credential Manager / the macOS keychain.
+      locked: protocol ? { kind: 'cyberduck', protocol: proto, host, port, user: d.Username || undefined } : undefined,
       options,
       source: 'Cyberduck',
       notes,
@@ -522,6 +550,13 @@ export function parseSecureFx(text: string, fileName: string): ImportedSite[] {
     options.ftps_mode = proto.includes('IMPLICIT') ? 'implicit' : 'explicit';
   } else if (proto.includes('FTP')) protocol = 'ftp';
   const portKey = protocol === 'sftp' ? v['[ssh2] port'] ?? v.port : v.port ?? v['[ftp] port'];
+  const v2 = (v['password v2'] || '').trim();
+  const v1 = (v.password || '').trim();
+  const locked: LockedPassword | undefined = /^0[23]:[0-9a-f]+$/i.test(v2)
+    ? { kind: 'securefx_v2', value: v2 }
+    : /^u[0-9a-f]+$/i.test(v1)
+      ? { kind: 'securefx_v1', value: v1 }
+      : undefined;
   return [
     {
       key: nextKey(),
@@ -530,9 +565,10 @@ export function parseSecureFx(text: string, fileName: string): ImportedSite[] {
       host,
       port: portKey ? parseInt(portKey, 10) : defaultPort(protocol, options),
       username: (v.username || '').trim() || undefined,
+      locked,
       options,
       source: 'SecureFX',
-      notes: ['SecureFX passwords are encrypted: enter it after importing.'],
+      notes: [],
       unsupported: protocol ? undefined : `SecureFX protocol "${v['protocol name'] || 'unknown'}" is not supported`,
     },
   ];
@@ -608,6 +644,99 @@ export function parseCsv(text: string): ImportedSite[] {
 // ── Format detection ────────────────────────────────────────────────────
 
 /** Parse one file of any supported format. */
+// ── OpenSSH client config (~/.ssh/config) ───────────────────────────────
+
+/** ssh_config host patterns: * and ? wildcards, ! negation. */
+function sshPatternMatches(patterns: string[], alias: string): boolean {
+  let matched = false;
+  for (const raw of patterns) {
+    const neg = raw.startsWith('!');
+    const pat = neg ? raw.slice(1) : raw;
+    const re = new RegExp('^' + pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
+    if (re.test(alias)) {
+      if (neg) return false;
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+/**
+ * Hosts of an OpenSSH client config. Each named Host (no wildcards) becomes
+ * an SFTP site; settings of matching blocks (e.g. "Host *") fill in what it
+ * leaves out, first value wins, as in ssh. `home` expands "~" in key paths.
+ */
+export function parseSshConfig(text: string, home = ''): ImportedSite[] {
+  type Block = { patterns: string[]; values: Record<string, string> };
+  const blocks: Block[] = [];
+  let current: Block = { patterns: ['*'], values: {} }; // lines before the first Host apply to all
+  blocks.push(current);
+  let sawInclude = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = line.match(/^(\S+?)\s*(?:=\s*|\s+)(.*)$/);
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    const value = m[2].trim().replace(/^"(.*)"$/, '$1');
+    if (key === 'host') {
+      current = { patterns: value.split(/\s+/).filter(Boolean), values: {} };
+      blocks.push(current);
+    } else if (key === 'match') {
+      current = { patterns: [], values: {} }; // conditions are not evaluated
+      blocks.push(current);
+    } else if (key === 'include') {
+      sawInclude = true;
+    } else if (!(key in current.values)) {
+      current.values[key] = value;
+    }
+  }
+
+  const expand = (p: string) => (home && p.startsWith('~') ? home.replace(/[\\/]+$/, '') + p.slice(1) : p);
+  const sites: ImportedSite[] = [];
+  const seen = new Set<string>();
+  for (const b of blocks) {
+    for (const alias of b.patterns) {
+      if (/[*?!]/.test(alias) || seen.has(alias.toLowerCase())) continue;
+      seen.add(alias.toLowerCase());
+      const v: Record<string, string> = {};
+      for (const other of blocks) {
+        if (!sshPatternMatches(other.patterns, alias)) continue;
+        for (const [k, val] of Object.entries(other.values)) if (!(k in v)) v[k] = val;
+      }
+      const host = (v.hostname || alias).replace(/%h/g, alias);
+      const options: Record<string, string> = {};
+      const notes: string[] = [];
+      if (v.proxyjump && v.proxyjump.toLowerCase() !== 'none') {
+        const hop = v.proxyjump.split(',')[0];
+        const jm = hop.match(/^(?:([^@]+)@)?([^:]+)(?::(\d+))?$/);
+        if (jm) {
+          options.jump_host = jm[2];
+          options.jump_port = jm[3] || '22';
+          if (jm[1]) options.jump_username = jm[1];
+          notes.push(`Uses ${hop} as a jump server: check its login under the connection's bastion settings.`);
+        }
+      }
+      if (v.proxycommand) notes.push('ProxyCommand is not supported; connect through a jump server instead.');
+      if (sawInclude) notes.push('Your config has Include lines; hosts from included files are not listed.');
+      const keyFile = v.identityfile ? expand(v.identityfile) : undefined;
+      sites.push({
+        key: nextKey(),
+        name: alias,
+        protocol: 'sftp',
+        host,
+        port: v.port ? parseInt(v.port, 10) : 22,
+        username: v.user || undefined,
+        options,
+        keyFile,
+        source: 'SSH config',
+        notes,
+      });
+    }
+  }
+  return sites;
+}
+
 export function parseImportFile(text: string, fileName: string): ParseResult {
   const t = text.replace(/^﻿/, '').trimStart();
   const lower = fileName.toLowerCase();
@@ -620,6 +749,9 @@ export function parseImportFile(text: string, fileName: string): ParseResult {
   if (/^(Windows Registry Editor|REGEDIT4)/.test(t)) return { format: 'Registry export', sites: parseRegistry(t) };
   if (/^\[Sessions\\/m.test(t)) return { format: 'WinSCP', sites: parseWinScpIni(t) };
   if (/^[SD]:"/m.test(t)) return { format: 'SecureFX', sites: parseSecureFx(t, fileName) };
+  if (/^\s*Host\s+\S/im.test(t) && (lower === 'config' || lower.endsWith('.conf') || lower === 'ssh_config' || !/[,;\t]/.test(t.split('\n')[0]))) {
+    return { format: 'SSH config', sites: parseSshConfig(t) };
+  }
   if (lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt')) return { format: 'CSV', sites: parseCsv(t) };
   throw new Error(`${fileName}: not a supported format.`);
 }

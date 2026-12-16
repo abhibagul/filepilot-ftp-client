@@ -7,6 +7,7 @@ import { waitForTransfer } from '../../stores/transferStore';
 import { migrateFolders, previewMigration, type MigrationPreview } from '../../lib/tauri-api';
 import { formatBytes } from '../../lib/formatters';
 import { FolderPicker } from './FolderPicker';
+import { Select } from '../ui/Select';
 
 interface MigrationWizardModalProps {
   onClose: () => void;
@@ -212,34 +213,24 @@ export function MigrationWizardModal({ onClose }: MigrationWizardModalProps) {
   };
 
   const endpointSelect = (value: EndpointValue, onChange: (v: EndpointValue) => void, label: string) => (
-    <select
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      aria-label={label}
-      className="w-48 shrink-0 h-8 px-2 bg-surface-1 border border-border rounded-md text-xs text-text-primary focus:outline-none focus:border-brand-500"
-    >
-      <option value={LOCAL}>This computer</option>
-      {Object.values(sessions).length > 0 && (
-        <optgroup label="Open connections">
-          {Object.values(sessions).map((s) => (
-            <option key={s.info.connection_id} value={`conn:${s.info.connection_id}`}>
-              {endpointLabel(`conn:${s.info.connection_id}`)}
-            </option>
-          ))}
-        </optgroup>
-      )}
-      {profiles.some((p) => !openProfileIds.has(p.id)) && (
-        <optgroup label="Saved connections">
-          {profiles
+    <div className="w-52 shrink-0">
+      <Select
+        value={value}
+        onChange={(v) => onChange(v)}
+        aria-label={label}
+        options={[
+          { value: LOCAL, label: 'This computer' },
+          ...Object.values(sessions).map((s) => ({
+            value: `conn:${s.info.connection_id}`,
+            label: endpointLabel(`conn:${s.info.connection_id}`),
+            group: 'Open connections',
+          })),
+          ...profiles
             .filter((p) => !openProfileIds.has(p.id))
-            .map((p) => (
-              <option key={p.id} value={`profile:${p.id}`}>
-                {p.name}
-              </option>
-            ))}
-        </optgroup>
-      )}
-    </select>
+            .map((p) => ({ value: `profile:${p.id}`, label: p.name, group: 'Saved connections' })),
+        ]}
+      />
+    </div>
   );
 
   const pathRow = (side: 'src' | 'dest') => {
@@ -364,17 +355,14 @@ export function MigrationWizardModal({ onClose }: MigrationWizardModalProps) {
               </label>
               <label className="flex items-center gap-2 text-xs text-text-primary">
                 Files at once
-                <select
+                <Select
                   value={concurrency}
-                  onChange={(e) => setConcurrency(Number(e.target.value))}
-                  className="h-7 px-1.5 bg-surface-1 border border-border rounded text-xs text-text-primary"
-                >
-                  {[1, 2, 4, 8].map((n) => (
-                    <option key={n} value={n}>
-                      {n}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setConcurrency}
+                  size="sm"
+                  fullWidth={false}
+                  aria-label="Files at once"
+                  options={[1, 2, 4, 8].map((n) => ({ value: n, label: String(n) }))}
+                />
               </label>
             </div>
           </div>

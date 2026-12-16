@@ -90,15 +90,16 @@ FilePilotAPI.registerPanel("vault-stats", {
         `;
       }
       if (cmd === 'list_profiles') {
-        const p = (id: string, name: string, protocol: string, host: string, folder?: string) => ({
-          id, name, protocol, host, port: protocol === 'sftp' ? 22 : 21, username: 'deploy', options: {}, folder, tags: [],
+        const p = (id: string, name: string, protocol: string, host: string, folder?: string, options: Record<string, string> = {}, tags: string[] = []) => ({
+          id, name, protocol, host, port: protocol === 'sftp' ? 22 : 21, username: 'deploy', options, folder, tags,
+          credential_id: id === 'p4' ? undefined : id,
         });
         return [
-          p('p1', 'Shop server', 'sftp', 'shop.example.com', 'Clients/Acme'),
+          p('p1', 'Shop server', 'sftp', 'shop.example.com', 'Clients/Acme', { ui_production: 'true', ui_web_url: 'https://shop.example.com', ui_web_root: '/var/www' }, ['favorite']),
           p('p2', 'Archive bucket', 's3', 'acme-archive'),
-          p('p3', 'Staging', 'sftp', 'staging.example.com', 'Clients/Acme'),
-          p('p4', 'Legacy FTP', 'ftp', 'ftp.example.org', 'Old'),
-          p('p5', 'Blog', 'sftp', 'blog.example.net'),
+          p('p3', 'Staging', 'sftp', 'staging.example.com', 'Clients/Acme', { ui_color: 'green' }),
+          p('p4', 'Legacy FTP', 'ftp', 'ftp.example.org', 'Old', { ui_color: 'orange' }, ['imported:filezilla']),
+          p('p5', 'Blog', 'sftp', 'blog.example.net', undefined, {}, ['favorite']),
         ];
       }
       if (cmd === 'get_app_info') {
@@ -108,7 +109,32 @@ FilePilotAPI.registerPanel("vault-stats", {
         return { resolved_path: 'C:\\', entries: [{ name: 'TestFolder', path: 'C:\\TestFolder', entry_type: 'directory' }] };
       }
       if (cmd === 'get_setting') {
-        return null;
+        const mcp: Record<string, string> = {
+          mcp_enabled: 'true',
+          mcp_access: JSON.stringify({ p3: 'write' }),
+          mcp_folders: JSON.stringify(['C:\\Users\\me\\Projects\\shop']),
+        };
+        return mcp[args?.key] ?? null;
+      }
+      if (cmd === 'mcp_server_command') {
+        return { program: 'C:\\Program Files\\FilePilot\\FilePilot.exe', args: ['mcp'] };
+      }
+      if (cmd === 'mcp_agent_apps') {
+        return [
+          { id: 'claude_code', installed: true, added: true, config_path: null },
+          { id: 'claude_desktop', installed: true, added: false, config_path: 'C:\\Users\\me\\AppData\\Roaming\\Claude\\claude_desktop_config.json' },
+          { id: 'cursor', installed: false, added: false, config_path: 'C:\\Users\\me\\.cursor\\mcp.json' },
+        ];
+      }
+      if (cmd === 'mcp_activity') {
+        const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
+        return [
+          { time: ago(1), client: 'Claude Code 2.1', tool: 'write_text_file', connection: 'Staging', target: '/var/www/.htaccess', ok: true, detail: '1.2 KB' },
+          { time: ago(2), client: 'Claude Code 2.1', tool: 'read_text_file', connection: 'Staging', target: '/var/www/.htaccess', ok: true, detail: '1.1 KB read' },
+          { time: ago(3), client: 'Claude Code 2.1', tool: 'delete', connection: 'Shop server', target: '/var/www/cache', ok: false, detail: "'Shop server' is marked as production in FilePilot, so agents can only read it." },
+          { time: ago(4), client: 'Claude Code 2.1', tool: 'list_directory', connection: 'Staging', target: '/var/www', ok: true, detail: '14 items' },
+          { time: ago(5), client: 'Claude Code 2.1', tool: 'list_connections', ok: true },
+        ];
       }
       if (cmd === 'list_sync_jobs') {
         const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
@@ -143,6 +169,31 @@ FilePilotAPI.registerPanel("vault-stats", {
       if (cmd === 'preview_schedule') {
         const n = args?.count ?? 3;
         return Array.from({ length: n }, (_, i) => new Date(Date.now() + (i + 1) * 86400000 / 2).toISOString());
+      }
+      if (cmd === 'detect_editors') {
+        return [
+          { name: 'Visual Studio Code', path: 'C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe', icon: null },
+          { name: 'Notepad++', path: 'C:\\Program Files\\Notepad++\\notepad++.exe', icon: null },
+          { name: 'Notepad', path: 'C:\\Windows\\notepad.exe', icon: null },
+        ];
+      }
+      if (cmd === 'unlock_imported_passwords') {
+        await new Promise((r) => setTimeout(r, 300));
+        const master = args?.masterPassword;
+        return (args?.items || []).map((it: any) => {
+          const k = it.locked.kind;
+          if (k === 'securefx_v1' || k === 'securefx_v2') return { key: it.key, password: 'from-securefx' };
+          if (k === 'cyberduck') return { key: it.key, error: 'not_found' };
+          if (!master) return { key: it.key, error: 'needs_master_password' };
+          return master === 'secret' ? { key: it.key, password: 'unlocked' } : { key: it.key, error: 'wrong_master_password' };
+        });
+      }
+      if (cmd === 'test_connection') {
+        await new Promise((r) => setTimeout(r, 500));
+        const host = args?.request?.host;
+        if (host === 'ftp.example.org') throw 'Authentication failed: FTP login: 530 Login incorrect.';
+        if (host === 'acme-archive') throw 'Connection failed: connection timed out';
+        return null;
       }
       if (cmd === 'get_global_speed_limit') {
         return 0;

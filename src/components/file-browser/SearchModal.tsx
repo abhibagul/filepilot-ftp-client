@@ -6,6 +6,7 @@ import { formatBytes } from '../../lib/formatters';
 import { invoke } from '@tauri-apps/api/core';
 import type { RemoteEntry } from '../../types/file';
 import { FileEditorModal } from './FileEditorModal';
+import { Select } from '../ui/Select';
 
 interface SearchModalProps {
   isOpen: boolean;
@@ -230,7 +231,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
   return (
     <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
       <div className="absolute inset-0 bg-transparent" onClick={onClose} />
-      <div className="relative flex flex-col w-full max-w-3xl h-[600px] bg-surface-1 border border-border rounded-xl shadow-2xl overflow-hidden animate-fade-in text-xs select-none" onClick={(e) => e.stopPropagation()}>
+      <div className="relative flex flex-col w-full max-w-3xl h-[min(600px,calc(100vh-2rem))] bg-surface-1 border border-border rounded-xl shadow-2xl overflow-hidden animate-fade-in text-xs select-none" onClick={(e) => e.stopPropagation()}>
         
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 bg-surface-2 border-b border-border shrink-0">
@@ -289,15 +290,17 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
 
             <div className="flex flex-col gap-1.5 shrink-0">
               <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Match Target</span>
-              <select
+              <Select
                 value={matchTarget}
-                onChange={(e: any) => setMatchTarget(e.target.value)}
-                className="px-2.5 py-2 bg-surface-1 border border-border rounded-lg text-text-primary font-semibold focus:outline-none focus:border-[#00b857] cursor-pointer"
-              >
-                <option value="filename">Filename Only</option>
-                <option value="content" disabled={!isSftp}>File Content Only {!isSftp && ' (SFTP Only)'}</option>
-                <option value="both" disabled={!isSftp}>Both (Filename & Content) {!isSftp && ' (SFTP Only)'}</option>
-              </select>
+                onChange={(v) => setMatchTarget(v as any)}
+                fullWidth={false}
+                aria-label="Search in"
+                options={[
+                  { value: 'filename', label: 'File names' },
+                  { value: 'content', label: 'File contents', description: isSftp ? undefined : 'SFTP only', disabled: !isSftp },
+                  { value: 'both', label: 'Names and contents', description: isSftp ? undefined : 'SFTP only', disabled: !isSftp },
+                ]}
+              />
             </div>
           </div>
 
@@ -376,15 +379,14 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
                     className="flex-1 px-2 py-1 bg-surface-1 border border-border rounded text-text-primary focus:outline-none"
                     placeholder="e.g. 10"
                   />
-                  <select
+                  <Select
                     value={minSizeUnit}
-                    onChange={(e: any) => setMinSizeUnit(e.target.value)}
-                    className="px-1 py-1 bg-surface-1 border border-border rounded text-text-secondary focus:outline-none cursor-pointer"
-                  >
-                    <option value="B">B</option>
-                    <option value="KB">KB</option>
-                    <option value="MB">MB</option>
-                  </select>
+                    onChange={(v) => setMinSizeUnit(v as any)}
+                    size="sm"
+                    fullWidth={false}
+                    aria-label="Minimum size unit"
+                    options={[{ value: 'B', label: 'B' }, { value: 'KB', label: 'KB' }, { value: 'MB', label: 'MB' }]}
+                  />
                 </div>
               </div>
 
@@ -398,15 +400,14 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
                     className="flex-1 px-2 py-1 bg-surface-1 border border-border rounded text-text-primary focus:outline-none"
                     placeholder="e.g. 500"
                   />
-                  <select
+                  <Select
                     value={maxSizeUnit}
-                    onChange={(e: any) => setMaxSizeUnit(e.target.value)}
-                    className="px-1 py-1 bg-surface-1 border border-border rounded text-text-secondary focus:outline-none cursor-pointer"
-                  >
-                    <option value="B">B</option>
-                    <option value="KB">KB</option>
-                    <option value="MB">MB</option>
-                  </select>
+                    onChange={(v) => setMaxSizeUnit(v as any)}
+                    size="sm"
+                    fullWidth={false}
+                    aria-label="Maximum size unit"
+                    options={[{ value: 'B', label: 'B' }, { value: 'KB', label: 'KB' }, { value: 'MB', label: 'MB' }]}
+                  />
                 </div>
               </div>
 

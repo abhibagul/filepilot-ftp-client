@@ -15,6 +15,7 @@
     "opener:default",
     "core:window:allow-set-theme",
     "updater:default",
-    "process:allow-restart"
+    "process:allow-restart",
+    "notification:default"
   ]
 }

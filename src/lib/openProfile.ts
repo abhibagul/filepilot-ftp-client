@@ -8,6 +8,8 @@
 import { useConnectionStore } from '../stores/connectionStore';
 import { useFileSystemStore } from '../stores/fileSystemStore';
 import type { ConnectionProfile } from '../types/connection';
+import { withPasswordPrompt } from './profilePassword';
+import { startRemoteFolder } from './connectionMeta';
 
 export async function openProfile(profile: ConnectionProfile, path?: string): Promise<void> {
   const cs = useConnectionStore.getState();
@@ -33,17 +35,27 @@ export async function openProfile(profile: ConnectionProfile, path?: string): Pr
     return;
   }
 
-  await cs.connect(
-    {
-      protocol: profile.protocol,
-      host: profile.host,
-      port: profile.port,
-      username: profile.username,
-      password: profile.credential_id || undefined,
-      options: profile.options,
-    },
-    profile.id,
-    path
+  // Asks for the password when none is saved or the server rejects it.
+  await withPasswordPrompt(
+    profile,
+    (typed) =>
+      cs.connect(
+        {
+          protocol: profile.protocol,
+          host: profile.host,
+          port: profile.port,
+          username: profile.username,
+          password: typed ?? (profile.credential_id || undefined),
+          options: profile.options,
+        },
+        profile.id,
+        startRemoteFolder(profile, path)
+      ),
+    () => useConnectionStore.getState().loadProfiles()
   );
+  // The site's local folder, when set and the left pane shows this computer.
+  const local = profile.options?.ui_start_local?.trim();
+  const after = useFileSystemStore.getState();
+  if (local && !after.leftConnectionId) await after.navigateLocal(local).catch(() => {});
   useFileSystemStore.getState().setActivePane('remote');
 }

@@ -7,7 +7,9 @@ import type { RemoteEntry } from '../../types/file';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { PreviewSidebar } from './PreviewSidebar';
+import { PaneConnectionBanner } from './PaneConnectionBanner';
 import * as api from '../../lib/tauri-api';
+import { Select } from '../ui/Select';
 
 interface FileBrowserProps {
   title: string;
@@ -116,10 +118,10 @@ export function FileBrowser({
       onClick={() => setActivePane(icon)}
       data-pane={icon}
       data-focused={isFocused ? 'true' : undefined}
-      className="flex flex-col h-full bg-surface-1 overflow-hidden transition-colors duration-150"
+      className="@container flex flex-col h-full bg-surface-1 overflow-hidden transition-colors duration-150"
     >
       {/* Header */}
-      <div className={`flex items-center gap-1.5 px-2 py-1.5 border-b shrink-0 relative transition-colors duration-150 ${
+      <div className={`flex flex-wrap @lg:flex-nowrap items-center gap-1.5 px-2 py-1.5 border-b shrink-0 relative transition-colors duration-150 ${
         isFocused ? 'bg-surface-2 border-brand-500/30' : 'bg-surface-2 border-border'
       }`}>
         {/* Glow top indicator stripe for focused pane */}
@@ -225,27 +227,21 @@ export function FileBrowser({
         {/* Windows Drive Selector (Outside for local pane symmetry) */}
           {icon === 'local' && !leftConnectionId && drives.length > 1 && (
             <div className="relative shrink-0 flex items-center">
-              <select
+              <Select
                 value={currentDrive}
-                onChange={(e) => onNavigate(e.target.value)}
+                onChange={(v) => onNavigate(v)}
+                size="sm"
+                fullWidth={false}
                 aria-label="Drive"
-                className="appearance-none h-7 bg-surface-1/60 hover:bg-surface-hover text-text-primary text-[11px] font-semibold rounded-md pl-2 pr-5 border border-border focus:outline-none cursor-pointer"
-              >
-                {drives.map((d) => (
-                  <option key={d} value={d}>
-                    {d.substring(0, 2)}
-                  </option>
-                ))}
-              </select>
-              <div className="absolute right-1.5 pointer-events-none text-text-muted">
-                <ChevronDown size={10} />
-              </div>
+                options={drives.map((d) => ({ value: d, label: d.substring(0, 2) }))}
+              />
             </div>
           )}
   
+          {/* Path and filter. In a narrow pane they get a row of their own. */}
+          <div className="order-last basis-full @lg:order-none @lg:basis-auto flex-1 min-w-0 flex items-center gap-1.5">
             <PathBar path={path} onNavigate={onNavigate} placeholder={icon === 'local' ? 'Local path' : 'Remote path'} />
-        {/* Right: Search / Filter input */}
-          <div className="w-28 lg:w-40 h-7 flex items-center gap-1.5 bg-surface-1/60 border border-border rounded-md px-2 focus-within:border-brand-500/60 shrink min-w-[80px]">
+          <div className="w-24 @lg:w-28 @3xl:w-40 h-7 flex items-center gap-1.5 bg-surface-1/60 border border-border rounded-md px-2 focus-within:border-brand-500/60 shrink-0">
             <Search size={11} className="text-text-muted shrink-0" />
             <input
               type="text"
@@ -253,7 +249,7 @@ export function FileBrowser({
               onChange={(e) => setFilterText(e.target.value)}
               placeholder="Filter"
               aria-label="Filter files in this folder"
-              className="flex-1 bg-transparent border-none text-text-primary text-xs focus:outline-none"
+              className="flex-1 min-w-0 bg-transparent border-none text-text-primary text-xs focus:outline-none"
             />
             {filterText && (
               <button aria-label="Clear filter" title="Clear filter"
@@ -264,9 +260,11 @@ export function FileBrowser({
               </button>
             )}
           </div>
+          </div>
           </>
         )}
-        {icon === 'remote' && !rightConnectionId && <div className="flex-1" />}
+        <div className="flex-1 @lg:hidden" />
+        {icon === 'remote' && !rightConnectionId && <div className="hidden @lg:block flex-1" />}
 
         <button
           onClick={() => setShowPreview(!showPreview)}
@@ -313,6 +311,8 @@ export function FileBrowser({
           </div>
         );
       })()}
+
+      <PaneConnectionBanner connectionId={currentConnId} />
 
       {/* File list & Preview sidebar */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">

@@ -1,0 +1,259 @@
+//! The server driven the way an agent drives it (JSON-RPC lines), against a
+//! throwaway database and "this computer" connections in temporary folders.
+
+use super::Server;
+use crate::db::connection_profiles::{create_profile, ConnectionProfile};
+use crate::provider::Protocol;
+use serde_json::{json, Value};
+use sqlx::SqlitePool;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+struct Env {
+    base: PathBuf,
+    remote: PathBuf,
+    allowed: PathBuf,
+    outside: PathBuf,
+    log: PathBuf,
+    pool: SqlitePool,
+    server: Server,
+    next_id: u64,
+}
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().to_string()
+}
+
+fn profile(id: &str, name: &str, production: bool) -> ConnectionProfile {
+    let mut options = HashMap::new();
+    if production {
+        options.insert("ui_production".to_string(), "true".to_string());
+    }
+    ConnectionProfile {
+        id: id.into(),
+        name: name.into(),
+        protocol: Protocol::Local,
+        host: String::new(),
+        port: None,
+        username: None,
+        credential_id: None,
+        options,
+        folder: None,
+        tags: vec![],
+        created_at: None,
+        updated_at: None,
+    }
+}
+
+impl Env {
+    async fn new() -> Self {
+        let base = std::env::temp_dir().join(format!("fp-mcp-e2e-{}", uuid::Uuid::new_v4()));
+        let remote = base.join("remote");
+        let allowed = base.join("allowed");
+        let outside = base.join("outside");
+        for d in [&remote.join("sub"), &allowed, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(remote.join("hello.txt"), "hello world").unwrap();
+        std::fs::write(remote.join("sub").join("deep.txt"), "deep").unwrap();
+        std::fs::write(remote.join("data.bin"), [0u8, 1, 2, 0, 3]).unwrap();
+        std::fs::write(allowed.join("local.txt"), "from this computer").unwrap();
+        std::fs::write(outside.join("secret.txt"), "keep out").unwrap();
+
+        let pool = crate::db::init_db(&base.join("filepilot.db")).await.unwrap();
+        create_profile(&pool, &profile("p-local", "Local files", false)).await.unwrap();
+        create_profile(&pool, &profile("p-prod", "Live site", true)).await.unwrap();
+        let log = base.join("activity.jsonl");
+        let server = Server::new(pool.clone()).with_activity_log(log.clone());
+        Self {
+            base,
+            remote,
+            allowed,
+            outside,
+            log,
+            pool,
+            server,
+            next_id: 1,
+        }
+    }
+
+    async fn set(&self, key: &str, value: &str) {
+        sqlx::query("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)")
+            .bind(key)
+            .bind(value)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let line = json!({ "jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params }).to_string();
+        let reply = self.server.handle_line(&line).await.expect("a reply");
+        assert_eq!(reply["id"], json!(self.next_id));
+        reply
+    }
+
+    /// Call a tool; (failed, text).
+    async fn call(&mut self, tool: &str, args: Value) -> (bool, String) {
+        let reply = self.request("tools/call", json!({ "name": tool, "arguments": args })).await;
+        let result = &reply["result"];
+        let text = result["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        (result["isError"].as_bool().unwrap_or(false), text)
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+#[tokio::test]
+async fn agent_session() {
+    let mut env = Env::new().await;
+
+    // Handshake.
+    let init = env
+        .request(
+            "initialize",
+            json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test-agent", "version": "1.0" } }),
+        )
+        .await;
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(init["result"]["serverInfo"]["name"], "filepilot");
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+    // Notifications get no reply; unknown versions get ours.
+    assert!(env.server.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await.is_none());
+    let other = env.request("initialize", json!({ "protocolVersion": "1999-01-01" })).await;
+    assert_eq!(other["result"]["protocolVersion"], super::PROTOCOL_VERSIONS[0]);
+    assert_eq!(env.request("ping", json!({})).await["result"], json!({}));
+
+    let tools = env.request("tools/list", json!({})).await;
+    let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"list_connections") && names.contains(&"delete"));
+    let delete = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "delete").unwrap();
+    assert_eq!(delete["annotations"]["destructiveHint"], true);
+
+    // Errors at the protocol level.
+    let unknown = env.request("tools/call", json!({ "name": "format_disk", "arguments": {} })).await;
+    assert_eq!(unknown["error"]["code"], -32602);
+    assert_eq!(env.request("no/such", json!({})).await["error"]["code"], -32601);
+    let bad = env.server.handle_line("{not json").await.unwrap();
+    assert_eq!(bad["error"]["code"], -32700);
+
+    // Off until turned on in the app.
+    let (failed, text) = env.call("list_connections", json!({})).await;
+    assert!(failed && text.contains("turned off"), "{}", text);
+    env.set("mcp_enabled", "true").await;
+
+    // Default: everything read-only.
+    let (failed, text) = env.call("list_connections", json!({})).await;
+    assert!(!failed, "{}", text);
+    assert!(text.contains("Local files") && text.contains("read only") && text.contains("\"production\": true"), "{}", text);
+    assert!(!text.contains("password"));
+
+    let remote = s(&env.remote);
+    let (failed, text) = env.call("list_directory", json!({ "connection": "local files", "path": remote })).await;
+    assert!(!failed, "{}", text);
+    assert!(text.contains("hello.txt") && text.contains("sub/") && text.contains("(3 items)"), "{}", text);
+
+    let hello = s(&env.remote.join("hello.txt"));
+    let (failed, text) = env.call("read_text_file", json!({ "connection": "Local files", "path": hello })).await;
+    assert!(!failed && text == "hello world", "{}", text);
+    let (_, text) = env.call("read_text_file", json!({ "connection": "Local files", "path": hello, "max_bytes": 5 })).await;
+    assert!(text.starts_with("hello\n") && text.contains("Only the first 5 B"), "{}", text);
+    let (failed, text) = env
+        .call("read_text_file", json!({ "connection": "Local files", "path": s(&env.remote.join("data.bin")) }))
+        .await;
+    assert!(failed && text.contains("binary"), "{}", text);
+
+    let (failed, text) = env.call("get_info", json!({ "connection": "p-local", "path": hello })).await;
+    assert!(!failed && text.contains("\"size_bytes\": 11"), "{}", text);
+
+    let (failed, text) = env.call("find_files", json!({ "connection": "Local files", "path": remote, "pattern": "*.TXT" })).await;
+    assert!(!failed && text.contains("hello.txt") && text.contains("deep.txt") && text.starts_with("2 matches"), "{}", text);
+
+    // Downloads only into allowed folders.
+    let (failed, text) = env
+        .call("download", json!({ "connection": "Local files", "remote_path": hello, "local_path": s(&env.allowed) }))
+        .await;
+    assert!(failed && text.contains("No local folders are allowed"), "{}", text);
+    env.set("mcp_folders", &json!([s(&env.allowed)]).to_string()).await;
+    let (failed, text) = env
+        .call("download", json!({ "connection": "Local files", "remote_path": hello, "local_path": s(&env.allowed) }))
+        .await;
+    assert!(!failed, "{}", text);
+    assert_eq!(std::fs::read_to_string(env.allowed.join("hello.txt")).unwrap(), "hello world");
+    let (failed, _) = env
+        .call("download", json!({ "connection": "Local files", "remote_path": hello, "local_path": s(&env.outside.join("x.txt")) }))
+        .await;
+    assert!(failed);
+    let sneaky = format!("{}/../outside/x.txt", s(&env.allowed));
+    let (failed, _) = env.call("download", json!({ "connection": "Local files", "remote_path": hello, "local_path": sneaky })).await;
+    assert!(failed);
+    let (failed, _) = env.call("download", json!({ "connection": "Local files", "remote_path": s(&env.remote.join("sub")), "local_path": s(&env.allowed) })).await;
+    assert!(!failed);
+    assert!(env.allowed.join("sub").join("deep.txt").is_file());
+
+    // Read only: no changes.
+    let new_file = s(&env.remote.join("new.txt"));
+    let (failed, text) = env.call("write_text_file", json!({ "connection": "Local files", "path": new_file, "content": "hi" })).await;
+    assert!(failed && text.contains("may only read"), "{}", text);
+    assert!(!env.remote.join("new.txt").exists());
+
+    // Read & write on one connection; production stays read-only.
+    env.set("mcp_access", &json!({ "p-local": "write", "p-prod": "write" }).to_string()).await;
+    let (failed, text) = env.call("write_text_file", json!({ "connection": "Local files", "path": new_file, "content": "hi ✓" })).await;
+    assert!(!failed, "{}", text);
+    assert_eq!(std::fs::read_to_string(env.remote.join("new.txt")).unwrap(), "hi ✓");
+    let (failed, text) = env.call("write_text_file", json!({ "connection": "Live site", "path": new_file, "content": "x" })).await;
+    assert!(failed && text.contains("production"), "{}", text);
+
+    let up = s(&env.remote.join("up"));
+    let (failed, text) = env.call("create_folder", json!({ "connection": "Local files", "path": up })).await;
+    assert!(!failed, "{}", text);
+    let (failed, text) = env
+        .call("upload", json!({ "connection": "Local files", "local_path": s(&env.allowed.join("local.txt")), "remote_path": up }))
+        .await;
+    assert!(!failed, "{}", text);
+    assert!(env.remote.join("up").join("local.txt").is_file());
+    let (failed, _) = env
+        .call("upload", json!({ "connection": "Local files", "local_path": s(&env.outside.join("secret.txt")), "remote_path": up }))
+        .await;
+    assert!(failed);
+    assert!(!env.remote.join("up").join("secret.txt").exists());
+
+    let renamed = s(&env.remote.join("renamed.txt"));
+    let (failed, _) = env.call("rename", json!({ "connection": "Local files", "from": new_file, "to": renamed })).await;
+    assert!(!failed);
+    assert!(env.remote.join("renamed.txt").is_file());
+
+    let (failed, _) = env.call("delete", json!({ "connection": "Local files", "path": renamed })).await;
+    assert!(!failed);
+    assert!(!env.remote.join("renamed.txt").exists());
+    let sub = s(&env.remote.join("sub"));
+    let (failed, _) = env.call("delete", json!({ "connection": "Local files", "path": sub })).await;
+    assert!(failed);
+    assert!(env.remote.join("sub").is_dir());
+    let (failed, text) = env.call("delete", json!({ "connection": "Local files", "path": sub, "recursive": true })).await;
+    assert!(!failed, "{}", text);
+    assert!(!env.remote.join("sub").exists());
+
+    // No access: hidden and refused.
+    env.set("mcp_access", &json!({ "p-local": "none" }).to_string()).await;
+    let (_, text) = env.call("list_connections", json!({})).await;
+    assert!(!text.contains("Local files") && text.contains("Live site"), "{}", text);
+    let (failed, text) = env.call("list_directory", json!({ "connection": "Local files", "path": remote })).await;
+    assert!(failed && text.contains("may not use"), "{}", text);
+    let (failed, text) = env.call("list_directory", json!({ "connection": "Nope", "path": remote })).await;
+    assert!(failed && text.contains("No saved connection"), "{}", text);
+
+    // Everything was recorded, including what was refused.
+    let log = std::fs::read_to_string(&env.log).unwrap();
+    let lines: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(lines.len() > 20);
+    assert!(lines.iter().all(|l| l["client"] == "test-agent 1.0"));
+    assert!(lines.iter().any(|l| l["tool"] == "delete" && l["ok"] == true));
+    assert!(lines.iter().any(|l| l["tool"] == "write_text_file" && l["ok"] == false && l["connection"] == "Live site"));
+}

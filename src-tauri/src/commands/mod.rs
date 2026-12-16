@@ -20,3 +20,8 @@ pub mod dropped;
 pub mod site_import;
 pub mod diagnostics;
 pub mod backup;
+pub mod import_secrets;
+pub mod external_edit;
+pub mod ssh_keys;
+pub mod editors;
+pub mod mcp;

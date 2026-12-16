@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ChevronUp,
@@ -38,6 +38,7 @@ import { SshTerminalPanel } from '../layout/SshTerminalPanel';
 import { SyncTab } from './SyncTab';
 import { TransferReportModal } from './TransferReportModal';
 import { createPortal } from 'react-dom';
+import { Select } from '../ui/Select';
 
 type TabType = 'logs' | 'queued' | 'failed' | 'successful' | 'scheduler' | 'offline' | 'analytics' | 'terminal' | 'ssh' | 'sync';
 
@@ -67,7 +68,13 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
     onExpandedChange?.(v);
   };
   const [activeTab, setActiveTab] = useState<TabType>('queued');
+  const tabsRef = useRef<HTMLDivElement>(null);
   const [isMaximized, setIsMaximized] = useState(false);
+  // Keep the chosen tab in view when the tab row is wider than the panel.
+  useEffect(() => {
+    const el = tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeTab, expanded]);
 
   const showMessageLog = useFileSystemStore((s) => s.showMessageLog);
   const showTransferPanel = useFileSystemStore((s) => s.showTransferPanel);
@@ -141,7 +148,7 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
   };
 
   return (
-    <div className={`bg-surface-1 border-t border-border select-none flex flex-col overflow-hidden transition-all duration-150 ${
+    <div className={`@container bg-surface-1 border-t border-border select-none flex flex-col overflow-hidden transition-all duration-150 ${
       isMaximized 
         ? 'fixed inset-0 z-[80] w-screen h-screen' 
         : expanded ? 'shrink-0 h-full w-full' : 'shrink-0 w-full'
@@ -152,15 +159,15 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
           onClick={() => setExpanded(!expanded)}
           className="flex items-center gap-2 hover:text-text-primary transition-colors cursor-pointer border-none bg-transparent"
         >
-          <span className="text-xs font-semibold text-text-primary">Transfers & Queue</span>
+          <span className="text-xs font-semibold text-text-primary whitespace-nowrap">Transfers & Queue</span>
           {activeTransfers.length > 0 && (
-            <span className="inline-block px-1.5 py-0.5 rounded-full bg-brand-600/20 text-brand-400 text-[11px] font-semibold animate-pulse">
+            <span className="inline-block whitespace-nowrap px-1.5 py-0.5 rounded-full bg-brand-600/20 text-brand-400 text-[11px] font-semibold animate-pulse">
               {activeTransfers.length} active
             </span>
           )}
           {offlineQueue.length > 0 && (
-            <span className="inline-block px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-500 text-[11px] font-semibold">
-              {offlineQueue.length} offline pending
+            <span className="inline-block whitespace-nowrap px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-500 text-[11px] font-semibold">
+              {offlineQueue.length}<span className="hidden @3xl:inline"> offline</span> pending
             </span>
           )}
 
@@ -169,35 +176,37 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
             {isOnline ? (
               <span className="flex items-center gap-1 text-[11px] font-semibold text-accent-green bg-accent-green/15 px-1.5 py-0.5 rounded">
                 <Wifi size={10} />
-                <span>Online</span>
+                <span className="hidden @3xl:inline">Online</span>
               </span>
             ) : (
               <span className="flex items-center gap-1 text-[11px] font-semibold text-amber-500 bg-amber-500/15 px-1.5 py-0.5 rounded animate-pulse">
                 <WifiOff size={10} />
-                <span>Offline Mode (Queueing)</span>
+                <span className="whitespace-nowrap">Offline<span className="hidden @3xl:inline"> Mode (Queueing)</span></span>
               </span>
             )}
           </div>
         </button>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2 @3xl:gap-4 shrink-0">
           {/* Queue Import/Export */}
           {expanded && (
             <div className="flex items-center gap-2">
               <button
                 onClick={importQueue}
                 title="Import Queue from XML"
-                className="flex items-center gap-1 px-2 py-0.5 rounded bg-surface-3 hover:bg-surface-hover border border-border text-text-secondary hover:text-text-primary text-[11px] font-semibold cursor-pointer"
+                aria-label="Import queue"
+                className="flex items-center gap-1 px-1.5 @4xl:px-2 py-1 @4xl:py-0.5 rounded bg-surface-3 hover:bg-surface-hover border border-border text-text-secondary hover:text-text-primary text-[11px] font-semibold cursor-pointer"
               >
                 <FolderInput size={11} />
-                <span>Import Queue</span>
+                <span className="hidden @4xl:inline whitespace-nowrap">Import Queue</span>
               </button>
               <button
                 onClick={exportQueue}
                 title="Export Queue to XML"
-                className="flex items-center gap-1 px-2 py-0.5 rounded bg-surface-3 hover:bg-surface-hover border border-border text-text-secondary hover:text-text-primary text-[11px] font-semibold cursor-pointer"
+                aria-label="Export queue"
+                className="flex items-center gap-1 px-1.5 @4xl:px-2 py-1 @4xl:py-0.5 rounded bg-surface-3 hover:bg-surface-hover border border-border text-text-secondary hover:text-text-primary text-[11px] font-semibold cursor-pointer"
               >
                 <FolderOutput size={11} />
-                <span>Export Queue</span>
+                <span className="hidden @4xl:inline whitespace-nowrap">Export Queue</span>
               </button>
             </div>
           )}
@@ -209,19 +218,15 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
               title="Maximum speed of all transfers together (scheduled jobs included). Applies to running transfers at once."
             >
               <Gauge size={12} className="text-text-muted" />
-              <span className="text-[11px] text-text-secondary font-semibold">Speed limit:</span>
-              <select
+              <span className="hidden @3xl:inline text-[11px] text-text-secondary font-semibold whitespace-nowrap">Speed limit:</span>
+              <Select
                 aria-label="Speed limit for all transfers"
                 value={globalSpeedLimit}
-                onChange={(e) => setGlobalLimit(Number(e.target.value))}
-                className="bg-surface-3 border border-border text-text-primary text-[11px] rounded px-1.5 py-0.5 focus:outline-none focus:border-brand-500 font-semibold cursor-pointer"
-              >
-                {SPEED_LIMITS.map((lim) => (
-                  <option key={lim.value} value={lim.value}>
-                    {lim.label}
-                  </option>
-                ))}
-              </select>
+                onChange={setGlobalLimit}
+                size="sm"
+                fullWidth={false}
+                options={SPEED_LIMITS.map((lim) => ({ value: lim.value, label: lim.label }))}
+              />
             </div>
           )}
 
@@ -231,17 +236,20 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
                 onClick={handleExportAudit}
                 className="flex items-center gap-1 text-[11px] text-text-muted hover:text-brand-400 font-semibold cursor-pointer border-none bg-transparent"
                 title="Save the transfer history as a Markdown table"
+                aria-label="Export audit log"
               >
                 <FileText size={11} />
-                <span>Export Audit Log</span>
+                <span className="hidden @5xl:inline whitespace-nowrap">Export Audit Log</span>
               </button>
               <div className="w-px h-3 bg-border" />
               <button
                 onClick={clearHistory}
                 className="flex items-center gap-1 text-[11px] text-text-muted hover:text-accent-red font-semibold cursor-pointer border-none bg-transparent"
+                title="Clear the transfer history"
+                aria-label="Clear history"
               >
                 <Trash2 size={11} />
-                <span>Clear History</span>
+                <span className="hidden @5xl:inline whitespace-nowrap">Clear History</span>
               </button>
             </div>
           )}
@@ -267,10 +275,22 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
       {expanded && (
         <div className="flex flex-col flex-1 min-h-0">
           {/* Tabs bar */}
-          <div className="flex bg-surface-2 border-b border-border shrink-0 text-xs overflow-x-auto">
+          <div
+            ref={tabsRef}
+            role="tablist"
+            aria-label="Transfer panel"
+            onWheel={(e) => {
+              // A mouse wheel scrolls the tab row sideways when it does not fit.
+              const el = e.currentTarget;
+              if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) el.scrollLeft += e.deltaY;
+            }}
+            className="flex bg-surface-2 border-b border-border shrink-0 text-xs overflow-x-auto scrollbar-thin"
+          >
             <button
               onClick={() => setActiveTab('logs')}
-              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              role="tab"
+              aria-selected={activeTab === 'logs'}
+              className={`px-2 @3xl:px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'logs'
                   ? 'bg-surface-1 text-[#00b857] border-b-2 border-b-[#00b857]'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
@@ -280,29 +300,35 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
             </button>
             <button
               onClick={() => setActiveTab('terminal')}
-              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              role="tab"
+              aria-selected={activeTab === 'terminal'}
+              className={`px-2 @3xl:px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'terminal'
                   ? 'bg-surface-1 text-[#00ff66] border-b-2 border-b-[#00ff66]'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
-              <Terminal size={11} />
+              <Terminal size={11} className="hidden @4xl:block shrink-0" />
               <span title="Local command console">Console</span>
             </button>
             <button
               onClick={() => setActiveTab('ssh')}
-              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              role="tab"
+              aria-selected={activeTab === 'ssh'}
+              className={`px-2 @3xl:px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'ssh'
                   ? 'bg-surface-1 text-cyan-400 border-b-2 border-b-cyan-400'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
-              <Server size={11} />
+              <Server size={11} className="hidden @4xl:block shrink-0" />
               <span title="SSH remote shell">SSH</span>
             </button>
             <button
               onClick={() => setActiveTab('queued')}
-              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              role="tab"
+              aria-selected={activeTab === 'queued'}
+              className={`px-2 @3xl:px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'queued'
                   ? 'bg-surface-1 text-text-primary border-b-2 border-b-brand-500'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
@@ -319,7 +345,9 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
             </button>
             <button
               onClick={() => setActiveTab('offline')}
-              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              role="tab"
+              aria-selected={activeTab === 'offline'}
+              className={`px-2 @3xl:px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'offline'
                   ? 'bg-surface-1 text-amber-600 border-b-2 border-b-amber-500'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
@@ -336,7 +364,9 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
             </button>
             <button
               onClick={() => setActiveTab('failed')}
-              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              role="tab"
+              aria-selected={activeTab === 'failed'}
+              className={`px-2 @3xl:px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'failed'
                   ? 'bg-surface-1 text-accent-red border-b-2 border-b-accent-red'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
@@ -353,7 +383,9 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
             </button>
             <button
               onClick={() => setActiveTab('successful')}
-              className={`px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              role="tab"
+              aria-selected={activeTab === 'successful'}
+              className={`px-2 @3xl:px-3 py-2 border-r border-border font-medium cursor-pointer border-none transition-colors whitespace-nowrap flex items-center gap-1.5 ${
                 activeTab === 'successful'
                   ? 'bg-surface-1 text-accent-green border-b-2 border-b-accent-green'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
@@ -370,13 +402,15 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
             </button>
             <button
               onClick={() => setActiveTab('scheduler')}
-              className={`px-3 py-2 border-r border-border font-medium flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
+              role="tab"
+              aria-selected={activeTab === 'scheduler'}
+              className={`px-2 @3xl:px-3 py-2 border-r border-border font-medium flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
                 activeTab === 'scheduler'
                   ? 'bg-surface-1 text-brand-450 border-b-2 border-b-brand-500'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
-              <Calendar size={11} />
+              <Calendar size={11} className="hidden @4xl:block shrink-0" />
               <span title="Scheduled jobs">Scheduler</span>
               {unresolvedConflictsCount > 0 && (
                 <span
@@ -389,24 +423,28 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
             </button>
             <button
               onClick={() => setActiveTab('sync')}
-              className={`px-3 py-2 border-r border-border font-medium flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
+              role="tab"
+              aria-selected={activeTab === 'sync'}
+              className={`px-2 @3xl:px-3 py-2 border-r border-border font-medium flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
                 activeTab === 'sync'
                   ? 'bg-surface-1 text-[#00b857] border-b-2 border-b-[#00b857]'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
-              <FolderSync size={11} />
+              <FolderSync size={11} className="hidden @4xl:block shrink-0" />
               <span title="Compare and sync folders">Folder Sync</span>
             </button>
             <button
               onClick={() => setActiveTab('analytics')}
-              className={`px-3 py-2 border-r border-border font-medium flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
+              role="tab"
+              aria-selected={activeTab === 'analytics'}
+              className={`px-2 @3xl:px-3 py-2 border-r border-border font-medium flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
                 activeTab === 'analytics'
                   ? 'bg-surface-1 text-brand-400 border-b-2 border-b-brand-500'
                   : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
               }`}
             >
-              <Gauge size={11} />
+              <Gauge size={11} className="hidden @4xl:block shrink-0" />
               <span title="Transfer speed analytics">Speed</span>
             </button>
           </div>

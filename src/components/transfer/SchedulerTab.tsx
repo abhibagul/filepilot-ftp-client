@@ -41,6 +41,7 @@ import {
 } from '../../lib/schedule';
 import { formatBytes } from '../../lib/formatters';
 import { FolderPicker } from '../layout/FolderPicker';
+import { Select } from '../ui/Select';
 
 const inputCls =
   'h-8 px-2.5 bg-surface-1 border border-border rounded-md text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:border-brand-500';
@@ -449,27 +450,21 @@ function JobEditor({ job, onClose, onSaved }: { job: SyncJob | null; onClose: ()
     const setPath = side === 'src' ? setSrcPath : setDstPath;
     return (
       <div className="flex gap-2">
-        <select
-          value={profile}
-          onChange={(e) => {
-            setProfile(e.target.value);
-            setPath('');
-          }}
-          aria-label={side === 'src' ? 'Copy from' : 'Copy to'}
-          className={`${inputCls} w-44 shrink-0`}
-        >
-          <option value="">This computer</option>
-          {profiles.length > 0 && (
-            <optgroup label="Saved connections">
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </optgroup>
-          )}
-          {profile && !profiles.some((p) => p.id === profile) && <option value={profile}>Deleted connection</option>}
-        </select>
+        <div className="w-44 shrink-0">
+          <Select
+            value={profile}
+            onChange={(v) => {
+              setProfile(v);
+              setPath('');
+            }}
+            aria-label={side === 'src' ? 'Copy from' : 'Copy to'}
+            options={[
+              { value: '', label: 'This computer' },
+              ...profiles.map((p) => ({ value: p.id, label: p.name, group: 'Saved connections' })),
+              ...(profile && !profiles.some((p) => p.id === profile) ? [{ value: profile, label: 'Deleted connection' }] : []),
+            ]}
+          />
+        </div>
         <input
           value={path}
           onChange={(e) => setPath(e.target.value)}
@@ -493,13 +488,7 @@ function JobEditor({ job, onClose, onSaved }: { job: SyncJob | null; onClose: ()
     }));
 
   const numberSelect = (value: number, onChange: (n: number) => void, options: number[], label: (n: number) => string, aria: string) => (
-    <select value={value} onChange={(e) => onChange(Number(e.target.value))} aria-label={aria} className={`${inputCls} w-auto`}>
-      {options.map((n) => (
-        <option key={n} value={n}>
-          {label(n)}
-        </option>
-      ))}
-    </select>
+    <Select value={value} onChange={onChange} size="sm" fullWidth={false} aria-label={aria} options={options.map((n) => ({ value: n, label: label(n) }))} />
   );
   const range = (n: number, start = 0) => Array.from({ length: n }, (_, i) => i + start);
   const two = (n: number) => String(n).padStart(2, '0');
@@ -664,13 +653,14 @@ function JobEditor({ job, onClose, onSaved }: { job: SyncJob | null; onClose: ()
             </label>
             <label className="flex items-center gap-2 text-xs text-text-primary">
               Files at once
-              <select value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} className={`${inputCls} w-auto`}>
-                {[1, 2, 4, 8].map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                  </option>
-                ))}
-              </select>
+              <Select
+                value={concurrency}
+                onChange={setConcurrency}
+                size="sm"
+                fullWidth={false}
+                aria-label="Files at once"
+                options={[1, 2, 4, 8].map((n) => ({ value: n, label: String(n) }))}
+              />
             </label>
           </div>
 

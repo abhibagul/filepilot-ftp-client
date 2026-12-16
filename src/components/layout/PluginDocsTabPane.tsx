@@ -79,7 +79,7 @@ export function PluginDocsTabPane() {
                   <p className="text-xs text-text-secondary leading-relaxed">
                     A basic plugin directory consists of two files:
                   </p>
-                  <pre className="p-4 bg-slate-900 text-[11px] font-mono text-slate-200 rounded-xl overflow-x-auto leading-relaxed">
+                  <pre className="p-4 bg-surface-2 text-[11px] font-mono text-text-primary rounded-xl overflow-x-auto leading-relaxed">
 {`my-plugin/
 ├── manifest.json   # Configures settings inputs, UI panels, and protocol schemes
 └── index.js        # Executable logic calling the FilePilot SDK`}
@@ -208,7 +208,7 @@ export function PluginDocsTabPane() {
                         <p className="text-[11px] text-text-secondary mt-1">
                           Receives the profile config parameters. Must return the protocol's transfer capabilities:
                         </p>
-                        <pre className="p-3 bg-slate-900 font-mono text-[11px] text-slate-200 rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
+                        <pre className="p-3 bg-surface-2 font-mono text-[11px] text-text-primary rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
 {`connect: async (config) => {
   return {
     capabilities: {
@@ -229,7 +229,7 @@ export function PluginDocsTabPane() {
                         <p className="text-[11px] text-text-secondary mt-1">
                           Returns directory metadata and child objects list. Return objects must match `RemoteEntry` structure:
                         </p>
-                        <pre className="p-3 bg-slate-900 font-mono text-[11px] text-slate-200 rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
+                        <pre className="p-3 bg-surface-2 font-mono text-[11px] text-text-primary rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
 {`listDir: async (path) => {
   return [
     {
@@ -251,7 +251,7 @@ export function PluginDocsTabPane() {
                         <p className="text-[11px] text-text-secondary mt-1">
                           Streams binary content to the client download engine. Use `onChunk(Uint8Array)` to push blocks. Call `onEnd()` once done, or `onError(Error)` on failures.
                         </p>
-                        <pre className="p-3 bg-slate-900 font-mono text-[11px] text-slate-200 rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
+                        <pre className="p-3 bg-surface-2 font-mono text-[11px] text-text-primary rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
 {`readFile: (path, offset, onChunk, onEnd, onError) => {
   try {
     const rawBytes = new TextEncoder().encode("Hello World Content");
@@ -269,7 +269,7 @@ export function PluginDocsTabPane() {
                         <p className="text-[11px] text-text-secondary mt-1">
                           Returns a session handler object implementing stream write hooks for uploading files:
                         </p>
-                        <pre className="p-3 bg-slate-900 font-mono text-[11px] text-slate-200 rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
+                        <pre className="p-3 bg-surface-2 font-mono text-[11px] text-text-primary rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
 {`writeFileStart: async (path, offset, totalSize) => {
   let accumulated = [];
   return {
@@ -305,7 +305,7 @@ export function PluginDocsTabPane() {
                   <p className="text-xs text-text-secondary">
                     Use namespaced APIs to get and save configuration secrets:
                   </p>
-                  <pre className="p-4 bg-slate-900 text-[11px] font-mono text-slate-200 rounded-xl overflow-x-auto leading-relaxed">
+                  <pre className="p-4 bg-surface-2 text-[11px] font-mono text-text-primary rounded-xl overflow-x-auto leading-relaxed">
 {`// Read custom setting
 const url = await FilePilotAPI.getSetting("endpoint_url");
 
@@ -335,7 +335,7 @@ await FilePilotAPI.saveSetting("endpoint_url", "https://newapi.internal");`}
 
                 <div className="bg-surface-3 border border-border/80 p-5 rounded-2xl space-y-3">
                   <h3 className="text-xs font-bold text-slate-950 uppercase tracking-wider">Panel API</h3>
-                  <pre className="p-4 bg-slate-900 text-[11px] font-mono text-slate-200 rounded-xl overflow-x-auto leading-relaxed">
+                  <pre className="p-4 bg-surface-2 text-[11px] font-mono text-text-primary rounded-xl overflow-x-auto leading-relaxed">
 {`let count = 0;
 
 FilePilotAPI.registerPanel("stats-panel", {   // id listed in manifest.json "panels"
@@ -405,7 +405,7 @@ FilePilotAPI.refreshPanel("stats-panel");`}
 
                 <div className="bg-surface-3 border border-border/80 p-5 rounded-2xl space-y-3">
                   <h3 className="text-xs font-bold text-slate-950 uppercase tracking-wider">Asking for internet access</h3>
-                  <pre className="p-4 bg-slate-900 text-[11px] font-mono text-slate-200 rounded-xl overflow-x-auto leading-relaxed">
+                  <pre className="p-4 bg-surface-2 text-[11px] font-mono text-text-primary rounded-xl overflow-x-auto leading-relaxed">
 {`// manifest.json
 {
   "id": "com.example.myplugin",
@@ -455,7 +455,7 @@ FilePilotAPI.refreshPanel("stats-panel");`}
                   <div className="bg-surface-0 px-4 py-3 border-b border-border flex items-center justify-between">
                     <span className="font-mono text-xs font-bold text-text-primary">index.js boilerplate</span>
                   </div>
-                  <pre className="p-4 bg-slate-900 text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+                  <pre className="p-4 bg-surface-2 text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
 {`// 1. In-memory storage dictionary
 let db = {
   "/": [

@@ -5,6 +5,7 @@ import { useConnectionStore } from '../../stores/connectionStore';
 import * as api from '../../lib/tauri-api';
 import { CornerDownLeft, Terminal, Trash2, HelpCircle } from 'lucide-react';
 import { formatBytes } from '../../lib/formatters';
+import { Select } from '../ui/Select';
 
 interface TerminalLine {
   text: string;
@@ -568,11 +569,11 @@ export function TerminalPanel() {
       case 'classic':
       default:
         return {
-          bg: 'bg-[#001e2b]',
-          text: 'text-slate-200',
+          bg: 'bg-surface-1',
+          text: 'text-text-primary',
           promptBadge: 'bg-[#00b857]/15 text-[#00b857] border border-[#00b857]/20',
-          pathText: 'text-slate-300 font-mono',
-          input: 'text-[#f9fbfa] focus:outline-none placeholder-slate-800 selection:bg-[#00b857]/30',
+          pathText: 'text-text-secondary font-mono',
+          input: 'text-text-primary focus:outline-none placeholder-slate-800 selection:bg-[#00b857]/30',
         };
     }
   };
@@ -602,15 +603,15 @@ export function TerminalPanel() {
   };
 
   return (
-    <div className="h-full flex flex-col overflow-hidden bg-[#001e2b]">
+    <div className="h-full flex flex-col overflow-hidden bg-surface-1">
       {/* Top Controls Toolbar */}
-      <div className="flex items-center justify-between px-3 py-2 bg-[#001721] border-b border-slate-800 shrink-0 select-none text-xs">
+      <div className="flex items-center justify-between px-3 py-2 bg-surface-1 border-b border-border shrink-0 select-none text-xs">
         <div className="flex items-center gap-2">
           <Terminal size={14} className="text-[#00b857]" />
-          <span className="font-bold text-[#f9fbfa] uppercase tracking-wider text-[11px]">
+          <span className="font-bold text-text-primary uppercase tracking-wider text-[11px]">
             CLI Terminal
           </span>
-          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[11px] font-bold text-slate-400 uppercase">
+          <span className="px-1.5 py-0.5 rounded bg-surface-hover text-[11px] font-bold text-slate-400 uppercase">
             {activePane === 'local' ? 'Local System' : 'Remote Host'}
           </span>
         </div>
@@ -618,22 +619,25 @@ export function TerminalPanel() {
           {/* Theme Selector */}
           <div className="flex items-center gap-1.5">
             <span className="text-[11px] text-slate-400 font-bold uppercase tracking-wider">Theme:</span>
-            <select
+            <Select
               value={terminalTheme}
-              onChange={(e) => setTerminalTheme(e.target.value as ThemeType)}
-              className="bg-[#001e2b] hover:bg-slate-800 text-slate-200 text-[11px] font-bold rounded px-1.5 py-0.5 border border-slate-800 focus:outline-none cursor-pointer"
-            >
-              <option value="classic">Classic Dev</option>
-              <option value="matrix">Matrix Green</option>
-              <option value="dracula">Dracula Vamp</option>
-              <option value="cyber">Cyberpunk</option>
-            </select>
+              onChange={(v) => setTerminalTheme(v as ThemeType)}
+              size="sm"
+              fullWidth={false}
+              aria-label="Terminal colours"
+              options={[
+                { value: 'classic', label: 'Classic Dev' },
+                { value: 'matrix', label: 'Matrix Green' },
+                { value: 'dracula', label: 'Dracula Vamp' },
+                { value: 'cyber', label: 'Cyberpunk' },
+              ]}
+            />
           </div>
-          <div className="h-3 w-px bg-slate-800" />
+          <div className="h-3 w-px bg-surface-hover" />
           <button
             type="button"
             onClick={() => setHistory([])}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition-colors bg-transparent border-none cursor-pointer flex items-center gap-1 text-[11px] font-bold"
+            className="p-1 rounded hover:bg-surface-hover text-slate-400 hover:text-white transition-colors bg-transparent border-none cursor-pointer flex items-center gap-1 text-[11px] font-bold"
             title="Clear terminal screen"
           >
             <Trash2 size={11} />
@@ -645,7 +649,7 @@ export function TerminalPanel() {
               setInputVal('help');
               inputRef.current?.focus();
             }}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition-colors bg-transparent border-none cursor-pointer flex items-center gap-1 text-[11px] font-bold"
+            className="p-1 rounded hover:bg-surface-hover text-slate-400 hover:text-white transition-colors bg-transparent border-none cursor-pointer flex items-center gap-1 text-[11px] font-bold"
             title="Show commands help"
           >
             <HelpCircle size={11} />
@@ -671,7 +675,7 @@ export function TerminalPanel() {
               <span
                 className={
                   line.type === 'input'
-                    ? 'text-white font-medium bg-slate-800/25 px-1.5 py-0.5 rounded'
+                    ? 'text-text-primary font-medium bg-surface-hover/25 px-1.5 py-0.5 rounded'
                     : line.type === 'error'
                     ? 'text-red-400 font-bold'
                     : line.type === 'success'
@@ -690,7 +694,7 @@ export function TerminalPanel() {
         {/* Input Form */}
         <form
           onSubmit={handleCommand}
-          className="flex items-center gap-2 border-t border-white/5 pt-3 mt-2 shrink-0 select-none"
+          className="flex items-center gap-2 border-t border-border pt-3 mt-2 shrink-0 select-none"
         >
           {renderPromptBadge(getPromptString(), false)}
           <input

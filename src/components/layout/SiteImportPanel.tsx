@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { FileUp, Search, Loader2, AlertTriangle, KeyRound, CheckCircle2 } from 'lucide-react';
+import { FileUp, Search, Loader2, AlertTriangle, KeyRound, CheckCircle2, Lock } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import * as api from '../../lib/tauri-api';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -8,16 +8,43 @@ import {
   decodeBytes,
   findDuplicate,
   parseImportFile,
+  parseSshConfig,
   readImportFile,
   type ImportedSite,
 } from '../../lib/siteImport';
+
+/** What unlocks each program's locked passwords. */
+const SECRET_LABEL: Record<string, string> = {
+  FileZilla: 'FileZilla master password',
+  WinSCP: 'WinSCP master password',
+  SecureFX: 'SecureCRT/SecureFX configuration passphrase',
+};
+
+/** Unlock the locked passwords of `list` (with `master` when given). Sites
+ *  get their password, or a lockError saying why not. */
+async function unlockSites(list: ImportedSite[], master?: string): Promise<ImportedSite[]> {
+  const items = list.filter((s) => s.locked && !s.password).map((s) => ({ key: s.key, locked: s.locked }));
+  if (!items.length) return list;
+  const results = await invoke<{ key: string; password?: string | null; error?: string | null }[]>(
+    'unlock_imported_passwords',
+    { items, masterPassword: master ?? null }
+  ).catch(() => []);
+  const byKey = new Map(results.map((r) => [r.key, r]));
+  return list.map((s) => {
+    const r = byKey.get(s.key);
+    if (!r) return s;
+    if (r.password) return { ...s, password: r.password, locked: undefined, lockError: undefined };
+    return { ...s, lockError: r.error || 'unreadable' };
+  });
+}
 
 const SOURCES = [
   { name: 'FileZilla', detail: 'sitemanager.xml or File → Export' },
   { name: 'WinSCP', detail: 'Registry (found automatically), WinSCP.ini or .reg export' },
   { name: 'PuTTY / KiTTY', detail: 'SSH sessions from the registry or a .reg export' },
   { name: 'Cyberduck', detail: '.duck bookmark files' },
-  { name: 'SecureFX / SecureCRT', detail: 'Session .ini files' },
+  { name: 'SecureFX / SecureCRT', detail: 'Sessions (found automatically) or session .ini files' },
+  { name: 'SSH config', detail: '~/.ssh/config hosts with their keys (found automatically)' },
   { name: 'CSV / TSV', detail: 'Header row: host, port, protocol, username, password, name, folder' },
 ];
 
@@ -104,6 +131,55 @@ async function findInstalledSites(): Promise<{ sites: ImportedSite[]; found: str
       // No bookmarks folder.
     }
   }
+  // OpenSSH client config: every named Host.
+  if (home) {
+    const text = await tryRead(await join(home, '.ssh', 'config'));
+    if (text) {
+      const found2 = parseSshConfig(text, home);
+      if (found2.length) {
+        sites.push(...found2);
+        found.push(`SSH config (${found2.length})`);
+      }
+    }
+  }
+
+  // SecureFX / SecureCRT: one .ini per session, sub-folders are groups.
+  const vandykeDirs = [
+    config && (await join(config, 'VanDyke', 'Config', 'Sessions')),
+    home && (await join(home, 'Library', 'Application Support', 'VanDyke', 'SecureFX', 'Config', 'Sessions')),
+    home && (await join(home, '.vandyke', 'SecureFX', 'Config', 'Sessions')),
+  ];
+  const before = sites.length;
+  const walkVandyke = async (dir: string, folder: string[], depth: number) => {
+    let listing;
+    try {
+      listing = await api.listLocalDirectory(dir);
+    } catch {
+      return; // no such folder
+    }
+    for (const e of listing.entries) {
+      if (e.entry_type === 'directory') {
+        if (depth < 4) await walkVandyke(e.path, [...folder, e.name], depth + 1);
+        continue;
+      }
+      if (!/\.ini$/i.test(e.name) || /^(__FolderData__|Default)\.ini$/i.test(e.name)) continue;
+      const text = await tryRead(e.path);
+      if (!text) continue;
+      try {
+        for (const s of parseImportFile(text, e.name).sites) {
+          sites.push(folder.length ? { ...s, folder: folder.join('/') } : s);
+        }
+      } catch {
+        /* not a session file */
+      }
+    }
+  };
+  for (const dir of vandykeDirs) {
+    if (dir) await walkVandyke(dir, [], 0);
+    if (sites.length > before) break;
+  }
+  if (sites.length > before) found.push(`SecureFX (${sites.length - before})`);
+
   return { sites, found };
 }
 
@@ -114,6 +190,9 @@ export function SiteImportPanel() {
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState<'scan' | 'files' | 'import' | null>(null);
   const [lastResult, setLastResult] = useState<string | null>(null);
+  const [masters, setMasters] = useState<Record<string, string>>({});
+  const [unlocking, setUnlocking] = useState<string | null>(null);
+  const [unlockMsg, setUnlockMsg] = useState<Record<string, string>>({});
 
   const duplicates = useMemo(() => {
     const m = new Map<string, string>();
@@ -124,19 +203,55 @@ export function SiteImportPanel() {
     return m;
   }, [sites, profiles]);
 
-  /** Show parsed sites: everything importable and new is ticked. */
-  const showSites = (found: ImportedSite[], errs: string[]) => {
-    setSites(found);
+  /** Show parsed sites: everything importable and new is ticked. Passwords
+   *  that need no master password (SecureFX, Cyberduck) are unlocked now. */
+  const showSites = async (found: ImportedSite[], errs: string[]) => {
     setErrors(errs);
     setLastResult(null);
+    setUnlockMsg({});
     setSelected(new Set(found.filter((s) => !s.unsupported && !findDuplicate(s, profiles)).map((s) => s.key)));
+    setSites(found);
+    if (found.some((s) => s.locked)) setSites(await unlockSites(found));
+  };
+
+  /** Sources whose passwords wait for a master password. */
+  const waiting = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const s of sites) {
+      if (s.locked && (s.lockError === 'needs_master_password' || s.lockError === 'wrong_master_password')) {
+        m.set(s.source, (m.get(s.source) || 0) + 1);
+      }
+    }
+    return m;
+  }, [sites]);
+
+  const unlockSource = async (source: string) => {
+    const master = masters[source] || '';
+    if (!master) return;
+    setUnlocking(source);
+    try {
+      const mine = sites.filter((s) => s.source === source && s.locked);
+      const done = await unlockSites(mine, master);
+      const byKey = new Map(done.map((s) => [s.key, s]));
+      setSites((prev) => prev.map((s) => byKey.get(s.key) || s));
+      const opened = done.filter((s) => s.password).length;
+      setUnlockMsg((m) => ({
+        ...m,
+        [source]: opened
+          ? `Unlocked ${opened} password${opened !== 1 ? 's' : ''}.`
+          : `That ${SECRET_LABEL[source] || 'master password'} did not unlock them.`,
+      }));
+      if (opened) setMasters((m) => ({ ...m, [source]: '' }));
+    } finally {
+      setUnlocking(null);
+    }
   };
 
   const scanInstalled = async () => {
     setBusy('scan');
     try {
       const { sites: found, found: labels } = await findInstalledSites();
-      showSites(found, found.length ? [] : ['No saved sites of FileZilla, WinSCP, PuTTY, KiTTY or Cyberduck were found on this computer.']);
+      await showSites(found, found.length ? [] : ['No saved sites of FileZilla, WinSCP, PuTTY, KiTTY, Cyberduck, SecureFX or SSH config were found on this computer.']);
       if (labels.length) setLastResult(`Found: ${labels.join(', ')}`);
     } finally {
       setBusy(null);
@@ -158,7 +273,7 @@ export function SiteImportPanel() {
         errs.push(e instanceof Error ? e.message : String(e));
       }
     }
-    showSites(found, errs);
+    await showSites(found, errs);
     setBusy(null);
   };
 
@@ -222,7 +337,8 @@ export function SiteImportPanel() {
     <div className="space-y-4 text-left">
       <p className="text-xs text-text-secondary leading-relaxed">
         Bring your saved sites over from another client. Nothing is saved until you review the list and choose
-        <b> Import</b>. Passwords are stored in the system keychain.
+        <b> Import</b>. Passwords are stored in the system keychain. Sites imported without a password ask for it
+        the first time you connect.
       </p>
 
       <div className="flex flex-wrap gap-2">
@@ -241,7 +357,6 @@ export function SiteImportPanel() {
           <input
             type="file"
             multiple
-            accept=".xml,.ini,.reg,.duck,.plist,.csv,.tsv,.txt"
             className="hidden"
             disabled={busy !== null}
             onChange={(e) => {
@@ -267,6 +382,53 @@ export function SiteImportPanel() {
           ))}
         </ul>
       )}
+
+      {Array.from(waiting.entries()).map(([source, count]) => (
+        <form
+          key={source}
+          onSubmit={(e) => {
+            e.preventDefault();
+            unlockSource(source);
+          }}
+          className="rounded-lg border border-accent-amber/40 bg-accent-amber/5 p-3 space-y-2"
+        >
+          <div className="flex items-start gap-2 text-xs text-text-primary">
+            <Lock size={13} className="text-accent-amber shrink-0 mt-0.5" />
+            <span>
+              {count} {source} password{count !== 1 ? 's are' : ' is'} locked with your <b>{SECRET_LABEL[source] || 'master password'}</b>.
+              Enter it to bring {count !== 1 ? 'them' : 'it'} along, or import without and FilePilot asks when you connect.
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              autoComplete="off"
+              value={masters[source] || ''}
+              onChange={(e) => setMasters((m) => ({ ...m, [source]: e.target.value }))}
+              placeholder={SECRET_LABEL[source] || 'Master password'}
+              aria-label={SECRET_LABEL[source] || 'Master password'}
+              className="flex-1 h-8 px-2 rounded-md border border-border bg-surface-1 text-xs text-text-primary focus:outline-none focus:border-brand-500"
+            />
+            <button
+              type="submit"
+              disabled={!masters[source] || unlocking !== null}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-brand-500 hover:bg-brand-400 text-white text-xs font-semibold border-none cursor-pointer disabled:opacity-50"
+            >
+              {unlocking === source ? <Loader2 size={13} className="animate-spin" /> : <KeyRound size={13} />}
+              Unlock
+            </button>
+          </div>
+          {unlockMsg[source] && <div className="text-[11px] text-text-secondary">{unlockMsg[source]}</div>}
+          <div className="text-[11px] text-text-muted">The master password is only used here to unlock the passwords; FilePilot does not keep it.</div>
+        </form>
+      ))}
+      {Object.entries(unlockMsg)
+        .filter(([source]) => !waiting.has(source))
+        .map(([source, msg]) => (
+          <div key={source} className="flex items-center gap-1.5 text-xs text-accent-green">
+            <CheckCircle2 size={13} /> {source}: {msg}
+          </div>
+        ))}
 
       {sites.length > 0 && (
         <div className="rounded-lg border border-border overflow-hidden">
@@ -315,8 +477,23 @@ export function SiteImportPanel() {
                       </span>
                       <span className="text-[11px] text-text-muted">{s.source}</span>
                       {s.password && (
-                        <span className="inline-flex items-center gap-0.5 text-[11px] text-text-muted" title="Password included">
+                        <span className="inline-flex items-center gap-0.5 text-[11px] text-accent-green" title="Password included">
                           <KeyRound size={11} /> password
+                        </span>
+                      )}
+                      {!s.password && s.locked && (
+                        <span
+                          className="inline-flex items-center gap-0.5 text-[11px] text-accent-amber"
+                          title={
+                            s.lockError === 'not_found'
+                              ? 'No saved password was found for it'
+                              : s.lockError === 'unreadable'
+                                ? 'The saved password could not be read'
+                                : 'Locked with a master password'
+                          }
+                        >
+                          <Lock size={11} />
+                          {s.lockError === 'not_found' ? 'no saved password' : s.lockError === 'unreadable' ? 'unreadable' : 'locked'}
                         </span>
                       )}
                       {dup && <span className="text-[11px] text-accent-amber">already saved as “{dup}”</span>}

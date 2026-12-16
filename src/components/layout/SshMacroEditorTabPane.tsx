@@ -1,11 +1,13 @@
 import { useState, useEffect, useRef } from 'react';
 import Editor from '../../lib/monacoEditor';
+import { useThemeStore } from '../../stores/themeStore';
 import { Play, Save, FileCode, Terminal, HelpCircle, Columns, Rows } from 'lucide-react';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { SplitPane } from './SplitPane';
 import { invoke } from '@tauri-apps/api/core';
 import { saveDurable } from '../../lib/durableStorage';
+import { Select } from '../ui/Select';
 
 interface SshMacroEditorTabPaneProps {
   tab: {
@@ -22,6 +24,7 @@ interface MacroSnippet {
 }
 
 export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
+  const appTheme = useThemeStore((s) => s.theme);
   const [macroId, setMacroId] = useState<string>(tab.sshMacroId || '');
   const [scriptName, setScriptName] = useState<string>('My Custom SSH Macro');
   const [code, setCode] = useState<string>(
@@ -198,34 +201,37 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#001721] text-slate-200">
+    <div className="flex-1 flex flex-col min-h-0 bg-surface-1 text-text-primary">
       <SplitPane direction={direction} initialSize={direction === 'horizontal' ? 60 : 350} minSize={200}>
         {/* Left Panel: Monaco Code Editor */}
-        <div className="flex flex-col w-full h-full min-w-0 bg-[#001721]">
+        <div className="flex flex-col w-full h-full min-w-0 bg-surface-1">
           {/* Header toolbar */}
-          <div className="p-3 border-b border-[#113243] bg-[#001017] flex items-center justify-between shrink-0 select-none">
+          <div className="p-3 border-b border-border bg-surface-0 flex items-center justify-between shrink-0 select-none">
             <div className="flex items-center gap-2">
               <FileCode size={13} className="text-[#00b857]" />
               <input
                 type="text"
                 value={scriptName}
                 onChange={(e) => setScriptName(e.target.value)}
-                className="bg-[#001017] text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-[#113243] focus:outline-none focus:border-[#00b857] min-w-[200px] font-semibold"
+                className="bg-surface-0 text-text-primary text-[11px] rounded-lg px-2.5 py-1.5 border border-border focus:outline-none focus:border-[#00b857] min-w-[200px] font-semibold"
                 placeholder="Macro Name"
               />
-              <select
+              <Select
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                className="bg-[#001017] text-slate-300 text-[11px] rounded-lg px-2 py-1.5 border border-[#113243] focus:outline-none focus:border-[#00b857] cursor-pointer"
-              >
-                <option value="Custom">Custom Category</option>
-                <option value="Monitor">Monitor</option>
-                <option value="Network">Network</option>
-                <option value="Admin">Admin</option>
-              </select>
+                onChange={setCategory}
+                size="sm"
+                fullWidth={false}
+                aria-label="Category"
+                options={[
+                  { value: 'Custom', label: 'Custom' },
+                  { value: 'Monitor', label: 'Monitor' },
+                  { value: 'Network', label: 'Network' },
+                  { value: 'Admin', label: 'Admin' },
+                ]}
+              />
               <button
                 onClick={handleSave}
-                className="px-3 py-1.5 rounded-lg bg-[#001721] hover:bg-[#002a3a] text-slate-200 border border-[#113243] hover:border-[#00b857]/45 font-bold text-[11px] cursor-pointer flex items-center gap-1.5 transition-all"
+                className="px-3 py-1.5 rounded-lg bg-surface-1 hover:bg-surface-hover text-text-primary border border-border hover:border-[#00b857]/45 font-bold text-[11px] cursor-pointer flex items-center gap-1.5 transition-all"
               >
                 <Save size={11} className="text-[#00b857]" />
                 <span>Save Macro</span>
@@ -233,11 +239,11 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
             </div>
 
             {/* Split layout switchers */}
-            <div className="flex items-center bg-[#001017] border border-[#113243] rounded-lg p-0.5">
+            <div className="flex items-center bg-surface-0 border border-border rounded-lg p-0.5">
               <button
                 onClick={() => setDirection('horizontal')}
                 className={`p-1 rounded transition-all cursor-pointer border-none bg-transparent flex items-center ${
-                  direction === 'horizontal' ? 'text-[#00b857] bg-[#001d2c]' : 'text-slate-400 hover:text-white'
+                  direction === 'horizontal' ? 'text-[#00b857] bg-surface-1' : 'text-slate-400 hover:text-text-primary'
                 }`}
                 title="Split Horizontally (Side-by-Side)"
               >
@@ -246,7 +252,7 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
               <button
                 onClick={() => setDirection('vertical')}
                 className={`p-1 rounded transition-all cursor-pointer border-none bg-transparent flex items-center ${
-                  direction === 'vertical' ? 'text-[#00b857] bg-[#001d2c]' : 'text-slate-400 hover:text-white'
+                  direction === 'vertical' ? 'text-[#00b857] bg-surface-1' : 'text-slate-400 hover:text-text-primary'
                 }`}
                 title="Split Vertically (Stacked)"
               >
@@ -256,12 +262,12 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
           </div>
 
           {/* Monaco Editor */}
-          <div className="flex-1 min-h-0 bg-[#001721]">
+          <div className="flex-1 min-h-0 bg-surface-1">
             <Editor
               height="100%"
               defaultLanguage="shell"
               value={code}
-              theme="vs-dark"
+              theme={appTheme === 'light' ? 'light' : 'vs-dark'}
               onChange={(val) => setCode(val || '')}
               options={{
                 minimap: { enabled: false },
@@ -278,7 +284,7 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
           </div>
 
           {/* Bottom Execution Bar */}
-          <div className="p-3 border-t border-[#113243] bg-[#001017]/40 flex items-center justify-between shrink-0 select-none">
+          <div className="p-3 border-t border-border bg-surface-0/40 flex items-center justify-between shrink-0 select-none">
             <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-medium">
               <HelpCircle size={12} className="text-emerald-500" />
               <span>Shell commands are sent directly to the active SSH console stream tab.</span>
@@ -289,7 +295,7 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
               className={`px-4 py-1.5 rounded-lg font-extrabold border-none cursor-pointer flex items-center gap-1.5 transition-all text-xs active:scale-98
                 ${
                   isRunning
-                    ? 'bg-slate-700 text-slate-400 cursor-not-allowed opacity-50'
+                    ? 'bg-text-muted/40 text-slate-400 cursor-not-allowed opacity-50'
                     : 'bg-[#00b857] text-white hover:bg-[#00a34b] hover:shadow-[0_0_15px_rgba(0,184,87,0.4)]'
                 }`}
             >
@@ -300,12 +306,12 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
         </div>
 
         {/* Right Panel: Live execution outputs */}
-        <div className="flex flex-col w-full h-full min-w-0 bg-[#001017]">
+        <div className="flex flex-col w-full h-full min-w-0 bg-surface-0">
           {/* Header */}
-          <div className="px-4 py-2.5 border-b border-[#113243] bg-[#001721] flex items-center justify-between shrink-0 select-none">
+          <div className="px-4 py-2.5 border-b border-border bg-surface-1 flex items-center justify-between shrink-0 select-none">
             <div className="flex items-center gap-1.5">
               <Terminal size={13} className="text-[#00b857]" />
-              <span className="text-[11px] font-black text-white uppercase tracking-wider">Console Output Feed</span>
+              <span className="text-[11px] font-black text-text-primary uppercase tracking-wider">Console Output Feed</span>
             </div>
             <button
               onClick={() => setLogs([])}
@@ -335,7 +341,7 @@ export function SshMacroEditorTabPane({ tab }: SshMacroEditorTabPaneProps) {
                           ? 'text-green-400'
                           : log.startsWith('💾')
                             ? 'text-indigo-400'
-                            : 'text-slate-200'
+                            : 'text-text-primary'
                   }`}
                 >
                   {log}

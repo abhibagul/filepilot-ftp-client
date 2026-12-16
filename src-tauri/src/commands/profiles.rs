@@ -137,6 +137,17 @@ pub async fn update_profile(
         .map_err(|e| e.to_string())
 }
 
+/// Forget a profile's saved password (e.g. once it signs in with a key).
+#[tauri::command]
+pub async fn forget_profile_password(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let pool = state.get_db().await?;
+    let mut profile = connection_profiles::get_profile(&pool, &id).await.map_err(|e| e.to_string())?;
+    if let Some(cred) = profile.credential_id.take() {
+        let _ = filepilot_core::credentials::delete_credential(&cred);
+    }
+    connection_profiles::update_profile(&pool, &profile).await.map_err(|e| e.to_string())
+}
+
 /// Duplicate a connection profile.
 #[tauri::command]
 pub async fn duplicate_profile(

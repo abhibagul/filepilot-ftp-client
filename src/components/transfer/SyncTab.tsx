@@ -24,6 +24,7 @@ import * as api from '../../lib/tauri-api';
 import { FolderPicker } from '../layout/FolderPicker';
 import { DiffViewerModal } from '../file-browser/DiffViewerModal';
 import { saveDurable } from '../../lib/durableStorage';
+import { Select } from '../ui/Select';
 
 type Action = 'upload' | 'download' | 'delete_local' | 'delete_remote' | 'conflict' | 'in_sync';
 type Direction = 'two-way' | 'upload' | 'download';
@@ -553,20 +554,21 @@ export function SyncTab() {
                       <td className="px-2 py-1.5">
                         {d.action === 'conflict' ? (
                           <div className="flex items-center gap-1">
-                            <select
-                              value={choices[d.path] ?? ''}
-                              onChange={(e) => chooseConflict(d.path, e.target.value as Choice)}
+                            <Select
+                              value={(choices[d.path] ?? '') as Choice | ''}
+                              onChange={(v) => v && chooseConflict(d.path, v as Choice)}
+                              size="sm"
+                              fullWidth={false}
+                              placeholder="Choose…"
                               aria-label={`Resolve conflict for ${d.path}`}
-                              className="h-6 px-1 bg-surface-1 border border-accent-amber/50 rounded text-[11px] text-text-primary"
-                            >
-                              <option value="" disabled>
-                                Choose…
-                              </option>
-                              <option value="upload">Upload mine</option>
-                              <option value="download">Download server’s</option>
-                              <option value="keep_both">Keep both</option>
-                              <option value="skip">Skip</option>
-                            </select>
+                              className="border-accent-amber/50"
+                              options={[
+                                { value: 'upload', label: 'Upload mine' },
+                                { value: 'download', label: 'Download server’s' },
+                                { value: 'keep_both', label: 'Keep both' },
+                                { value: 'skip', label: 'Skip' },
+                              ]}
+                            />
                             {isText(d.name) && (
                               <button
                                 type="button"

@@ -8,11 +8,40 @@ mod shell;
 use state::AppState;
 use tauri::{Emitter, Manager};
 
+/// `FilePilot mcp`: the MCP server for AI agents, on stdin/stdout. Returns
+/// the exit code.
+pub fn run_mcp() -> i32 {
+    // Logs go to stderr: stdout carries the protocol.
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("FILEPILOT_LOG")
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return 1;
+        }
+    };
+    match runtime.block_on(filepilot_core::mcp::serve()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: {:#}", e);
+            1
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             // Connection commands
@@ -48,6 +77,23 @@ pub fn run() {
             commands::transfer::migrate_folders,
             commands::transfer::preview_migration,
             commands::site_import::export_registry_sessions,
+            commands::import_secrets::unlock_imported_passwords,
+            commands::external_edit::edit_externally,
+            commands::external_edit::stop_external_edit,
+            commands::external_edit::list_external_edits,
+            commands::external_edit::pick_file,
+            commands::editors::detect_editors,
+            commands::mcp::mcp_server_command,
+            commands::mcp::mcp_activity,
+            commands::mcp::mcp_clear_activity,
+            commands::mcp::mcp_agent_apps,
+            commands::mcp::mcp_add_to_app,
+            commands::mcp::mcp_remove_from_app,
+            commands::mcp::mcp_pick_folder,
+            commands::ssh_keys::list_ssh_keys,
+            commands::ssh_keys::create_ssh_key,
+            commands::ssh_keys::install_ssh_key,
+            commands::profiles::forget_profile_password,
             commands::transfer::pause_transfer,
             commands::transfer::resume_transfer,
             commands::transfer::cancel_transfer,
@@ -142,6 +188,8 @@ pub fn run() {
             // Logs to the console and to daily files in the app's log folder.
             commands::diagnostics::init_logging(app.path().app_log_dir().ok());
             tracing::info!("FilePilot {} starting", app.package_info().version);
+            // Local copies of files edited in an external editor last time.
+            commands::external_edit::clean_old_copies();
 
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;

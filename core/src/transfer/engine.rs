@@ -275,6 +275,33 @@ fn is_cancel_error(e: &FilePilotError) -> bool {
     matches!(e, FilePilotError::Transfer(m) if m == CANCELLED_MESSAGE)
 }
 
+/// After an upload, check the server holds exactly the bytes that were sent:
+/// a connection or middlebox that drops the end of a file can otherwise
+/// leave a short file behind while the transfer reports success. Retried
+/// like a network error. Skipped when the setting is off or the server does
+/// not report sizes.
+async fn verify_size(
+    controller: Option<&TransferController>,
+    dest: &dyn TransferProvider,
+    path: &str,
+    expected: u64,
+) -> Result<(), FilePilotError> {
+    if !controller.map(|c| c.verify_size_active.load(Ordering::Relaxed)).unwrap_or(false) {
+        return Ok(());
+    }
+    if let Ok(st) = dest.stat(path).await {
+        if let Some(size) = st.size {
+            if size != expected {
+                return Err(FilePilotError::Transfer(format!(
+                    "Upload check failed: the server has {} of {} bytes",
+                    size, expected
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether trying again may help (network, timeouts, server hiccups) — not
 /// for missing files, permissions, logins or unsupported operations.
 fn is_retryable(e: &FilePilotError) -> bool {
@@ -592,6 +619,8 @@ impl TransferEngine {
                 )));
             }
         }
+
+        verify_size(controller, dest, write_target, transferred).await?;
 
         // Integrity Checksum Verification
         if let Some(ctrl) = controller {
@@ -1336,6 +1365,8 @@ impl TransferEngine {
             }
         }
         drop(futures);
+
+        verify_size(controller, dest, temp_path, total_bytes).await?;
 
         // Integrity Checksum Verification
         if let Some(ctrl) = controller {

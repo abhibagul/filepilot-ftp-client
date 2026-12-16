@@ -15,7 +15,8 @@ interface ToastState {
 
 export const useToastStore = create<ToastState>((set) => ({
   toasts: [],
-  addToast: (message, type = 'info', duration = 4000) => {
+  // Errors stay longer: they are often longer and need reading.
+  addToast: (message, type = 'info', duration = type === 'error' ? 8000 : 4000) => {
     const id = Math.random().toString(36).substring(2, 9);
     set((state) => ({
       toasts: [...state.toasts, { id, message, type, duration }],

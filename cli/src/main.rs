@@ -5,24 +5,20 @@
 //! Profiles are referred to by name (case-insensitive) or id. When the app
 //! has a master password, it is read from `FILEPILOT_MASTER_PASSWORD` or
 //! asked for interactively.
+//!
+//! `filepilot-cli mcp` runs the MCP server for AI agents instead (see
+//! `filepilot_core::mcp`).
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
-use filepilot_core::credentials::{self, crypto};
-use filepilot_core::db::connection_profiles::{self, ConnectionProfile};
 use filepilot_core::provider::local::LocalProvider;
-use filepilot_core::provider::oauth::{self, OAuthService};
-use filepilot_core::provider::registry::ProviderRegistry;
-use filepilot_core::provider::{ConnectionConfig, EntryType, TransferProvider};
+use filepilot_core::provider::{EntryType, TransferProvider};
+use filepilot_core::saved::{self, Secrets};
 use filepilot_core::transfer::{TransferEngine, TransferProgress, TransferStatus};
 use sqlx::SqlitePool;
 use std::io::Write;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
 use tokio::sync::mpsc;
-
-/// Must match the GUI's master-password check value.
-const VERIFY_PLAINTEXT: &str = "filepilot-master-password-test";
 
 /// FilePilot command-line companion. Uses the connection profiles saved in
 /// the FilePilot app.
@@ -76,6 +72,9 @@ enum Commands {
     },
     /// Rename or move a remote file or folder
     Mv { profile: String, from: String, to: String },
+    /// Run the MCP server for AI agents on stdin/stdout (what agents may do
+    /// is set in the app under Settings → AI agents)
+    Mcp,
 }
 
 #[tokio::main]
@@ -95,20 +94,20 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> Result<()> {
-    let db_path = filepilot_core::paths::app_data_dir().join("filepilot.db");
-    if !db_path.exists() {
-        bail!("No FilePilot data found at {} (start the app once first)", db_path.display());
+    if let Commands::Mcp = cli.command {
+        return filepilot_core::mcp::serve().await;
     }
-    let pool = filepilot_core::db::init_db(&db_path)
-        .await
-        .map_err(|e| anyhow!("Opening {}: {}", db_path.display(), e))?;
-    let secrets = Secrets::new(pool.clone());
+    let pool = saved::open_app_db().await?;
+    let ask: saved::AskMaster = Box::new(|| {
+        rpassword::prompt_password("FilePilot master password: ")
+            .context("Reading the master password (or set FILEPILOT_MASTER_PASSWORD)")
+    });
+    let secrets = Secrets::new(pool.clone(), Some(ask));
 
     match cli.command {
+        Commands::Mcp => unreachable!(),
         Commands::Profiles => {
-            let profiles = connection_profiles::list_profiles(&pool)
-                .await
-                .map_err(|e| anyhow!("{}", e))?;
+            let profiles = saved::list_profiles(&pool).await?;
             if profiles.is_empty() {
                 println!("No saved profiles.");
             }
@@ -264,168 +263,12 @@ async fn transfer(
     result.map_err(|e| anyhow!(reported.unwrap_or_else(|| e.to_string())))
 }
 
-// ── Profiles and secrets ───────────────────────────────────────────────
-
-async fn find_profile(pool: &SqlitePool, wanted: &str) -> Result<ConnectionProfile> {
-    let profiles = connection_profiles::list_profiles(pool)
-        .await
-        .map_err(|e| anyhow!("{}", e))?;
-    if let Some(p) = profiles.iter().find(|p| p.id == wanted) {
-        return Ok(p.clone());
-    }
-    let matches: Vec<&ConnectionProfile> = profiles.iter().filter(|p| p.name.eq_ignore_ascii_case(wanted)).collect();
-    match matches.as_slice() {
-        [one] => Ok((*one).clone()),
-        [] => bail!("No profile named '{}' (see `filepilot-cli profiles`)", wanted),
-        _ => bail!("Several profiles are named '{}'; use the profile id instead", wanted),
-    }
-}
-
-/// Reads saved secrets, decrypting them with the master password when the
-/// app has one.
-struct Secrets {
-    pool: SqlitePool,
-    master: tokio::sync::OnceCell<Option<String>>,
-}
-
-/// Master password for the rotation hook (which runs outside async code).
-static MASTER: OnceLock<Option<String>> = OnceLock::new();
-
-impl Secrets {
-    fn new(pool: SqlitePool) -> Self {
-        Self {
-            pool,
-            master: tokio::sync::OnceCell::new(),
-        }
-    }
-
-    async fn master_password(&self) -> Result<Option<String>> {
-        self.master
-            .get_or_try_init(|| async {
-                let verify: Option<(String,)> =
-                    sqlx::query_as("SELECT value FROM app_settings WHERE key = 'master_password_verify'")
-                        .fetch_optional(&self.pool)
-                        .await?;
-                let Some((verify,)) = verify else {
-                    let _ = MASTER.set(None);
-                    return Ok(None);
-                };
-                let password = match std::env::var("FILEPILOT_MASTER_PASSWORD") {
-                    Ok(p) if !p.is_empty() => p,
-                    _ => rpassword::prompt_password("FilePilot master password: ")
-                        .context("Reading the master password (or set FILEPILOT_MASTER_PASSWORD)")?,
-                };
-                match crypto::decrypt(&verify, &password) {
-                    Ok(v) if v == VERIFY_PLAINTEXT => {
-                        let _ = MASTER.set(Some(password.clone()));
-                        Ok(Some(password))
-                    }
-                    _ => bail!("Wrong master password"),
-                }
-            })
-            .await
-            .cloned()
-    }
-
-    /// `Ok(None)` when the keychain has no entry for `id`.
-    async fn read(&self, id: &str) -> Result<Option<String>> {
-        let Ok(raw) = credentials::get_credential(id) else { return Ok(None) };
-        if !crypto::looks_encrypted(&raw) {
-            return Ok(Some(raw));
-        }
-        let Some(master) = self.master_password().await? else {
-            return Ok(Some(raw));
-        };
-        crypto::decrypt(&raw, &master)
-            .map(Some)
-            .map_err(|e| anyhow!("Decrypting a saved secret failed: {}", e))
-    }
-}
-
-async fn read_setting(pool: &SqlitePool, key: &str) -> Option<String> {
-    sqlx::query_as::<_, (String,)>("SELECT value FROM app_settings WHERE key = ?")
-        .bind(key)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|r| r.0)
-        .filter(|v| !v.trim().is_empty())
-}
+// ── Profiles ───────────────────────────────────────────────────────────
 
 /// Connect to a saved profile, the same way the app does.
 async fn connect(pool: &SqlitePool, secrets: &Secrets, name: &str) -> Result<Box<dyn TransferProvider>> {
-    let profile = find_profile(pool, name).await?;
-    let password = match profile.credential_id.as_deref().filter(|c| !c.is_empty()) {
-        Some(id) => Some(secrets.read(id).await?.ok_or_else(|| {
-            anyhow!(
-                "The saved password of '{}' is missing from the system keychain; edit the profile in the app",
-                profile.name
-            )
-        })?),
-        None => None,
-    };
-
-    let mut options = profile.options.clone();
-    if let Some(list) = options.remove("secret_options") {
-        for key in list.split(',').filter(|k| !k.is_empty()) {
-            if !options.contains_key(key) {
-                if let Some(v) = secrets.read(&format!("{}#{}", profile.id, key)).await? {
-                    options.insert(key.to_string(), v);
-                }
-            }
-        }
-    }
-
-    if let Some(service) = OAuthService::from_protocol(profile.protocol) {
-        let has_own = options.get("client_id").is_some_and(|v| !v.trim().is_empty());
-        if !has_own {
-            let key = |f: &str| format!("oauth_{}_{}", service.key(), f);
-            if let Some(id) = read_setting(pool, &key("client_id")).await {
-                options.insert("client_id".into(), id);
-                if let Some(secret) = read_setting(pool, &key("client_secret")).await {
-                    options.insert("client_secret".into(), secret);
-                }
-            }
-            if let (Some(t), false) = (read_setting(pool, &key("tenant")).await, options.contains_key("ms_tenant")) {
-                options.insert("ms_tenant".into(), t);
-            }
-        }
-        if let Some(cred) = profile.credential_id.clone() {
-            // Persist refresh tokens the service rotates (OneDrive).
-            secrets.master_password().await?;
-            install_rotation_hook(cred);
-            options.insert("oauth_profile_id".into(), profile.id.clone());
-        }
-    }
-
-    let config = ConnectionConfig {
-        protocol: profile.protocol,
-        host: profile.host.clone(),
-        port: profile.port,
-        username: profile.username.clone(),
-        credential_id: password,
-        options,
-    };
-    let mut provider = ProviderRegistry::create(profile.protocol)?;
-    provider
-        .connect(&config)
+    let profile = saved::find_profile(pool, name)
         .await
-        .with_context(|| format!("Connecting to '{}'", profile.name))?;
-    Ok(provider)
-}
-
-fn install_rotation_hook(credential_id: String) {
-    oauth::set_rotation_hook(Arc::new(move |_profile_id: String, token: String| {
-        let value = match MASTER.get().cloned().flatten() {
-            Some(master) => match crypto::encrypt(&token, &master) {
-                Ok(v) => v,
-                Err(_) => return,
-            },
-            None => token,
-        };
-        if let Err(e) = credentials::store_credential(&credential_id, &value) {
-            tracing::warn!("Could not save the renewed sign-in token: {}", e);
-        }
-    }));
+        .map_err(|e| anyhow!("{} (see `filepilot-cli profiles`)", e))?;
+    saved::connect(pool, secrets, &profile).await
 }

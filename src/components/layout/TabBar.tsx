@@ -1,170 +1,313 @@
-import React, { useState, useEffect } from 'react';
-import { Plus, X, Folder, Server, Copy, FileCode, HelpCircle } from 'lucide-react';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Plus,
+  X,
+  Server,
+  Copy,
+  FileCode,
+  HelpCircle,
+  HardDrive,
+  LayoutPanelLeft,
+  BookOpen,
+  SquareTerminal,
+  ShieldAlert,
+  ArrowLeft,
+  ArrowRight,
+  XSquare,
+} from 'lucide-react';
+import { useFileSystemStore, type FileSystemTab } from '../../stores/fileSystemStore';
+import { useConnectionStore } from '../../stores/connectionStore';
+import { isProduction, labelColor } from '../../lib/connectionMeta';
+import { ContextMenu, type MenuItem } from './sidebar/ContextMenu';
+
+const GAP = 4;
+/** Pointer movement before a press becomes a drag. */
+const DRAG_THRESHOLD = 5;
+
+interface Drag {
+  index: number;
+  startX: number;
+  dx: number;
+  over: number;
+  active: boolean;
+  /** Left edge and width of every tab when the drag started. */
+  rects: { left: number; width: number }[];
+}
+
+/** Keys from text fields, editors and terminals are theirs, not ours. */
+function typingTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || !!el.closest('.monaco-editor, .xterm'));
+}
 
 export const TabBar: React.FC = () => {
   const { tabs, activeTabId, setActiveTabId, addTab, duplicateTab, closeTab, reorderTabs } = useFileSystemStore();
-  const [contextMenuTabId, setContextMenuTabId] = useState<string | null>(null);
-  const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
-  
-  const [draggedTabIndex, setDraggedTabIndex] = useState<number | null>(null);
+  const sessions = useConnectionStore((s) => s.sessions);
+  const profiles = useConnectionStore((s) => s.profiles);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<(HTMLDivElement | null)[]>([]);
 
-  const handleTabContextMenu = (e: React.MouseEvent, tabId: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setContextMenuTabId(tabId);
-    setContextMenuPos({ x: e.clientX, y: e.clientY });
+  const profileOf = (tab: FileSystemTab) => {
+    const id = tab.connectionId ? sessions[tab.connectionId]?.profileId : null;
+    return id ? profiles.find((p) => p.id === id) : undefined;
   };
 
+  const titleOf = (tab: FileSystemTab) => {
+    const p = profileOf(tab);
+    if (p) return p.name;
+    if ((tab.type ?? 'file-browser') === 'file-browser' && !tab.connectionId) return 'This computer';
+    return tab.title;
+  };
+
+  // Keep the active tab visible.
+  useLayoutEffect(() => {
+    const i = tabs.findIndex((t) => t.id === activeTabId);
+    tabRefs.current[i]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeTabId, tabs.length]);
+
+  const move = (from: number, to: number) => {
+    if (to < 0 || to >= tabs.length || from === to) return;
+    reorderTabs(from, to);
+  };
+
+  const closeMany = (ids: string[]) => {
+    for (const id of ids) useFileSystemStore.getState().closeTab(id);
+  };
+
+  // Keyboard: Ctrl+T new, Ctrl+W close, Ctrl+(Shift+)Tab switch, Ctrl+Shift+PgUp/PgDn move.
   useEffect(() => {
-    const closeMenu = () => {
-      setContextMenuTabId(null);
-      setContextMenuPos(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const fs = useFileSystemStore.getState();
+      const i = fs.tabs.findIndex((t) => t.id === fs.activeTabId);
+      const key = e.key.toLowerCase();
+      if (key === 'tab') {
+        e.preventDefault();
+        const next = (i + (e.shiftKey ? -1 : 1) + fs.tabs.length) % fs.tabs.length;
+        fs.setActiveTabId(fs.tabs[next].id);
+        return;
+      }
+      if (typingTarget(e.target)) return;
+      if (key === 't' && !e.shiftKey) {
+        e.preventDefault();
+        fs.addTab();
+      } else if (key === 'w' && !e.shiftKey && fs.tabs.length > 1) {
+        e.preventDefault();
+        fs.closeTab(fs.activeTabId);
+      } else if (e.shiftKey && (e.key === 'PageUp' || e.key === 'PageDown')) {
+        e.preventDefault();
+        const to = i + (e.key === 'PageUp' ? -1 : 1);
+        if (to >= 0 && to < fs.tabs.length) fs.reorderTabs(i, to);
+      }
     };
-    window.addEventListener('click', closeMenu);
-    window.addEventListener('contextmenu', closeMenu);
-    return () => {
-      window.removeEventListener('click', closeMenu);
-      window.removeEventListener('contextmenu', closeMenu);
-    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // ── Dragging with the pointer ─────────────────────────────────────────
+
+  const onPointerDown = (e: React.PointerEvent, index: number, tab: FileSystemTab) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+    setActiveTabId(tab.id);
+    const rects = tabRefs.current.slice(0, tabs.length).map((el) => {
+      const r = el?.getBoundingClientRect();
+      return { left: r?.left ?? 0, width: r?.width ?? 0 };
+    });
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setDrag({ index, startX: e.clientX, dx: 0, over: index, active: false, rects });
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    if (!drag) return;
+    const raw = e.clientX - drag.startX;
+    const active = drag.active || Math.abs(raw) > DRAG_THRESHOLD;
+    if (!active) return;
+    const { rects, index } = drag;
+    const first = rects[0];
+    const last = rects[rects.length - 1];
+    // Keep the dragged tab within the strip.
+    const minDx = first.left - rects[index].left;
+    const maxDx = last.left + last.width - (rects[index].left + rects[index].width);
+    const dx = Math.max(minDx, Math.min(maxDx, raw));
+    // The drop place follows the pointer, even past either end of the strip.
+    const center = rects[index].left + rects[index].width / 2 + raw;
+    let over = index;
+    for (let i = 0; i < rects.length; i++) {
+      const mid = rects[i].left + rects[i].width / 2;
+      if (i < index && center < mid) {
+        over = i;
+        break;
+      }
+      if (i > index && center > mid) over = i;
+    }
+    setDrag({ ...drag, dx, over, active: true });
+  };
+
+  const endDrag = () => {
+    if (drag?.active && drag.over !== drag.index) move(drag.index, drag.over);
+    setDrag(null);
+  };
+
+  const shiftFor = (i: number): number => {
+    if (!drag?.active) return 0;
+    if (i === drag.index) return drag.dx;
+    const w = drag.rects[drag.index].width + GAP;
+    if (drag.index < drag.over && i > drag.index && i <= drag.over) return -w;
+    if (drag.index > drag.over && i >= drag.over && i < drag.index) return w;
+    return 0;
+  };
+
+  const openMenu = (e: React.MouseEvent, tab: FileSystemTab, index: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const others = tabs.filter((t) => t.id !== tab.id).map((t) => t.id);
+    const right = tabs.slice(index + 1).map((t) => t.id);
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { kind: 'item', label: 'New tab', icon: <Plus size={12} />, onSelect: () => addTab() },
+        { kind: 'item', label: 'Duplicate tab', icon: <Copy size={12} />, onSelect: () => duplicateTab(tab.id) },
+        { kind: 'separator' },
+        { kind: 'item', label: 'Move left', icon: <ArrowLeft size={12} />, onSelect: () => move(index, index - 1) },
+        { kind: 'item', label: 'Move right', icon: <ArrowRight size={12} />, onSelect: () => move(index, index + 1) },
+        { kind: 'separator' },
+        ...(tabs.length > 1
+          ? ([
+              { kind: 'item', label: 'Close tab', icon: <X size={12} />, onSelect: () => closeTab(tab.id) },
+              { kind: 'item', label: 'Close other tabs', icon: <XSquare size={12} />, onSelect: () => closeMany(others) },
+              ...(right.length ? [{ kind: 'item', label: 'Close tabs to the right', icon: <XSquare size={12} />, onSelect: () => closeMany(right) }] : []),
+            ] as MenuItem[])
+          : []),
+      ],
+    });
+  };
+
+  const iconOf = (tab: FileSystemTab, color?: string) => {
+    const props = { size: 13, className: 'shrink-0', style: color ? { color } : undefined };
+    switch (tab.type) {
+      case 'macro-editor':
+        return <FileCode {...props} />;
+      case 'macro-docs':
+        return <HelpCircle {...props} />;
+      case 'plugin-panel':
+        return <LayoutPanelLeft {...props} />;
+      case 'plugin-docs':
+        return <BookOpen {...props} />;
+      case 'ssh-macro-editor':
+        return <SquareTerminal {...props} />;
+      default:
+        return tab.connectionId ? <Server {...props} /> : <HardDrive {...props} />;
+    }
+  };
+
   return (
-    <div className="flex items-center bg-surface-2 border-b border-border/60 h-10 select-none w-full overflow-hidden shrink-0 pt-1 px-4 relative">
-      {/* Scrollable Tabs Container */}
-      <div className="flex-1 flex items-end h-full overflow-x-auto scrollbar-none gap-1.5">
+    <div
+      className="flex items-end bg-surface-2 border-b border-border h-9 select-none w-full shrink-0 px-2 gap-1"
+      onDoubleClick={(e) => {
+        if (e.target === e.currentTarget || e.target === scrollRef.current) addTab();
+      }}
+    >
+      <div
+        ref={scrollRef}
+        role="tablist"
+        aria-label="Open tabs"
+        className="flex items-end h-full min-w-0 overflow-x-auto overflow-y-hidden scrollbar-none"
+        style={{ gap: GAP }}
+        onWheel={(e) => {
+          if (scrollRef.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) scrollRef.current.scrollLeft += e.deltaY;
+        }}
+      >
         {tabs.map((tab, index) => {
           const isActive = tab.id === activeTabId;
-          const isRemote = tab.connectionId !== null;
-          const isDragged = draggedTabIndex === index;
-
-          const activeColorClass = tab.type === 'macro-editor' || tab.type === 'macro-docs'
-            ? 'border-t-[#00b857] text-[#00b857]'
-            : isRemote
-              ? 'border-t-brand-500 text-brand-600'
-              : 'border-t-accent-cyan text-accent-cyan';
-
+          const profile = profileOf(tab);
+          const prod = isProduction(profile);
+          const accent = prod ? '#ef4444' : labelColor(profile);
+          const shift = shiftFor(index);
+          const dragging = drag?.active && drag.index === index;
+          const title = titleOf(tab);
+          const tooltip = profile
+            ? `${profile.name} — ${tab.remotePath || '/'}${prod ? ' (production)' : ''}`
+            : (tab.type ?? 'file-browser') === 'file-browser'
+              ? tab.localPath
+              : tab.title;
           return (
             <div
               key={tab.id}
-              onClick={() => setActiveTabId(tab.id)}
-              onContextMenu={(e) => handleTabContextMenu(e, tab.id)}
-              draggable
-              onDragStart={(e) => {
-                e.dataTransfer.effectAllowed = 'move';
-                // Set a transparent drag image to hide the default browser drag ghost
-                const img = new Image();
-                img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-                e.dataTransfer.setDragImage(img, 0, 0);
-                setDraggedTabIndex(index);
+              ref={(el) => {
+                tabRefs.current[index] = el;
               }}
-              onDragOver={(e) => {
-                e.preventDefault();
-              }}
-              onDragEnter={(e) => {
-                e.preventDefault();
-                if (draggedTabIndex !== null && draggedTabIndex !== index) {
-                  reorderTabs(draggedTabIndex, index);
-                  setDraggedTabIndex(index);
+              role="tab"
+              aria-selected={isActive}
+              tabIndex={isActive ? 0 : -1}
+              title={tooltip}
+              onPointerDown={(e) => onPointerDown(e, index, tab)}
+              onPointerMove={onPointerMove}
+              onPointerUp={endDrag}
+              onPointerCancel={() => setDrag(null)}
+              onAuxClick={(e) => {
+                if (e.button === 1 && tabs.length > 1) {
+                  e.preventDefault();
+                  closeTab(tab.id);
                 }
               }}
-              onDragEnd={() => {
-                setDraggedTabIndex(null);
+              onContextMenu={(e) => openMenu(e, tab, index)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                  const next = tabs[index + (e.key === 'ArrowRight' ? 1 : -1)];
+                  if (next) setActiveTabId(next.id);
+                }
               }}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDraggedTabIndex(null);
+              style={{
+                transform: shift ? `translateX(${shift}px)` : undefined,
+                transition: dragging ? 'none' : 'transform 150ms ease',
+                zIndex: dragging ? 20 : isActive ? 10 : undefined,
               }}
-              className={`group flex items-center gap-2 h-8 px-4 rounded-t-lg text-xs transition-all duration-150 cursor-grab active:cursor-grabbing select-none min-w-[130px] max-w-[210px] relative border-t border-x ${
-                isDragged
-                  ? 'bg-surface-0 border-[#00b857] text-[#00b857] scale-[1.02] shadow-md z-20 opacity-80'
-                  : isActive
-                    ? `bg-surface-0 border-t-2 ${activeColorClass} border-x border-border/60 font-extrabold shadow-md z-10`
-                    : 'bg-surface-3/55 hover:bg-surface-hover/80 text-text-secondary hover:text-text-primary border-x border-x-transparent border-t-2 border-t-transparent'
-              }`}
+              className={`group relative flex items-center gap-1.5 h-[30px] pl-3 pr-1.5 rounded-t-md text-xs cursor-default shrink min-w-[96px] max-w-[220px] w-[200px] border border-b-0 ${
+                isActive
+                  ? 'bg-surface-0 border-border text-text-primary font-semibold -mb-px h-[31px]'
+                  : 'bg-transparent border-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary'
+              } ${dragging ? 'shadow-lg ring-1 ring-brand-500/40 bg-surface-0' : ''}`}
             >
-              {/* Tab Icon */}
-              <div className="shrink-0">
-                {tab.type === 'macro-editor' ? (
-                  <FileCode size={11} className={isActive ? 'text-[#00b857] font-bold' : 'text-text-muted'} />
-                ) : tab.type === 'macro-docs' ? (
-                  <HelpCircle size={11} className={isActive ? 'text-[#00b857] font-bold' : 'text-text-muted'} />
-                ) : isRemote ? (
-                  <Server size={11} className={isActive ? 'text-brand-600 font-bold' : 'text-text-muted'} />
-                ) : (
-                  <Folder size={11} className={isActive ? 'text-accent-cyan font-bold' : 'text-text-muted'} />
-                )}
-              </div>
-
-              {/* Tab Title */}
-              <span className="flex-1 truncate pr-1 text-left leading-none font-semibold">
-                {tab.title}
-              </span>
-
-              {/* Close Button */}
+              {accent && <span aria-hidden className="absolute left-2 right-2 top-0 h-[2px] rounded-b" style={{ background: accent }} />}
+              {!accent && isActive && <span aria-hidden className="absolute left-2 right-2 top-0 h-[2px] rounded-b bg-brand-500" />}
+              <span className={isActive ? 'text-brand-500' : 'text-text-muted'}>{iconOf(tab, accent)}</span>
+              <span className="flex-1 truncate text-left leading-none">{title}</span>
+              {prod && <ShieldAlert size={11} className="shrink-0 text-accent-red" aria-label="Production server" />}
               {tabs.length > 1 && (
-                <button aria-label={`Close tab ${tab.title}`} title="Close tab"
+                <button
+                  type="button"
+                  aria-label={`Close ${title}`}
+                  title="Close tab (Ctrl+W)"
                   onClick={(e) => {
                     e.stopPropagation();
                     closeTab(tab.id);
                   }}
-                  className="p-0.5 rounded-full hover:bg-surface-hover hover:text-accent-red text-text-muted transition-all cursor-pointer flex items-center justify-center border-none bg-transparent"
+                  className={`shrink-0 p-0.5 rounded hover:bg-surface-hover hover:text-accent-red text-text-muted border-none bg-transparent cursor-pointer ${
+                    isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                  }`}
                 >
-                  <X size={10} />
+                  <X size={12} />
                 </button>
               )}
             </div>
           );
         })}
-        {/* New Tab Button (Chrome style) */}
-        <button
-          onClick={() => addTab()}
-          title="Open new session tab"
-          className="p-1 mb-1.5 rounded-full bg-surface-3 hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-all cursor-pointer flex items-center justify-center shrink-0 self-center ml-2.5 border border-border/60 shadow-sm"
-        >
-          <Plus size={11} />
-        </button>
       </div>
+      <button
+        type="button"
+        onClick={() => addTab()}
+        title="New tab (Ctrl+T)"
+        aria-label="New tab"
+        className="mb-1 p-1 rounded-md text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer shrink-0"
+      >
+        <Plus size={14} />
+      </button>
+      <div className="flex-1 self-stretch" onDoubleClick={() => addTab()} />
 
-      {/* Tab Context Menu */}
-      {contextMenuTabId && contextMenuPos && (
-        <div
-          style={{
-            position: 'fixed',
-            left: contextMenuPos.x,
-            top: contextMenuPos.y,
-          }}
-          className="z-[999] min-w-[170px] bg-surface-1 border border-border rounded-lg shadow-xl py-1 text-xs text-text-primary animate-fade-in flex flex-col"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              duplicateTab(contextMenuTabId);
-              setContextMenuTabId(null);
-              setContextMenuPos(null);
-            }}
-            className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-surface-hover hover:text-[#00b857] transition-colors border-none bg-transparent cursor-pointer font-semibold text-text-primary"
-          >
-            <Copy size={12} />
-            <span>Duplicate Session</span>
-          </button>
-          {tabs.length > 1 && (
-            <button
-              type="button"
-              onClick={() => {
-                closeTab(contextMenuTabId);
-                setContextMenuTabId(null);
-                setContextMenuPos(null);
-              }}
-              className="flex items-center gap-2 w-full px-3 py-2 text-left hover:bg-surface-hover hover:text-red-600 transition-colors border-none bg-transparent cursor-pointer font-semibold text-text-primary border-t border-border"
-            >
-              <X size={12} className="text-red-500" />
-              <span>Close Tab</span>
-            </button>
-          )}
-        </div>
-      )}
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
     </div>
   );
 };

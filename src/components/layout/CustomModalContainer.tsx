@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { useModalStore } from '../../stores/modalStore';
-import { AlertCircle, HelpCircle, Check, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, HelpCircle, Check, X } from 'lucide-react';
 
 export function CustomModalContainer() {
   const { confirmConfig, promptConfig, closeConfirm, closePrompt } = useModalStore();
@@ -25,6 +25,8 @@ export function CustomModalContainer() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' && e.key !== 'Enter') return;
       if (confirmConfig) {
+        // Destructive confirmations need a deliberate click, not a stray Enter.
+        if (e.key === 'Enter' && confirmConfig.danger) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         closeConfirm(e.key === 'Enter');
@@ -50,8 +52,8 @@ export function CustomModalContainer() {
           {/* Card */}
           <div className="relative w-full max-w-sm bg-surface-1 border border-border rounded-xl shadow-2xl p-5 text-left space-y-4 animate-scale-in">
             <div className="flex items-center gap-3">
-              <div className="p-2 rounded-lg bg-brand-500/10 text-brand-500 shrink-0">
-                <HelpCircle size={20} />
+              <div className={`p-2 rounded-lg shrink-0 ${confirmConfig.danger ? 'bg-accent-red/10 text-accent-red' : 'bg-brand-500/10 text-brand-500'}`}>
+                {confirmConfig.danger ? <AlertTriangle size={20} /> : <HelpCircle size={20} />}
               </div>
               <h3 className="text-sm font-bold text-text-primary uppercase tracking-wider">
                 {confirmConfig.title}
@@ -72,10 +74,14 @@ export function CustomModalContainer() {
               </button>
               <button
                 onClick={() => closeConfirm(true)}
-                className="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-[11px] font-semibold text-white cursor-pointer shadow-lg shadow-brand-600/15 hover:shadow-brand-500/25 transition-all flex items-center gap-1"
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white cursor-pointer shadow-lg transition-all flex items-center gap-1 ${
+                  confirmConfig.danger
+                    ? 'bg-red-600 hover:bg-red-500 shadow-red-600/15'
+                    : 'bg-brand-600 hover:bg-brand-500 shadow-brand-600/15 hover:shadow-brand-500/25'
+                }`}
               >
                 <Check size={12} />
-                Confirm
+                {confirmConfig.confirmLabel || 'Confirm'}
               </button>
             </div>
           </div>

@@ -7,8 +7,10 @@ import { startTransferReportListener, useTransferStore } from './stores/transfer
 import { restoreDurable } from './lib/durableStorage';
 import { installErrorLogging } from './lib/errorLogging';
 import { startUpdateChecks } from './stores/updateStore';
+import { installNotifications } from './lib/notifications';
 
 installErrorLogging();
+installNotifications();
 installFocusTrap();
 startLogListener();
 startTransferReportListener();

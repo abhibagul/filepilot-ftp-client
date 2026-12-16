@@ -10,6 +10,7 @@ import type { RemoteEntry } from '../types/file';
 import { AlertTriangle, X, File, ArrowRight } from 'lucide-react';
 import * as api from '../lib/tauri-api';
 import { formatBytes } from '../lib/formatters';
+import { guardProduction } from '../lib/productionGuard';
 
 export function DualPaneView() {
   const {
@@ -51,6 +52,14 @@ export function DualPaneView() {
     const isOnline = useTransferStore.getState().isOnline;
 
     if (!rightConnectionId && !leftConnectionId) return;
+
+    // Replacing files on a production server asks first.
+    const replacing = files.filter((f) => f.action === 'overwrite' && !f.renameDestName);
+    if (replacing.length) {
+      const destConn = isUpload ? rightConnectionId : leftConnectionId;
+      const list = replacing.slice(0, 5).map((f) => `• ${f.name}`).join('\n') + (replacing.length > 5 ? `\n…and ${replacing.length - 5} more` : '');
+      if (!(await guardProduction(destConn, 'overwrite', `Replace ${replacing.length} existing file${replacing.length !== 1 ? 's' : ''}:\n${list}`))) return;
+    }
 
     // Destination paths: the right pane is always remote; the left pane is
     // the local disk unless it shows a connection too.

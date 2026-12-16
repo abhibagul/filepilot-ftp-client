@@ -1,6 +1,12 @@
 import { create } from 'zustand';
 
-interface ConfirmConfig {
+export interface ConfirmOptions {
+  /** Red styling, for destructive actions (e.g. on a production server). */
+  danger?: boolean;
+  confirmLabel?: string;
+}
+
+interface ConfirmConfig extends ConfirmOptions {
   title: string;
   message: string;
   resolve: (value: boolean) => void;
@@ -18,7 +24,7 @@ interface ModalState {
   confirmConfig: ConfirmConfig | null;
   promptConfig: PromptConfig | null;
   
-  confirm: (title: string, message: string) => Promise<boolean>;
+  confirm: (title: string, message: string, options?: ConfirmOptions) => Promise<boolean>;
   prompt: (title: string, message: string, defaultValue?: string, placeholder?: string) => Promise<string | null>;
   closeConfirm: (value: boolean) => void;
   closePrompt: (value: string | null) => void;
@@ -28,11 +34,11 @@ export const useModalStore = create<ModalState>((set, get) => ({
   confirmConfig: null,
   promptConfig: null,
   
-  confirm: (title: string, message: string) => {
+  confirm: (title: string, message: string, options?: ConfirmOptions) => {
     return new Promise<boolean>((resolve) => {
       // A dialog already open is answered "no" rather than left waiting.
       get().confirmConfig?.resolve(false);
-      set({ confirmConfig: { title, message, resolve } });
+      set({ confirmConfig: { title, message, ...options, resolve } });
     });
   },
   

@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { getSetting, saveSetting } from '../lib/tauri-api';
+import { notifyUpdate } from '../lib/notifications';
 
 type Status = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'installing' | 'error';
 
@@ -49,6 +50,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       // Only a real update has a version to offer.
       const update = found && found.version ? found : null;
       pending = update;
+      if (update && silent) notifyUpdate(update.version);
       set({
         status: update ? 'available' : 'none',
         version: update?.version ?? null,

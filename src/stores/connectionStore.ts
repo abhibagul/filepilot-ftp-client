@@ -3,6 +3,8 @@ import type { ConnectionInfo, ConnectionProfile, ConnectRequest, SshCredentials 
 import * as api from '../lib/tauri-api';
 import { useModalStore } from './modalStore';
 import { emitAutomationEvent } from '../lib/automationBus';
+import { withPasswordPrompt } from '../lib/profilePassword';
+import { recordRecent } from '../lib/connectionMeta';
 
 /** One open connection on the backend. */
 export interface ConnectionSession {
@@ -83,7 +85,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
   connectInBackground: async (profile: ConnectionProfile) => {
     const existing = Object.values(get().sessions).find((x) => x.profileId === profile.id);
     if (existing) return { connectionId: existing.info.connection_id, opened: false };
-    const request: ConnectRequest = {
+    let request: ConnectRequest = {
       protocol: profile.protocol,
       host: profile.host,
       port: profile.port,
@@ -91,13 +93,19 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       password: profile.credential_id || undefined,
       options: profile.options,
     };
-    let info: ConnectionInfo;
-    try {
-      info = await api.connectToServer({ ...request, profile_id: profile.id });
-    } catch (first) {
-      if (!(await confirmHostKeyChange(first, request))) throw first;
-      info = await api.connectToServer({ ...request, profile_id: profile.id });
-    }
+    const info = await withPasswordPrompt(
+      profile,
+      async (typed) => {
+        request = { ...request, password: typed ?? request.password };
+        try {
+          return await api.connectToServer({ ...request, profile_id: profile.id });
+        } catch (first) {
+          if (!(await confirmHostKeyChange(first, request))) throw first;
+          return await api.connectToServer({ ...request, profile_id: profile.id });
+        }
+      },
+      () => get().loadProfiles()
+    );
     // Known as a session (so it can be closed later) but not shown in a pane.
     set((state) => ({
       sessions: { ...state.sessions, [info.connection_id]: { info, profileId: profile.id, request } },
@@ -122,6 +130,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         lastConnectRequest: request,
         isConnecting: false,
       }));
+      if (profileId) recordRecent(profileId);
       emitAutomationEvent({
         type: 'connected',
         connectionId: info.connection_id,

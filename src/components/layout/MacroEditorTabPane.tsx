@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import Editor from '../../lib/monacoEditor';
+import { useThemeStore } from '../../stores/themeStore';
 import { Play, Save, FileCode, Terminal, HelpCircle, Columns, Rows, Square } from 'lucide-react';
 import { useMacroStore, MacroScript } from '../../stores/macroStore';
 import { runMacroInSandbox, stopAllScripts } from '../../lib/macroSandbox';
@@ -15,6 +16,7 @@ interface MacroEditorTabPaneProps {
 }
 
 export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
+  const appTheme = useThemeStore((s) => s.theme);
   const {
     scripts,
     logs,
@@ -279,15 +281,15 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
   };
 
   return (
-    <div className="flex-1 min-h-0 bg-[#001e2b] animate-scale-in text-left">
+    <div className="flex-1 min-h-0 bg-surface-1 animate-scale-in text-left">
       <SplitPane direction={direction} initialSize={direction === 'horizontal' ? 70 : 450} minSize={150}>
         
         {/* Left panel: Code Editor */}
         <div className="flex flex-col w-full h-full min-w-0">
           {/* Toolbar */}
-          <div className="px-4 py-2 border-b border-[#113243] bg-[#001017]/30 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="px-4 py-2 border-b border-border bg-surface-0/30 flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-              <span className="text-[11px] font-black text-white uppercase tracking-wider flex items-center gap-1.5">
+              <span className="text-[11px] font-black text-text-primary uppercase tracking-wider flex items-center gap-1.5">
                 <FileCode className="w-4 h-4 text-[#00b857] animate-pulse" />
                 <span>Editing Macro Script</span>
               </span>
@@ -298,12 +300,12 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
                 type="text"
                 value={scriptName}
                 onChange={(e) => setScriptName(e.target.value)}
-                className="bg-[#001017] text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-[#113243] focus:outline-none focus:border-[#00b857] min-w-[180px]"
+                className="bg-surface-0 text-text-primary text-[11px] rounded-lg px-2.5 py-1.5 border border-border focus:outline-none focus:border-[#00b857] min-w-[180px]"
                 placeholder="Macro Name"
               />
               <button
                 onClick={handleSave}
-                className="p-1.5 rounded-lg bg-[#001721] hover:bg-[#002a3a] text-slate-200 border border-[#113243] hover:border-brand-500/40 font-bold text-[11px] cursor-pointer flex items-center gap-1"
+                className="p-1.5 rounded-lg bg-surface-1 hover:bg-surface-hover text-text-primary border border-border hover:border-brand-500/40 font-bold text-[11px] cursor-pointer flex items-center gap-1"
               >
                 <Save size={11} className="text-brand-400" />
                 <span>Save Macro</span>
@@ -311,7 +313,7 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
               
               <button
                 onClick={addMacroDocsTab}
-                className="p-1.5 rounded-lg bg-[#001721] hover:bg-[#002a3a] text-slate-200 border border-[#113243] hover:border-[#00b857]/40 font-bold text-[11px] cursor-pointer flex items-center gap-1"
+                className="p-1.5 rounded-lg bg-surface-1 hover:bg-surface-hover text-text-primary border border-border hover:border-[#00b857]/40 font-bold text-[11px] cursor-pointer flex items-center gap-1"
                 title="Open API Documentation Tab"
               >
                 <HelpCircle size={11} className="text-[#00b857]" />
@@ -319,11 +321,11 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
               </button>
 
               {/* Layout Switcher Buttons */}
-              <div className="flex items-center bg-[#001017] border border-[#113243] rounded-lg p-0.5 ml-1">
+              <div className="flex items-center bg-surface-0 border border-border rounded-lg p-0.5 ml-1">
                 <button
                   onClick={() => setDirection('horizontal')}
                   className={`p-1 rounded transition-all cursor-pointer border-none bg-transparent flex items-center ${
-                    direction === 'horizontal' ? 'text-[#00b857] bg-[#001d2c]' : 'text-slate-400 hover:text-white'
+                    direction === 'horizontal' ? 'text-[#00b857] bg-surface-1' : 'text-slate-400 hover:text-text-primary'
                   }`}
                   title="Split Horizontally (Side-by-Side)"
                 >
@@ -332,7 +334,7 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
                 <button
                   onClick={() => setDirection('vertical')}
                   className={`p-1 rounded transition-all cursor-pointer border-none bg-transparent flex items-center ${
-                    direction === 'vertical' ? 'text-[#00b857] bg-[#001d2c]' : 'text-slate-400 hover:text-white'
+                    direction === 'vertical' ? 'text-[#00b857] bg-surface-1' : 'text-slate-400 hover:text-text-primary'
                   }`}
                   title="Split Vertically (Stacked)"
                 >
@@ -343,12 +345,12 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
           </div>
 
           {/* Monaco code block */}
-          <div className="flex-1 min-h-0 bg-[#001721]" onDragOver={handleDragOver} onDrop={handleDrop}>
+          <div className="flex-1 min-h-0 bg-surface-1" onDragOver={handleDragOver} onDrop={handleDrop}>
             <Editor
               height="100%"
               defaultLanguage="javascript"
               value={code}
-              theme="vs-dark"
+              theme={appTheme === 'light' ? 'light' : 'vs-dark'}
               onChange={(val) => setCode(val || '')}
               onMount={handleEditorDidMount}
               options={{
@@ -366,7 +368,7 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
           </div>
 
           {/* Run bar */}
-          <div className="p-3 border-t border-[#113243] bg-[#001017]/40 flex items-center justify-between shrink-0">
+          <div className="p-3 border-t border-border bg-surface-0/40 flex items-center justify-between shrink-0">
             <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
               <HelpCircle size={12} className="text-cyan-405" />
               <span>Uses global variable <code>fp</code> (e.g. <code>await fp.list(null, '/')</code>).</span>
@@ -395,12 +397,12 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
         </div>
 
         {/* Right panel: Terminal Logs Console */}
-        <div className="flex flex-col w-full h-full min-w-0 bg-[#001017]">
+        <div className="flex flex-col w-full h-full min-w-0 bg-surface-0">
           {/* Header */}
-          <div className="px-4 py-2.5 border-b border-[#113243] bg-[#001721] flex items-center justify-between shrink-0">
+          <div className="px-4 py-2.5 border-b border-border bg-surface-1 flex items-center justify-between shrink-0">
             <div className="flex items-center gap-1.5">
               <Terminal size={13} className="text-[#00b857]" />
-              <span className="text-[11px] font-black text-white uppercase tracking-wider">Console Log Output</span>
+              <span className="text-[11px] font-black text-text-primary uppercase tracking-wider">Console Log Output</span>
             </div>
             <button
               onClick={clearLogs}
@@ -429,7 +431,7 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
                         : log.includes('✅') 
                           ? 'text-green-400'
                           : log.includes('[SCRIPT]')
-                            ? 'text-slate-200'
+                            ? 'text-text-primary'
                             : 'text-slate-455'
                   }`}
                 >

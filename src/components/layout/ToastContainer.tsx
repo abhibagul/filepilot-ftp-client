@@ -21,32 +21,32 @@ export function ToastContainer() {
   const getBorderColor = (type: string) => {
     switch (type) {
       case 'success':
-        return 'border-l-4 border-l-[#00b857] border-y border-r border-[#113243]';
+        return 'border-l-4 border-l-[#00b857] border-y border-r border-border';
       case 'error':
-        return 'border-l-4 border-l-[#ef4444] border-y border-r border-[#113243]';
+        return 'border-l-4 border-l-[#ef4444] border-y border-r border-border';
       case 'warning':
-        return 'border-l-4 border-l-[#facc15] border-y border-r border-[#113243]';
+        return 'border-l-4 border-l-[#facc15] border-y border-r border-border';
       default:
-        return 'border-l-4 border-l-[#38bdf8] border-y border-r border-[#113243]';
+        return 'border-l-4 border-l-[#38bdf8] border-y border-r border-border';
     }
   };
 
   return (
-    <div className="fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 max-w-sm w-full pointer-events-none select-none">
+    <div role="status" aria-live="polite" className="fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none">
       {toasts.map((toast) => (
         <div
           key={toast.id}
-          className={`flex items-start gap-3 p-3.5 bg-[#001e2b] rounded shadow-2xl text-left pointer-events-auto animate-slide-in-right ${getBorderColor(
+          className={`flex items-start gap-3 p-3.5 bg-surface-2 rounded shadow-2xl text-left pointer-events-auto animate-slide-in-right ${getBorderColor(
             toast.type
           )}`}
         >
           {getIcon(toast.type)}
-          <div className="flex-1 text-[11px] font-semibold text-[#f9fbfa] leading-snug font-sans">
+          <div className="flex-1 min-w-0 break-words select-text text-[11px] font-semibold text-text-primary leading-snug font-sans">
             {toast.message}
           </div>
           <button aria-label="Dismiss notification"
             onClick={() => removeToast(toast.id)}
-            className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition-colors border-none bg-transparent cursor-pointer shrink-0"
+            className="p-0.5 rounded hover:bg-surface-hover text-text-muted hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer shrink-0"
           >
             <X size={12} />
           </button>

@@ -160,6 +160,20 @@ body {
   background: var(--color-border-hover);
 }
 
+/* ── Dialogs in small windows ──────────────────────────────────────── */
+
+/* A dialog taller than the window scrolls instead of losing its top and
+   bottom. "safe" keeps it centred when it fits and top-aligned when not. */
+[role='dialog'][aria-modal='true'].fixed.inset-0.items-center {
+  overflow-y: auto;
+  align-items: safe center;
+}
+
+/* Its dimmed backdrop stays put while the dialog scrolls. */
+[role='dialog'][aria-modal='true'].fixed.inset-0 > .absolute.inset-0:first-child {
+  position: fixed;
+}
+
 /* ── Selection ─────────────────────────────────────────────────────── */
 
 ::selection {
@@ -204,73 +218,6 @@ body {
 .glass-hover:hover {
   background: rgba(255, 255, 255, 0.95) !important;
   border-color: var(--color-border-hover) !important;
-}
-
-/* ── Sidebar MongoDB Theme Overrides ────────────────────────────────── */
-
-.sidebar-container {
-  background-color: #001e2b !important;
-  color: #f8fafc !important;
-  border-right: 1px solid rgba(255, 255, 255, 0.06) !important;
-  box-shadow: 4px 0 16px rgba(0, 0, 0, 0.15) !important;
-}
-
-/* Force light text elements inside sidebar */
-.sidebar-container .text-text-primary {
-  color: #ffffff !important;
-}
-
-.sidebar-container .text-text-secondary {
-  color: #889aa3 !important;
-}
-
-.sidebar-container .text-text-muted {
-  color: #00b857 !important; /* MongoDB Leaf Green */
-}
-
-.sidebar-container .border-border {
-  border-color: rgba(255, 255, 255, 0.06) !important;
-}
-
-.sidebar-container .hover\:bg-surface-hover:hover {
-  background-color: rgba(255, 255, 255, 0.04) !important;
-}
-
-.sidebar-container .bg-brand-600\/15 {
-  background-color: rgba(0, 184, 87, 0.08) !important;
-  border-color: rgba(0, 184, 87, 0.2) !important;
-}
-
-.sidebar-container .text-brand-400 {
-  color: #00b857 !important; /* MongoDB Leaf Green active highlight text */
-}
-
-.sidebar-container .bg-brand-600 {
-  background-color: #00b857 !important; /* MongoDB Leaf Green primary button */
-  color: #ffffff !important; /* White text for optimal contrast on #00b857 */
-  box-shadow: 0 4px 12px rgba(0, 184, 87, 0.15) !important;
-  font-weight: 700 !important;
-}
-
-.sidebar-container .bg-brand-600:hover {
-  background-color: #00a34c !important;
-  box-shadow: 0 6px 16px rgba(0, 184, 87, 0.25) !important;
-}
-
-.sidebar-container .bg-brand-700 {
-  background-color: #00b857 !important;
-}
-
-.sidebar-container .shadow-brand-600\/20 {
-  box-shadow: none !important;
-}
-
-.sidebar-container .hover\:text-text-primary:hover {
-  color: #ffffff !important;
-}
-
-.sidebar-container .hover\:bg-surface-3:hover {
-  background-color: rgba(255, 255, 255, 0.04) !important;
 }
 
 .draggable-row {

@@ -12,6 +12,13 @@ import * as api from './lib/tauri-api';
 import './index.css';
 
 import { CustomModalContainer } from './components/layout/CustomModalContainer';
+import { PasswordPromptDialog } from './components/connection/PasswordPromptDialog';
+import { SshKeySetupDialog } from './components/connection/SshKeySetupDialog';
+import { ConnectionTestDialog } from './components/layout/sidebar/ConnectionTestDialog';
+import { installProductionGuard } from './lib/productionGuard';
+import { restoreSession } from './lib/sessionRestore';
+
+installProductionGuard();
 
 let refreshTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -46,8 +53,11 @@ export default function App() {
     // Start in the user's home folder.
     initDefaultLocalPath().then((home) => navigateLocal(home));
 
-    // Load saved profiles
-    loadProfiles();
+    // Load saved profiles and scripts, then reopen the last session's tabs.
+    useMacroStore.getState().loadScripts();
+    loadProfiles()
+      .then(() => restoreSession())
+      .catch(() => {});
 
     // Load scripts, then start the automations (they run "app started" rules
     // once; starting twice in React dev StrictMode is ignored).
@@ -183,6 +193,9 @@ export default function App() {
     <>
       <AppShell />
       <CustomModalContainer />
+      <ConnectionTestDialog />
+      <SshKeySetupDialog />
+      <PasswordPromptDialog />
     </>
   );
 }

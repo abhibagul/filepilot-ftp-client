@@ -24,11 +24,17 @@ On Windows, a "Windows protected your PC" message can appear because the install
 * **High-Performance Transfer Queue:** Fully async, multi-threaded transfer scheduling, queuing, and background workers written in Rust.
 * **Modern GUI:** Clean, responsive dual-pane interface built with React, TypeScript, Vite, and Tailwind CSS.
 * **Enterprise Profile Sync:** Seamless synchronization with corporate Vault microservices (`filepilot-enterprise-vault`) to fetch Connection Profiles securely over the intranet.
+* **AI agents (MCP):** Claude Code, Claude Desktop, Cursor and other agents can browse, read and move files on the connections you allow, read-only unless you say otherwise. See [AI agents](#-ai-agents-mcp).
 * **Command Line Interface (CLI):** `filepilot-cli` lists, downloads, uploads, moves and deletes files using the profiles saved in the app (same keychain entries and known hosts), for scripts and headless use.
 * **Security & Encryption:** Local configuration and credentials stored with hardware-backed encryption using standard system keychains.
 * **Plugins, isolated:** Plugins add connection types and panels from a GitHub-hosted catalogue. Each runs in its own worker with no access to saved connections, passwords or the app; internet access is a permission shown before installing. A strict content security policy protects the window.
 * **Scheduler, sync and automations:** Scheduled folder jobs that skip unchanged files, two-way Folder Sync with conflict review, and "when X happens, do Y" automations (notifications, webhooks, scripts).
 * **Automatic updates:** Signed updates from GitHub releases, installed with one click.
+* **Bring your sites along:** Import from FileZilla, WinSCP, PuTTY/KiTTY, Cyberduck, SecureFX/SecureCRT and CSV, with their saved passwords: FileZilla and WinSCP passwords protected by a master password are unlocked when you enter it, Cyberduck's are read from the system credential store. A connection without a saved password asks for it when you connect.
+* **Organised connections:** Favourites and recent connections, groups (drag connections onto them), colour labels, and "production" servers that ask before files are deleted, overwritten, renamed or moved. Each site can open in its own server and local folders (or where you left off), copy a file's web URL, and a whole group can be tested at once.
+* **Edit in your own editor:** open a server file in VS Code (or any editor); every save is uploaded automatically.
+* **SSH key login in one step:** FilePilot creates an Ed25519 key, adds it to the server's `authorized_keys` (keeping a backup) and switches the connection to it once it works. `~/.ssh/config` hosts can be imported.
+* **Picks up where you left off:** tabs and connections are restored at start, desktop notifications report finished transfers, scheduled jobs and new versions, and uploads are checked against the server's file size (each can be turned off in Settings).
 * **Diagnostics and backup:** A rotating log file, "Copy diagnostics" for bug reports (secrets hidden), and export/import of all settings to move to another computer.
 
 ---
@@ -119,6 +125,26 @@ Only the refresh token is stored, in the OS keychain (encrypted with the master 
 
 ---
 
+## 🤖 AI agents (MCP)
+
+FilePilot includes a [Model Context Protocol](https://modelcontextprotocol.io) server, so AI agents can work with the servers and cloud storage saved in the app. Agents never see your passwords.
+
+1. Open **Settings → AI agents** and turn on *Let AI agents use FilePilot*.
+2. Click **Add** next to Claude Code, Claude Desktop or Cursor. For another app, copy the command (`FilePilot mcp`, or `filepilot-cli mcp`) or the JSON snippet into its MCP settings.
+3. Choose what agents may do on each connection:
+   * **Read only** (the default): list folders, read text files, search, and download.
+   * **Read & write**: also upload, edit, create folders, rename and delete. It is only given one connection at a time, and never to connections marked as production.
+   * **No access**: hidden from agents.
+4. Add the **local folders** agents may download into and upload from. Paths elsewhere on your computer are refused.
+
+Every tool call, including refused ones, is listed under **Activity** on the same page. Settings apply right away, also to agents that are already running.
+
+The agent starts its own copy of FilePilot in the background (`FilePilot mcp`). If your saved passwords are protected by a master password, set `FILEPILOT_MASTER_PASSWORD` in the agent's MCP settings, or use connections without a saved password (SSH keys, cloud sign-ins).
+
+Tools: `list_connections`, `list_directory`, `get_info`, `read_text_file`, `find_files`, `download`, `upload`, `write_text_file`, `create_folder`, `rename`, `delete`.
+
+---
+
 ## 🔒 Enterprise Synchronization
 
 FilePilot supports syncing connection profiles directly from your organization's Enterprise Vault:
@@ -136,6 +162,8 @@ FilePilot does not collect or send usage data, analytics or crash reports. It co
 * **The servers and cloud accounts you add**, and the Enterprise Vault, webhooks or plugins you set up.
 * **GitHub, to check for updates**: shortly after start and then twice a day it downloads the release information file of this repository. Nothing about you or your files is sent; like any web request, GitHub sees your IP address. Turn it off in *Settings → About → Check for updates automatically*.
 * **GitHub, for the plugin catalogue**: only when you open *Settings → Plugins → Marketplace*.
+
+AI agents you connect (*Settings → AI agents*) receive the file names and file contents they ask for, within the access you give them; what they do with it is up to the agent's provider. Access is off until you turn it on.
 
 Logs and diagnostics stay on your computer; *Copy diagnostics* only copies them to your clipboard, with passwords and tokens removed. Plugins you install may connect elsewhere only if they ask for the **network** permission, which is shown before installing.
 

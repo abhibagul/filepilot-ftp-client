@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
 import * as api from '../../lib/tauri-api';
 import type { RemoteEntry } from '../../types/file';
+import { Select } from '../ui/Select';
 
 interface ChangePermissionsModalProps {
   isOpen: boolean;
@@ -165,16 +166,17 @@ export function ChangePermissionsModal({
           {/* Preset Selector */}
           <div className="flex flex-col gap-1.5">
             <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Preset Access Levels</span>
-            <select
+            <Select
               value={preset}
-              onChange={(e) => setPreset(e.target.value)}
-              className="w-full px-3 py-2 bg-surface-3 border border-border rounded-lg text-text-primary font-semibold hover:border-border-hover focus:outline-none focus:border-brand-500"
-            >
-              <option value="custom">Custom Configuration</option>
-              <option value="readonly">Read-Only (Secure / Public Read)</option>
-              <option value="readwrite">Read & Write (Standard User Access)</option>
-              <option value="fullaccess">Full Access (Read, Write & Execute)</option>
-            </select>
+              onChange={setPreset}
+              aria-label="Permission preset"
+              options={[
+                { value: 'custom', label: 'Custom', description: 'Set each permission below' },
+                { value: 'readonly', label: 'Read-only', description: 'Secure / public read' },
+                { value: 'readwrite', label: 'Read & write', description: 'Standard user access' },
+                { value: 'fullaccess', label: 'Full access', description: 'Read, write and execute' },
+              ]}
+            />
           </div>
 
           {/* Permissions Grid */}

@@ -10,6 +10,9 @@ import * as api from '../../lib/tauri-api';
 import { useThemeStore } from '../../stores/themeStore';
 import { useToastStore } from '../../stores/toastStore';
 import { openProfile } from '../../lib/openProfile';
+import { ConnectCancelled } from '../../lib/profilePassword';
+import { isFavorite, recentIds } from '../../lib/connectionMeta';
+import type { ConnectionProfile } from '../../types/connection';
 
 interface PaletteItem {
   id: string;
@@ -370,21 +373,27 @@ export function CommandPalette() {
   ];
 
   // Saved profile connect shortcuts
-  const profileCommands: PaletteItem[] = (profiles || []).filter(Boolean).map(p => ({
-    id: `connect-profile-${p.id}`,
-    name: `Connect to Saved Profile: ${p.name}`,
-    category: 'Connections',
-    shortcut: p.protocol?.toUpperCase() || '',
-    icon: Server,
-    action: async () => {
-      notify(`Opening "${p.name}"…`, 'info', 3000);
-      try {
-        await openProfile(p);
-      } catch (err) {
-        notify('Connection failed: ' + err, 'error', 10000);
-      }
-    }
-  }));
+  // Favourites, then recently used, then the rest; the group is searchable too.
+  const recentOrder = new Map(recentIds().map((id, i) => [id, i]));
+  const rank = (p: ConnectionProfile) => (isFavorite(p) ? -1000 : 0) + (recentOrder.get(p.id) ?? 500);
+  const profileCommands: PaletteItem[] = (profiles || [])
+    .filter(Boolean)
+    .sort((a, b) => rank(a) - rank(b))
+    .map((p) => ({
+      id: `connect-profile-${p.id}`,
+      name: `Connect to ${isFavorite(p) ? '★ ' : ''}${p.name}${p.folder ? ` (${p.folder})` : ''}`,
+      category: 'Connections',
+      shortcut: p.protocol?.toUpperCase() || '',
+      icon: Server,
+      action: async () => {
+        notify(`Opening "${p.name}"…`, 'info', 3000);
+        try {
+          await openProfile(p);
+        } catch (err) {
+          if (!(err instanceof ConnectCancelled)) notify('Connection failed: ' + err, 'error', 10000);
+        }
+      },
+    }));
 
   // Symmetrical pane switching controls
   const activeConnCommands: PaletteItem[] = [];

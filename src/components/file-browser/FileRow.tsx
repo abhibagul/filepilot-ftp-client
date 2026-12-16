@@ -10,6 +10,9 @@ import {
   FileCode,
   FileArchive,
   Link2,
+  Globe,
+  ExternalLink,
+  FilePen,
   ArrowUpRight,
   ArrowDownLeft,
   Edit2,
@@ -39,6 +42,10 @@ import { ChangePermissionsModal } from './ChangePermissionsModal';
 import { ImagePreviewModal } from './ImagePreviewModal';
 import { SinglePropertiesModal } from './SinglePropertiesModal';
 import { invoke } from '@tauri-apps/api/core';
+import { productionWarning, guardProduction } from '../../lib/productionGuard';
+import { useExternalEditStore } from '../../stores/externalEditStore';
+import { webUrlFor } from '../../lib/connectionMeta';
+import { openUrl } from '@tauri-apps/plugin-opener';
 
 interface FileRowProps {
   pane: 'local' | 'remote';
@@ -104,6 +111,7 @@ export function FileRow({
   // show a different server than the right one).
   const paneSession = useConnectionStore((s) => (isLocalFs ? undefined : s.sessions[connectionId]));
   const paneProfileId = paneSession?.profileId ?? null;
+  const paneProfile = useConnectionStore((s) => (paneProfileId ? s.profiles.find((p) => p.id === paneProfileId) : undefined));
   const paneHost = paneSession?.info.host ?? null;
   const isPinned = useBookmarkStore((s) => s.isPinned)(
     entry.path,
@@ -320,7 +328,8 @@ export function FileRow({
       ? `Are you sure you want to delete "${entry.name}"?`
       : `Are you sure you want to delete ${pathsToDelete.length} selected items?`;
 
-    if (!await confirm('Delete Confirmation', message)) return;
+    const warning = productionWarning(connectionId);
+    if (!await confirm('Delete Confirmation', message + warning, warning ? { danger: true, confirmLabel: 'Delete' } : undefined)) return;
 
     // Make the store's selection match what is being deleted, then let it
     // delete item by item (it carries on past failures and reports them).
@@ -631,6 +640,26 @@ export function FileRow({
             </button>
           )}
 
+          {entry.entry_type === 'file' && !isLocalFs && (
+            <button
+              onClick={async () => {
+                setMenuOpen(false);
+                if (!(await guardProduction(connectionId, 'edit', `Open “${entry.name}” in your editor. Every save uploads it to the server.`))) return;
+                try {
+                  await useExternalEditStore.getState().open(connectionId, entry.path);
+                  notify(`Editing ${entry.name}: saves are uploaded automatically.`, 'info', 4000);
+                } catch (err) {
+                  notify(`Could not open ${entry.name}: ${err}`, 'error', 8000);
+                }
+              }}
+              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
+              title="Opens a copy in your editor (set it in Settings); every save is uploaded"
+            >
+              <FilePen size={12} />
+              <span>Edit in My Editor</span>
+            </button>
+          )}
+
           {entry.entry_type === 'file' && opposingEntries && opposingEntries.some(o => o.name.replace(/[/\\]$/, '').toLowerCase() === entry.name.replace(/[/\\]$/, '').toLowerCase() && o.entry_type === 'file') && (
             <button
               onClick={() => { setMenuOpen(false); setIsDiffOpen(true); }}
@@ -726,6 +755,54 @@ export function FileRow({
               <span>Copy Connection Link</span>
             </button>
           )}
+
+          {paneProfile && (() => {
+            const url = webUrlFor(paneProfile, entry.path);
+            const btn = 'flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer';
+            if (!paneProfile.options?.ui_web_url) {
+              return (
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    window.dispatchEvent(new CustomEvent('edit-connection-profile', { detail: paneProfile.id }));
+                  }}
+                  className={btn}
+                  title="Tell FilePilot the website address of this server to copy file URLs"
+                >
+                  <Globe size={12} />
+                  <span>Set up Web URL…</span>
+                </button>
+              );
+            }
+            if (!url) return null;
+            return (
+              <>
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    navigator.clipboard.writeText(url).then(
+                      () => notify(`Copied ${url}`, 'success', 3000),
+                      (err) => notify('Could not copy: ' + err, 'error')
+                    );
+                  }}
+                  className={btn}
+                >
+                  <Globe size={12} />
+                  <span>Copy Web URL</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    openUrl(url).catch((err) => notify('Could not open the browser: ' + err, 'error'));
+                  }}
+                  className={btn}
+                >
+                  <ExternalLink size={12} />
+                  <span>Open in Browser</span>
+                </button>
+              </>
+            );
+          })()}
 
           {pane === 'remote' && activeConnection?.capabilities?.can_presign && entry.entry_type === 'file' && (
             <button

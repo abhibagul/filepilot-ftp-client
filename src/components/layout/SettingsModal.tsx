@@ -1,20 +1,23 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { SiteImportPanel } from './SiteImportPanel';
 import { AutomationPanel } from './AutomationPanel';
 import { PluginsTab } from './settings/PluginsTab';
+import { AgentsTab } from './settings/AgentsTab';
 import { BackupCard } from './MaintenanceCards';
+import { SettingsSection, NotificationsCard, VerifyUploadsCard, RestoreSessionCard, ExternalEditorCard } from './settings/PreferencesCards';
 import { AboutTab, CreditsTab } from './settings/AboutTab';
 import { X, Award, AlertCircle, CheckCircle, Loader2, Globe, Eye, EyeOff, Server, Lock, Cpu, Timer, Check } from 'lucide-react';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { getSetting, saveSetting, testWebhookNotification, fetchVaultProfiles, testVaultConnection, reloadBandwidthSettings } from '../../lib/tauri-api';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { Select } from '../ui/Select';
 
 interface SettingsModalProps {
   onClose: () => void;
   initialTab?: TabType;
 }
 
-type TabType = 'general' | 'security' | 'enterprise' | 'migration' | 'plugins' | 'automation' | 'about' | 'credits';
+type TabType = 'general' | 'security' | 'enterprise' | 'migration' | 'plugins' | 'automation' | 'agents' | 'about' | 'credits';
 
 export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
   const {
@@ -85,12 +88,23 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
         console.error('Failed to load settings:', err);
       }
     }
-    loadSettings();
+    loadSettings().finally(() => {
+      // Let the loaded values settle before changes are saved.
+      setTimeout(() => (generalLoaded.current = true), 0);
+    });
   }, []);
 
-  const handleSaveGeneral = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSuccess(null);
+  // General settings save themselves shortly after each change.
+  const [generalSaved, setGeneralSaved] = useState(false);
+  const generalLoaded = useRef(false);
+  useEffect(() => {
+    if (!generalLoaded.current) return;
+    const t = setTimeout(() => void saveGeneral(), 600);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [webhookUrl, enableParallel, parallelThreads, bandwidthActive, bandwidthLimit, bandwidthStart, bandwidthEnd, integrityCheck]);
+
+  const saveGeneral = async () => {
     setError(null);
     try {
       await saveSetting('webhook_url', webhookUrl);
@@ -102,7 +116,8 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
       await saveSetting('bandwidth_scheduled_end_hour', String(bandwidthEnd));
       await saveSetting('integrity_check', String(integrityCheck));
       await reloadBandwidthSettings().catch(() => {});
-      setSuccess('General & transfer settings saved successfully.');
+      setGeneralSaved(true);
+      setTimeout(() => setGeneralSaved(false), 1500);
     } catch (err: any) {
       setError(err.toString());
     }
@@ -233,13 +248,13 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
 
       {/* Modal Content */}
-      <div className="relative w-full max-w-4xl bg-surface-1 text-text-primary rounded-2xl shadow-2xl overflow-hidden flex h-[660px] animate-fade-in text-xs">
+      <div className="relative w-full max-w-4xl bg-surface-1 text-text-primary rounded-2xl shadow-2xl overflow-hidden flex h-[min(660px,calc(100vh-2rem))] animate-fade-in text-xs">
         
         {/* Sidebar Nav */}
-        <div className="w-48 border-r border-slate-800 bg-[#001e2b] p-4 flex flex-col justify-between shrink-0 select-none">
+        <div className="w-48 border-r border-border bg-surface-1 p-4 flex flex-col justify-between shrink-0 select-none">
           <div className="space-y-4">
             <div className="px-1">
-              <h2 className="text-xs font-bold text-white tracking-wider uppercase">Settings</h2>
+              <h2 className="text-xs font-bold text-text-primary tracking-wider uppercase">Settings</h2>
               <p className="text-[11px] text-slate-400 mt-0.5">Configure Client</p>
             </div>
             
@@ -250,7 +265,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                 className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
                   activeTab === 'general'
                     ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
                 }`}
               >
                 General & Transfer
@@ -261,7 +276,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                 className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
                   activeTab === 'security'
                     ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
                 }`}
               >
                 Security & IP
@@ -272,7 +287,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                 className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
                   activeTab === 'enterprise'
                     ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
                 }`}
               >
                 Enterprise Sync
@@ -283,7 +298,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                 className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
                   activeTab === 'migration'
                     ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
                 }`}
               >
                 Migration & Import
@@ -294,7 +309,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                 className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
                   activeTab === 'plugins'
                     ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
                 }`}
               >
                 Plugins & Extensions
@@ -305,10 +320,21 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                 className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
                   activeTab === 'automation'
                     ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
                 }`}
               >
                 Automations
+              </button>
+              <button
+                type="button"
+                onClick={() => { setActiveTab('agents'); setError(null); setSuccess(null); }}
+                className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
+                  activeTab === 'agents'
+                    ? 'bg-[#00b857] text-white shadow-sm'
+                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
+                }`}
+              >
+                AI agents
               </button>
               <button
                 type="button"
@@ -316,7 +342,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                 className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
                   activeTab === 'about'
                     ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
                 }`}
               >
                 About FilePilot
@@ -327,7 +353,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                 className={`w-full text-left px-3 py-1.5 rounded-lg font-bold transition-colors border-none cursor-pointer ${
                   activeTab === 'credits'
                     ? 'bg-[#00b857] text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
                 }`}
               >
                 Credits & Thanks
@@ -335,7 +361,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
             </nav>
           </div>
 
-          <div className="px-1 text-[11px] text-slate-500 font-mono leading-relaxed border-t border-slate-800 pt-3">
+          <div className="px-1 text-[11px] text-slate-500 font-mono leading-relaxed border-t border-border pt-3">
             FilePilot Client<br />v{__APP_VERSION__}
           </div>
         </div>
@@ -351,6 +377,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                activeTab === 'migration' ? 'Import sites from other clients' : 
                activeTab === 'plugins' ? 'Plugin & Extension Manager' : 
                activeTab === 'automation' ? 'Automations' :
+               activeTab === 'agents' ? 'AI agents' :
                activeTab === 'about' ? 'About FilePilot' : 'Credits & Thanks'}
             </span>
             <button aria-label="Close settings"
@@ -388,39 +415,12 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
 
             {/* GENERAL TAB */}
             {activeTab === 'general' && (
-              <form onSubmit={handleSaveGeneral} className="space-y-5 text-left animate-fade-in">
-                {/* Webhook */}
-                <div className="space-y-3.5 p-4 bg-surface-3 rounded-2xl border border-border shadow-sm transition-all hover:shadow-md">
-                  <div className="space-y-0.5">
-                    <span className="font-extrabold text-text-primary text-xs">Alerts Completion Webhook</span>
-                    <span className="text-[11px] text-text-secondary block leading-normal">
-                      Receive instant Slack or Discord notifications when transfer backups finish or fail.
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-text-secondary">
-                        <Globe size={14} />
-                      </span>
-                      <input
-                        type="url"
-                        value={webhookUrl}
-                        onChange={(e) => setWebhookUrl(e.target.value)}
-                        placeholder="https://hooks.slack.com/services/..."
-                        className="w-full pl-9 pr-3 py-2 bg-surface-0 border border-border hover:border-border-hover rounded-xl text-text-primary focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20 font-mono text-[11px] transition-all shadow-inner-sm"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleTestWebhook}
-                      disabled={!webhookUrl}
-                      className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer disabled:opacity-40 disabled:pointer-events-none shrink-0 transition-all border-none shadow-sm active:scale-95"
-                    >
-                      Test Webhook
-                    </button>
-                  </div>
-                </div>
-
+              <div className="space-y-8 text-left animate-fade-in">
+                <p className="text-[11px] text-text-muted flex items-center gap-1.5">
+                  Changes are saved as you make them.
+                  {generalSaved && <span className="text-accent-green font-semibold">Saved</span>}
+                </p>
+                <SettingsSection title="Transfers" description="How files are copied to and from servers.">
                 {/* Parallel Transfers */}
                 <div className="space-y-3.5 p-4 bg-surface-3 rounded-2xl border border-border shadow-sm transition-all hover:shadow-md">
                   <div className="flex items-center justify-between">
@@ -516,31 +516,30 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                       <div className="flex items-center gap-2">
                         <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">Active Hours:</span>
                         <div className="flex items-center gap-2 bg-surface-0 p-1.5 rounded-xl border border-border">
-                          <select
+                          <Select
                             value={bandwidthStart}
-                            onChange={(e) => setBandwidthStart(Number(e.target.value))}
-                            className="bg-surface-3 border border-border text-text-primary font-mono text-[11px] rounded-lg px-2 py-1 focus:outline-none focus:border-[#00b857] cursor-pointer"
-                          >
-                            {Array.from({ length: 24 }).map((_, h) => (
-                              <option key={h} value={h}>{h}:00</option>
-                            ))}
-                          </select>
+                            onChange={setBandwidthStart}
+                            size="sm"
+                            fullWidth={false}
+                            aria-label="Start hour"
+                            options={Array.from({ length: 24 }, (_, h) => ({ value: h, label: `${h}:00` }))}
+                          />
                           <span className="text-[11px] font-bold text-text-secondary font-mono">to</span>
-                          <select
+                          <Select
                             value={bandwidthEnd}
-                            onChange={(e) => setBandwidthEnd(Number(e.target.value))}
-                            className="bg-surface-3 border border-border text-text-primary font-mono text-[11px] rounded-lg px-2 py-1 focus:outline-none focus:border-[#00b857] cursor-pointer"
-                          >
-                            {Array.from({ length: 24 }).map((_, h) => (
-                              <option key={h} value={h}>{h}:00</option>
-                            ))}
-                          </select>
+                            onChange={setBandwidthEnd}
+                            size="sm"
+                            fullWidth={false}
+                            aria-label="End hour"
+                            options={Array.from({ length: 24 }, (_, h) => ({ value: h, label: `${h}:00` }))}
+                          />
                         </div>
                       </div>
                     </div>
                   )}
                 </div>
 
+                  <VerifyUploadsCard />
                 {/* Integrity Validation */}
                 <div className="space-y-3.5 p-4 bg-surface-3 rounded-2xl border border-border shadow-sm transition-all hover:shadow-md flex items-center justify-between">
                   <div className="space-y-0.5">
@@ -580,19 +579,49 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                   </div>
                 </div>
 
-                <div className="pt-2">
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-[#00b857] hover:bg-[#009b46] text-white text-xs font-bold transition-all border-none cursor-pointer shadow-md hover:shadow-[#00b857]/10"
-                  >
-                    Save General Settings
-                  </button>
+                </SettingsSection>
+                <SettingsSection title="Notifications" description="Hear about finished transfers and jobs.">
+                  <NotificationsCard />
+                {/* Webhook */}
+                <div className="space-y-3.5 p-4 bg-surface-3 rounded-2xl border border-border shadow-sm transition-all hover:shadow-md">
+                  <div className="space-y-0.5">
+                    <span className="font-extrabold text-text-primary text-xs">Alerts Completion Webhook</span>
+                    <span className="text-[11px] text-text-secondary block leading-normal">
+                      Receive instant Slack or Discord notifications when transfer backups finish or fail.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-text-secondary">
+                        <Globe size={14} />
+                      </span>
+                      <input
+                        type="url"
+                        value={webhookUrl}
+                        onChange={(e) => setWebhookUrl(e.target.value)}
+                        placeholder="https://hooks.slack.com/services/..."
+                        className="w-full pl-9 pr-3 py-2 bg-surface-0 border border-border hover:border-border-hover rounded-xl text-text-primary focus:outline-none focus:border-[#00b857] focus:ring-1 focus:ring-[#00b857]/20 font-mono text-[11px] transition-all shadow-inner-sm"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleTestWebhook}
+                      disabled={!webhookUrl}
+                      className="px-4 py-2 rounded-xl bg-surface-2 hover:bg-surface-hover text-text-primary font-bold text-[11px] cursor-pointer disabled:opacity-40 disabled:pointer-events-none shrink-0 transition-all border-none shadow-sm active:scale-95"
+                    >
+                      Test Webhook
+                    </button>
+                  </div>
                 </div>
-              </form>
-            )}
-            {activeTab === 'general' && (
-              <div className="mt-5 text-left animate-fade-in">
-                <BackupCard />
+
+                </SettingsSection>
+                <SettingsSection title="Editing and startup">
+                  <ExternalEditorCard />
+                  <RestoreSessionCard />
+                </SettingsSection>
+                <SettingsSection title="Backup">
+                  <BackupCard />
+                </SettingsSection>
               </div>
             )}
 
@@ -600,17 +629,17 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
             {activeTab === 'security' && (
               <form onSubmit={handleSaveSecurity} className="space-y-5 text-left animate-fade-in">
                 {/* Master Password Header Card */}
-                <div className="p-4 rounded-2xl border border-border/80 bg-slate-900 text-white space-y-2.5 shadow-md shadow-slate-950/5">
+                <div className="p-4 rounded-2xl border border-border/80 bg-surface-2 text-text-primary space-y-2.5 shadow-md shadow-slate-950/5">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <Lock size={16} className="text-[#00b857] animate-pulse" />
-                      <span className="font-extrabold text-xs tracking-wider uppercase text-slate-200">System Credential Seal</span>
+                      <span className="font-extrabold text-xs tracking-wider uppercase text-text-primary">System Credential Seal</span>
                     </div>
                     <span className="px-2 py-0.5 rounded-full bg-[#00b857]/20 border border-[#00b857]/30 text-[#00b857] text-[11px] font-extrabold tracking-wider uppercase">
                       AES-256 E2EE Active
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-350 leading-relaxed">
+                  <p className="text-[11px] text-text-secondary leading-relaxed">
                     Your master password derives an AES-256 key to cryptographically seal credential sets stored inside the OS Keychain. To lock or change your master key, use the locking menu in the main sidebar.
                   </p>
                 </div>
@@ -732,11 +761,11 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
             {activeTab === 'enterprise' && (
               <div className="space-y-5 text-left animate-fade-in">
                 {/* Centralized Sync Metrics Banner */}
-                <div className="p-4 rounded-2xl border border-border bg-slate-900 text-white space-y-3.5 shadow-md shadow-slate-950/5">
+                <div className="p-4 rounded-2xl border border-border bg-surface-2 text-text-primary space-y-3.5 shadow-md shadow-slate-950/5">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <Award size={16} className="text-[#00b857] animate-pulse" />
-                      <span className="font-extrabold text-xs tracking-wider uppercase text-slate-200">Centralized Team Sync</span>
+                      <span className="font-extrabold text-xs tracking-wider uppercase text-text-primary">Centralized Team Sync</span>
                     </div>
                     <span className="px-2 py-0.5 rounded-full bg-[#00b857]/20 border border-[#00b857]/30 text-[#00b857] text-[11px] font-extrabold tracking-wider uppercase">
                       Enterprise Mode
@@ -744,18 +773,18 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                   </div>
                   
                   {/* Stats Grid */}
-                  <div className="grid grid-cols-3 gap-3 pt-1 border-t border-slate-800">
-                    <div className="p-2.5 bg-slate-950/60 border border-slate-800 rounded-xl space-y-0.5">
+                  <div className="grid grid-cols-3 gap-3 pt-1 border-t border-border">
+                    <div className="p-2.5 bg-surface-0/60 border border-border rounded-xl space-y-0.5">
                       <span className="text-[11px] text-slate-400 font-bold uppercase tracking-wider block">Connected Vaults</span>
-                      <span className="font-mono text-xs font-bold text-white block">{vaults.length} Node(s)</span>
+                      <span className="font-mono text-xs font-bold text-text-primary block">{vaults.length} Node(s)</span>
                     </div>
-                    <div className="p-2.5 bg-slate-950/60 border border-slate-800 rounded-xl space-y-0.5">
+                    <div className="p-2.5 bg-surface-0/60 border border-border rounded-xl space-y-0.5">
                       <span className="text-[11px] text-slate-400 font-bold uppercase tracking-wider block">Sync Status</span>
                       <span className="text-xs font-bold block text-[#00b857]">{vaults.length > 0 ? 'Synchronized' : 'Idle'}</span>
                     </div>
-                    <div className="p-2.5 bg-slate-950/60 border border-slate-800 rounded-xl space-y-0.5">
+                    <div className="p-2.5 bg-surface-0/60 border border-border rounded-xl space-y-0.5">
                       <span className="text-[11px] text-slate-400 font-bold uppercase tracking-wider block">Access Protocol</span>
-                      <span className="font-mono text-xs font-bold text-white block">E2EE API Key</span>
+                      <span className="font-mono text-xs font-bold text-text-primary block">E2EE API Key</span>
                     </div>
                   </div>
                 </div>
@@ -824,7 +853,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                     <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 max-h-[260px]">
                       {vaults.length === 0 ? (
                         <div className="flex flex-col items-center justify-center p-8 rounded-2xl border border-dashed border-border bg-surface-0 text-center space-y-2 h-[200px]">
-                          <Server size={20} className="text-slate-300" />
+                          <Server size={20} className="text-text-secondary" />
                           <p className="text-[11px] text-text-secondary italic leading-normal max-w-[200px]">
                             No active corporate vaults configured. Synced teams connection profiles will appear here.
                           </p>
@@ -887,6 +916,8 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                 <AutomationPanel onCloseSettings={onClose} />
               </div>
             )}
+
+            {activeTab === 'agents' && <AgentsTab />}
 
             {activeTab === 'about' && (
               <AboutTab />

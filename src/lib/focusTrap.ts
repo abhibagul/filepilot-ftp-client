@@ -116,6 +116,8 @@ export function installFocusTrap(): void {
       // Escape belongs to the editor (find widget, suggestions) and to
       // terminal programs (vim).
       if (current?.closest('.monaco-editor, .xterm')) return;
+      // An open dropdown list closes itself first.
+      if (current?.closest('[data-select-popup]')) return;
       const dialog = topDialog();
       if (!dialog) return;
       const close = closeControl(dialog);
@@ -139,9 +141,15 @@ export function installFocusTrap(): void {
       requestAnimationFrame(() => {
         if (!document.contains(d) || d.contains(document.activeElement)) return;
         const items = focusables(d);
-        // Prefer a text field, else the first control.
-        const target = items.find((el) => el.matches('input, textarea, select')) || items[0];
-        target?.focus();
+        // Prefer a text field that is already in view, else the first
+        // control; never scroll the dialog to reach it.
+        const box = d.getBoundingClientRect();
+        const inView = (el: HTMLElement) => {
+          const b = el.getBoundingClientRect();
+          return b.height > 0 && b.top >= box.top && b.bottom <= box.bottom;
+        };
+        const target = items.find((el) => el.matches('input, textarea, select') && inView(el)) || items[0];
+        target?.focus({ preventScroll: true });
       });
     }
     for (const d of Array.from(known)) {

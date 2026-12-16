@@ -32,7 +32,7 @@ export function AboutTab() {
             href="https://github.com/abhibagul"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl border border-slate-700 hover:border-slate-600 transition-all cursor-pointer shadow-sm select-none"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-text-primary bg-surface-2 hover:bg-surface-hover rounded-xl border border-border hover:border-slate-600 transition-all cursor-pointer shadow-sm select-none"
           >
             <span>github.com/abhibagul</span>
             <ExternalLink size={12} />

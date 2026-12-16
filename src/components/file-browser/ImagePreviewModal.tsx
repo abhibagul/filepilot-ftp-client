@@ -87,7 +87,7 @@ export function ImagePreviewModal({
         </div>
 
         {/* Content */}
-        <div className="flex-1 min-h-0 bg-[#00141d] flex items-center justify-center p-4 overflow-auto">
+        <div className="flex-1 min-h-0 bg-[#00141d] flex items-center-safe justify-center-safe p-4 overflow-auto">
           {loading ? (
             <div className="flex flex-col items-center justify-center gap-2 text-text-muted">
               <Loader2 size={24} className="animate-spin text-[#00b857]" />

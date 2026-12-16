@@ -18,6 +18,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-opener = "2"
 tauri-plugin-process = "2"
+tauri-plugin-notification = "2"
 tracing-appender = "0.2"
 async-trait = { workspace = true }
 serde = { workspace = true }
@@ -40,15 +41,31 @@ zip = { version = "2.1", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1.0"
 regex = "1"
+dirs = "6"
+png = "0.18"
+# Unlocking passwords saved by other clients when importing their sites.
+aes = "0.8"
+ctr = "0.9"
+cbc = "0.1"
+blowfish = { version = "0.9", features = ["bcrypt"] }
+pbkdf2 = "0.12"
+hmac = "0.12"
+sha1 = "0.10"
+curve25519-dalek = "4"
+hex = "0.4"
 
 # Core crate
 filepilot-core = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 ssh2 = "0.9"
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 ssh2 = { version = "0.9", features = ["vendored-openssl"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
+
+[dev-dependencies]
+bcrypt-pbkdf = "0.10"

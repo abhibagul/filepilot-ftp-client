@@ -3,6 +3,7 @@ import { useConnectionStore } from '../../stores/connectionStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { formatBytes, formatSpeed } from '../../lib/formatters';
 import type { RemoteEntry } from '../../types/file';
+import { ExternalEditsIndicator } from './ExternalEditsIndicator';
 
 /** "12 items · 3 selected (4.2 MB)" for the focused pane. */
 function describeFolder(entries: RemoteEntry[], selected: Set<string>): string {
@@ -52,6 +53,7 @@ export function StatusBar() {
         )}
       </div>
       <div className="flex items-center gap-3 shrink-0">
+        <ExternalEditsIndicator />
         {activeConnection ? (
           <span className="flex items-center gap-1.5 text-text-secondary">
             <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent-green" />

@@ -146,8 +146,18 @@ export async function deleteEntry(connectionId: string, path: string, isDirector
   return invoke('delete_entry', { connectionId, path, isDirectory });
 }
 
+/** Asked before a rename or move; false cancels it (production servers). */
+type RenameGuard = (connectionId: string, oldPath: string, newPath: string) => Promise<boolean>;
+let renameGuard: RenameGuard | null = null;
+export function setRenameGuard(guard: RenameGuard | null): void {
+  renameGuard = guard;
+}
+
 export async function renameEntry(connectionId: string, oldPath: string, newPath: string): Promise<void> {
   checkWriteLock(connectionId);
+  if (renameGuard && !(await renameGuard(connectionId, oldPath, newPath))) {
+    throw new Error('Cancelled: nothing was changed on the production server.');
+  }
   return invoke('rename_entry', { connectionId, oldPath, newPath });
 }
 
@@ -539,4 +549,48 @@ export async function getGitStatus(path: string): Promise<Record<string, 'modifi
 
 export async function backupRevertFile(connectionId: string, path: string): Promise<string> {
   return invoke('backup_revert_file', { connectionId, path });
+}
+
+// ── External editor ─────────────────────────────────────────────────────
+
+export interface ExternalEdit {
+  id: string;
+  connection_id: string;
+  remote_path: string;
+  local_path: string;
+  name: string;
+}
+
+/** Download a server file, open it in `editor` (or the default app) and
+ *  upload it again on every save. */
+export async function editExternally(connectionId: string, remotePath: string, editor?: string): Promise<ExternalEdit> {
+  return invoke('edit_externally', { connectionId, remotePath, editor: editor || null });
+}
+
+export async function stopExternalEdit(id: string): Promise<void> {
+  return invoke('stop_external_edit', { id });
+}
+
+export async function listExternalEdits(): Promise<ExternalEdit[]> {
+  return invoke('list_external_edits');
+}
+
+// ── SSH keys ────────────────────────────────────────────────────────────
+
+export interface SshKeyInfo {
+  path: string;
+  public_key: string;
+}
+
+export async function listSshKeys(): Promise<SshKeyInfo[]> {
+  return invoke('list_ssh_keys');
+}
+
+export async function createSshKey(name: string, comment: string): Promise<SshKeyInfo> {
+  return invoke('create_ssh_key', { name, comment });
+}
+
+/** Add a public key to authorized_keys on an open SFTP connection; false if it was there. */
+export async function installSshKey(connectionId: string, publicKey: string): Promise<boolean> {
+  return invoke('install_ssh_key', { connectionId, publicKey });
 }

@@ -20,6 +20,7 @@ import { toggleDevtools } from '../../lib/tauri-api';
 import { CommandPalette } from './CommandPalette';
 import { useAlertStore } from '../../stores/alertStore';
 import { AlertContainer } from './AlertContainer';
+import { ToastContainer } from './ToastContainer';
 import { MigrationWizardModal } from './MigrationWizardModal';
 import { MacroEditorTabPane } from './MacroEditorTabPane';
 import { MacroDocsTabPane } from './MacroDocsTabPane';
@@ -209,7 +210,7 @@ export function AppShell() {
         } else if (activeConnection) {
           refreshRemote(activeConnection.connection_id);
         }
-      } else if (e.key === 'Tab') {
+      } else if (e.key === 'Tab' && !isCtrl) {
         e.preventDefault();
         const nextPane = activePane === 'local' ? 'remote' : 'local';
         useFileSystemStore.getState().setActivePane(nextPane);
@@ -256,7 +257,7 @@ export function AppShell() {
       />
 
       {/* Main content area */}
-      <div className="flex flex-col flex-1 min-w-0 bg-[#001e2b]">
+      <div className="flex flex-col flex-1 min-w-0 bg-surface-0">
         <Toolbar />
 
         {/* TabBar and Workspace Wrapper (Edge-to-Edge) */}
@@ -358,6 +359,7 @@ export function AppShell() {
 
       {/* Alert Modals Overlay */}
       <AlertContainer />
+      <ToastContainer />
       </div>
     </div>
   );

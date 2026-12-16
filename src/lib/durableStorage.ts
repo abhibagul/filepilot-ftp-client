@@ -14,6 +14,9 @@ export const DURABLE_KEYS = [
   'filepilot_ssh_pinned',
   'filepilot_pinned_items',
   'filepilot_sync_exclude',
+  'filepilot_recent_connections',
+  'filepilot_last_folders',
+  'filepilot_session',
 ] as const;
 
 export type DurableKey = (typeof DURABLE_KEYS)[number];

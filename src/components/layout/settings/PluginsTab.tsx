@@ -96,10 +96,10 @@ export function PluginsTab({ onClose, loading, setLoading, setError, setSuccess 
   return (
     <div className="space-y-6 text-left animate-fade-in">
       {/* Header card */}
-      <div className="flex items-center justify-between p-4 rounded-2xl border border-border bg-slate-900 text-white shadow-md shadow-slate-950/5">
+      <div className="flex items-center justify-between p-4 rounded-2xl border border-border bg-surface-2 text-text-primary shadow-md shadow-slate-950/5">
         <div className="space-y-1">
-          <span className="font-extrabold text-xs tracking-wider uppercase text-slate-200 block">Extend FilePilot Modules</span>
-          <p className="text-[11px] text-slate-350 leading-relaxed max-w-md">
+          <span className="font-extrabold text-xs tracking-wider uppercase text-text-primary block">Extend FilePilot Modules</span>
+          <p className="text-[11px] text-text-secondary leading-relaxed max-w-md">
             Install external plugins to add connection protocols, custom panels, or settings fields.
           </p>
         </div>
@@ -110,7 +110,7 @@ export function PluginsTab({ onClose, loading, setLoading, setError, setSuccess 
               useFileSystemStore.getState().addPluginDocsTab();
               onClose();
             }}
-            className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-350 hover:text-white text-[11px] font-bold rounded-xl border-none shadow-sm cursor-pointer transition-all duration-150 active:scale-95"
+            className="px-3.5 py-2 bg-surface-hover hover:bg-text-muted/40 text-text-secondary hover:text-text-primary text-[11px] font-bold rounded-xl border-none shadow-sm cursor-pointer transition-all duration-150 active:scale-95"
           >
             Creator Guide
           </button>
@@ -133,7 +133,7 @@ export function PluginsTab({ onClose, loading, setLoading, setError, setSuccess 
         
         {plugins.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-8 rounded-2xl border border-dashed border-border bg-surface-0 text-center space-y-2 h-[220px]">
-            <Server size={24} className="text-slate-300" />
+            <Server size={24} className="text-text-secondary" />
             <p className="text-[11px] text-text-secondary italic leading-normal max-w-[200px] bg-transparent border-none">
               No plugins installed yet. Install one from the catalogue above, or from a folder.
             </p>

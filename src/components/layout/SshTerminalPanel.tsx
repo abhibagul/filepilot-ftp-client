@@ -1484,10 +1484,10 @@ export function SshTerminalPanel() {
   const activeTab = tabs.find((t) => t.id === activeTabId);
 
   return (
-    <div className="w-full h-full bg-[#050b14] overflow-hidden flex flex-col relative text-[11px] text-text-primary select-none">
+    <div className="w-full h-full bg-surface-0 overflow-hidden flex flex-col relative text-[11px] text-text-primary select-none">
       
       {/* Tabs Header bar */}
-      <div className="flex items-center justify-between px-3 bg-[#001721] border-b border-slate-800/80 shrink-0 select-none">
+      <div className="flex items-center justify-between px-3 bg-surface-1 border-b border-border/80 shrink-0 select-none">
         
         {/* Tab row */}
         <div className="flex items-center gap-1.5 overflow-x-auto py-1.5 scrollbar-thin">
@@ -1505,8 +1505,8 @@ export function SshTerminalPanel() {
                 }}
                 className={`group relative flex items-center gap-2 px-3 py-1.5 rounded-lg border transition-all duration-150 cursor-pointer ${
                   isActive
-                    ? 'bg-[#001e2b] border-[#00b857]/45 text-[#00b857]'
-                    : 'bg-[#00121a]/60 border-slate-900 text-slate-400 hover:text-slate-200 hover:bg-[#001721]'
+                    ? 'bg-surface-1 border-[#00b857]/45 text-[#00b857]'
+                    : 'bg-surface-0/60 border-border text-slate-400 hover:text-text-primary hover:bg-surface-1'
                 }`}
               >
                 {/* Status dot */}
@@ -1529,7 +1529,7 @@ export function SshTerminalPanel() {
                       if (e.key === 'Escape') setEditingTabId(null);
                     }}
                     autoFocus
-                    className="bg-[#001721] border border-[#00b857] text-slate-200 px-1 py-0.5 rounded text-[11px] w-20 focus:outline-none"
+                    className="bg-surface-1 border border-[#00b857] text-text-primary px-1 py-0.5 rounded text-[11px] w-20 focus:outline-none"
                   />
                 ) : (
                   <span className="font-semibold max-w-[110px] truncate text-[11px]">{tab.name}</span>
@@ -1542,7 +1542,7 @@ export function SshTerminalPanel() {
                     e.stopPropagation();
                     handleCloseTab(tab.id);
                   }}
-                  className="p-0.5 rounded hover:bg-slate-800 text-slate-500 hover:text-white border-none bg-transparent cursor-pointer ml-1 opacity-60 group-hover:opacity-100 transition-opacity"
+                  className="p-0.5 rounded hover:bg-surface-hover text-slate-500 hover:text-white border-none bg-transparent cursor-pointer ml-1 opacity-60 group-hover:opacity-100 transition-opacity"
                 >
                   <X size={10} />
                 </button>
@@ -1552,7 +1552,7 @@ export function SshTerminalPanel() {
 
           <button
             onClick={handleAddTab}
-            className="p-1.5 rounded-lg border border-dashed border-slate-700 hover:border-slate-500 text-slate-400 hover:text-white transition-all bg-transparent cursor-pointer flex items-center justify-center"
+            className="p-1.5 rounded-lg border border-dashed border-border hover:border-slate-500 text-slate-400 hover:text-white transition-all bg-transparent cursor-pointer flex items-center justify-center"
             title="Open new SSH session tab"
           >
             <Plus size={12} />
@@ -1567,7 +1567,7 @@ export function SshTerminalPanel() {
               type="checkbox"
               checked={autoFollow}
               onChange={(e) => setAutoFollow(e.target.checked)}
-              className="rounded border-slate-800 text-[#00b857] focus:ring-[#00b857]/30 bg-[#00121a] h-3.5 w-3.5 cursor-pointer"
+              className="rounded border-border text-[#00b857] focus:ring-[#00b857]/30 bg-surface-0 h-3.5 w-3.5 cursor-pointer"
             />
             <span className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wide">Sync to Panel</span>
           </label>
@@ -1578,7 +1578,7 @@ export function SshTerminalPanel() {
               type="checkbox"
               checked={syncSftpToSsh}
               onChange={(e) => setSyncSftpToSsh(e.target.checked)}
-              className="rounded border-slate-800 text-[#00b857] focus:ring-[#00b857]/30 bg-[#00121a] h-3.5 w-3.5 cursor-pointer"
+              className="rounded border-border text-[#00b857] focus:ring-[#00b857]/30 bg-surface-0 h-3.5 w-3.5 cursor-pointer"
             />
             <span className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wide">Sync to SSH</span>
           </label>
@@ -1610,7 +1610,7 @@ export function SshTerminalPanel() {
             className={`p-1.5 rounded-lg border transition-all cursor-pointer flex items-center bg-transparent ${
               showSettings 
                 ? 'border-[#00b857] text-[#00b857] hover:bg-[#00b857]/10' 
-                : 'border-slate-800 hover:border-slate-700 text-slate-400 hover:text-white'
+                : 'border-border hover:border-border text-slate-400 hover:text-text-primary'
             }`}
             title="Configure connection"
           >
@@ -1620,7 +1620,7 @@ export function SshTerminalPanel() {
           {activeTab && activeTab.connectionStatus === 'connected' && (
             <button
               onClick={() => exportTerminalLog(activeTabId!)}
-              className="p-1.5 rounded-lg border border-slate-800 hover:border-slate-700 text-slate-400 hover:text-white transition-all bg-transparent cursor-pointer flex items-center"
+              className="p-1.5 rounded-lg border border-border hover:border-border text-slate-400 hover:text-white transition-all bg-transparent cursor-pointer flex items-center"
               title="Download terminal scrollback log"
             >
               <Download size={11} />
@@ -1632,18 +1632,18 @@ export function SshTerminalPanel() {
             className={`p-1.5 rounded-lg border transition-all cursor-pointer flex items-center bg-transparent ${
               showMacroPanel 
                 ? 'border-[#00b857] text-[#00b857] hover:bg-[#00b857]/10' 
-                : 'border-slate-800 hover:border-slate-700 text-slate-400 hover:text-white'
+                : 'border-border hover:border-border text-slate-400 hover:text-text-primary'
             }`}
             title="Toggle Quick commands bar"
           >
             <Monitor size={11} />
           </button>
 
-          <div className="h-3 w-px bg-slate-800" />
+          <div className="h-3 w-px bg-surface-hover" />
 
           <button
             onClick={handleClear}
-            className="p-1.5 rounded-lg border border-slate-800 hover:border-slate-700 text-slate-400 hover:text-white transition-all bg-transparent cursor-pointer flex items-center"
+            className="p-1.5 rounded-lg border border-border hover:border-border text-slate-400 hover:text-white transition-all bg-transparent cursor-pointer flex items-center"
             title="Clear console log buffer"
           >
             <Trash2 size={11} />
@@ -1655,7 +1655,7 @@ export function SshTerminalPanel() {
               <button
                 onClick={handleAddNewSplit}
                 disabled={activeTab.panes && activeTab.panes.length >= 4}
-                className="p-1.5 rounded-lg border border-slate-800 hover:border-slate-750 hover:bg-slate-800/25 text-slate-400 hover:text-white transition-all bg-transparent disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 shrink-0"
+                className="p-1.5 rounded-lg border border-border hover:border-slate-750 hover:bg-surface-hover/25 text-slate-400 hover:text-white transition-all bg-transparent disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 shrink-0"
                 title="Add new split console panel (Up to 4)"
               >
                 <Plus size={11} />
@@ -1665,7 +1665,7 @@ export function SshTerminalPanel() {
               {/* Layout Snap Selector (visible if splits count > 1) */}
               {activeTab.panes && activeTab.panes.length > 1 && (
                 <>
-                  <div className="h-3 w-px bg-slate-800 mx-1" />
+                  <div className="h-3 w-px bg-surface-hover mx-1" />
                   
                   <div className="relative">
                     <button
@@ -1676,7 +1676,7 @@ export function SshTerminalPanel() {
                       className={`p-1.5 rounded-lg border transition-all cursor-pointer flex items-center bg-transparent gap-1 ${
                         showSnapSelector
                           ? 'border-[#00b857] text-[#00b857] hover:bg-[#00b857]/10 bg-[#00b857]/5'
-                          : 'border-slate-800 hover:border-slate-700 text-slate-400 hover:text-white'
+                          : 'border-border hover:border-border text-slate-400 hover:text-text-primary'
                       }`}
                       title="Select terminal snap layout template (Windows 11 snap style)"
                     >
@@ -1686,10 +1686,10 @@ export function SshTerminalPanel() {
 
                     {showSnapSelector && (
                       <div
-                        className="absolute top-8 right-0 z-50 bg-[#001721]/95 border border-[#113243] rounded-lg shadow-[0_10px_45px_rgba(0,184,87,0.2)] p-3 w-64 backdrop-blur-md animate-scale-in"
+                        className="absolute top-8 right-0 z-50 bg-surface-1/95 border border-border rounded-lg shadow-[0_10px_45px_rgba(0,184,87,0.2)] p-3 w-64 backdrop-blur-md animate-scale-in"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-2.5 text-left border-b border-slate-800/80 pb-1">
+                        <span className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-2.5 text-left border-b border-border/80 pb-1">
                           Snap to Grid Templates:
                         </span>
                         
@@ -1704,9 +1704,9 @@ export function SshTerminalPanel() {
                                 }}
                                 className="flex flex-col gap-1.5 cursor-pointer group"
                               >
-                                <div className="flex w-full h-10 gap-0.5 border border-slate-800 group-hover:border-[#00b857] rounded bg-slate-950 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                <div className="flex w-full h-10 gap-0.5 border border-border group-hover:border-[#00b857] rounded bg-surface-0 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Columns (1x2)
@@ -1721,9 +1721,9 @@ export function SshTerminalPanel() {
                                 }}
                                 className="flex flex-col gap-1.5 cursor-pointer group"
                               >
-                                <div className="flex flex-col w-full h-10 gap-0.5 border border-slate-800 group-hover:border-[#00b857] rounded bg-slate-950 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                <div className="flex flex-col w-full h-10 gap-0.5 border border-border group-hover:border-[#00b857] rounded bg-surface-0 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Rows (2x1)
@@ -1742,10 +1742,10 @@ export function SshTerminalPanel() {
                                 }}
                                 className="flex flex-col gap-1.5 cursor-pointer group"
                               >
-                                <div className="flex w-full h-10 gap-0.5 border border-slate-800 group-hover:border-[#00b857] rounded bg-slate-950 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                <div className="flex w-full h-10 gap-0.5 border border-border group-hover:border-[#00b857] rounded bg-surface-0 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Columns (1x3)
@@ -1760,10 +1760,10 @@ export function SshTerminalPanel() {
                                 }}
                                 className="flex flex-col gap-1.5 cursor-pointer group"
                               >
-                                <div className="flex flex-col w-full h-10 gap-0.5 border border-slate-800 group-hover:border-[#00b857] rounded bg-slate-950 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                <div className="flex flex-col w-full h-10 gap-0.5 border border-border group-hover:border-[#00b857] rounded bg-surface-0 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Rows (3x1)
@@ -1778,11 +1778,11 @@ export function SshTerminalPanel() {
                                 }}
                                 className="flex flex-col gap-1.5 cursor-pointer group"
                               >
-                                <div className="flex w-full h-10 gap-0.5 border border-slate-800 group-hover:border-[#00b857] rounded bg-slate-950 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                <div className="flex w-full h-10 gap-0.5 border border-border group-hover:border-[#00b857] rounded bg-surface-0 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   <div className="flex-1 flex flex-col gap-0.5">
-                                    <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                    <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                    <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                    <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   </div>
                                 </div>
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
@@ -1798,11 +1798,11 @@ export function SshTerminalPanel() {
                                 }}
                                 className="flex flex-col gap-1.5 cursor-pointer group"
                               >
-                                <div className="flex flex-col w-full h-10 gap-0.5 border border-slate-800 group-hover:border-[#00b857] rounded bg-slate-950 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                <div className="flex flex-col w-full h-10 gap-0.5 border border-border group-hover:border-[#00b857] rounded bg-surface-0 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   <div className="flex-1 flex gap-0.5">
-                                    <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                    <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                    <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                    <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   </div>
                                 </div>
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
@@ -1822,11 +1822,11 @@ export function SshTerminalPanel() {
                                 }}
                                 className="flex flex-col gap-1.5 cursor-pointer group"
                               >
-                                <div className="flex w-full h-10 gap-0.5 border border-slate-800 group-hover:border-[#00b857] rounded bg-slate-950 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                <div className="flex w-full h-10 gap-0.5 border border-border group-hover:border-[#00b857] rounded bg-surface-0 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Columns (1x4)
@@ -1841,11 +1841,11 @@ export function SshTerminalPanel() {
                                 }}
                                 className="flex flex-col gap-1.5 cursor-pointer group"
                               >
-                                <div className="flex flex-col w-full h-10 gap-0.5 border border-slate-800 group-hover:border-[#00b857] rounded bg-slate-950 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                <div className="flex flex-col w-full h-10 gap-0.5 border border-border group-hover:border-[#00b857] rounded bg-surface-0 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Rows (4x1)
@@ -1860,11 +1860,11 @@ export function SshTerminalPanel() {
                                 }}
                                 className="flex flex-col gap-1.5 cursor-pointer group"
                               >
-                                <div className="grid grid-cols-2 w-full h-10 gap-0.5 border border-slate-800 group-hover:border-[#00b857] rounded bg-slate-950 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
-                                  <div className="bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                  <div className="bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                <div className="grid grid-cols-2 w-full h-10 gap-0.5 border border-border group-hover:border-[#00b857] rounded bg-surface-0 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
+                                  <div className="bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   Quad Grid (2x2)
@@ -1879,13 +1879,13 @@ export function SshTerminalPanel() {
                                 }}
                                 className="flex flex-col gap-1.5 cursor-pointer group"
                               >
-                                <div className="flex flex-col w-full h-10 gap-0.5 border border-slate-800 group-hover:border-[#00b857] rounded bg-slate-950 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
+                                <div className="flex flex-col w-full h-10 gap-0.5 border border-border group-hover:border-[#00b857] rounded bg-surface-0 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
                                   <div className="flex-1 flex gap-0.5">
-                                    <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                    <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                    <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                    <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                    <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                    <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   </div>
-                                  <div className="h-3 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                  <div className="h-3 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                 </div>
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
                                   3 Top / 1 Bottom
@@ -1900,12 +1900,12 @@ export function SshTerminalPanel() {
                                 }}
                                 className="flex flex-col gap-1.5 cursor-pointer group col-span-2 mx-auto w-28"
                               >
-                                <div className="flex flex-col w-full h-10 gap-0.5 border border-slate-800 group-hover:border-[#00b857] rounded bg-slate-950 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
-                                  <div className="h-3 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                <div className="flex flex-col w-full h-10 gap-0.5 border border-border group-hover:border-[#00b857] rounded bg-surface-0 p-1 transition-all duration-200 shadow-inner group-hover:shadow-[0_0_10px_rgba(0,184,87,0.1)]">
+                                  <div className="h-3 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   <div className="flex-1 flex gap-0.5">
-                                    <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                    <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
-                                    <div className="flex-1 bg-slate-700 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                    <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                    <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
+                                    <div className="flex-1 bg-text-muted/40 group-hover:bg-[#00b857]/45 rounded transition-colors" />
                                   </div>
                                 </div>
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-450 group-hover:text-[#00b857] text-center font-mono">
@@ -1927,7 +1927,7 @@ export function SshTerminalPanel() {
 
       {/* Settings Drawer */}
       {showSettings && activeTab && (
-        <div className="bg-[#001721] border-b border-slate-800 px-4 py-3 shrink-0 flex items-center gap-4 flex-wrap animate-scale-in shadow-inner select-none">
+        <div className="bg-surface-1 border-b border-border px-4 py-3 shrink-0 flex items-center gap-4 flex-wrap animate-scale-in shadow-inner select-none">
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
               <Globe size={10} className="text-slate-500" /> Host:
@@ -1936,7 +1936,7 @@ export function SshTerminalPanel() {
               type="text"
               value={sshHost}
               onChange={(e) => setSshHost(e.target.value)}
-              className="w-40 px-2.5 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-slate-200 focus:outline-none font-mono transition-all"
+              className="w-40 px-2.5 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono transition-all"
               placeholder="e.g. 192.168.1.1"
             />
           </div>
@@ -1947,7 +1947,7 @@ export function SshTerminalPanel() {
               type="text"
               value={sshPort}
               onChange={(e) => setSshPort(e.target.value)}
-              className="w-12 px-2 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-slate-200 focus:outline-none font-mono text-center transition-all"
+              className="w-12 px-2 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono text-center transition-all"
             />
           </div>
 
@@ -1957,7 +1957,7 @@ export function SshTerminalPanel() {
               type="text"
               value={sshUser}
               onChange={(e) => setSshUser(e.target.value)}
-              className="w-24 px-2.5 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-slate-200 focus:outline-none font-mono transition-all"
+              className="w-24 px-2.5 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono transition-all"
             />
           </div>
 
@@ -1970,7 +1970,7 @@ export function SshTerminalPanel() {
               value={sshPass}
               onChange={(e) => setSshPass(e.target.value)}
               placeholder="••••••••"
-              className="w-32 px-2.5 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-slate-200 focus:outline-none font-mono transition-all"
+              className="w-32 px-2.5 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono transition-all"
             />
           </div>
 
@@ -1982,7 +1982,7 @@ export function SshTerminalPanel() {
               type="number"
               value={keepaliveInterval}
               onChange={(e) => setKeepaliveInterval(Math.max(0, parseInt(e.target.value) || 0))}
-              className="w-14 px-2 py-1 bg-[#001e2b] border border-slate-800 hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-slate-200 focus:outline-none font-mono text-center transition-all"
+              className="w-14 px-2 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono text-center transition-all"
             />
           </div>
 
@@ -2014,12 +2014,12 @@ export function SshTerminalPanel() {
                   key={paneId}
                   className={`w-full h-full min-w-0 min-h-0 relative border transition-all duration-200 rounded overflow-hidden flex flex-col ${
                     draggingPaneId === paneId
-                      ? 'opacity-40 border-slate-700/50 scale-[0.98]'
+                      ? 'opacity-40 border-border/50 scale-[0.98]'
                       : dragOverPaneId === paneId
                       ? 'border-[#00b857] border-dashed bg-[#00b857]/5 shadow-[0_0_20px_rgba(0,184,87,0.2)] scale-[1.01] z-20'
                       : isActivePane
                       ? 'border-[#00b857] shadow-[0_0_15px_rgba(0,184,87,0.12)]'
-                      : 'border-slate-800/80 hover:border-slate-700/60'
+                      : 'border-border/80 hover:border-border/60'
                   }`}
                   onClick={() => handlePaneFocus(paneId)}
                   onDragOver={(e) => {
@@ -2044,7 +2044,7 @@ export function SshTerminalPanel() {
                 >
                   {/* Pane Header (Drag Handle + Title + Actions) */}
                   <div 
-                    className="h-7 px-2.5 bg-[#001017] border-b border-slate-800/80 flex items-center justify-between select-none shrink-0"
+                    className="h-7 px-2.5 bg-surface-0 border-b border-border/80 flex items-center justify-between select-none shrink-0"
                     onDragOver={(e) => e.preventDefault()}
                   >
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -2073,7 +2073,7 @@ export function SshTerminalPanel() {
                           setDraggingPaneId(null);
                           setDragOverPaneId(null);
                         }}
-                        className="cursor-grab active:cursor-grabbing text-slate-500 hover:text-slate-300 p-0.5 rounded hover:bg-slate-800/50 transition-colors shrink-0"
+                        className="cursor-grab active:cursor-grabbing text-slate-500 hover:text-text-secondary p-0.5 rounded hover:bg-surface-hover/50 transition-colors shrink-0"
                         title="Drag to rearrange pane"
                       >
                         <GripHorizontal size={12} />
@@ -2094,7 +2094,7 @@ export function SshTerminalPanel() {
                             e.stopPropagation();
                             handleToggleMaximizePane(paneId);
                           }}
-                          className="p-1 hover:bg-slate-800/60 text-slate-500 hover:text-slate-200 rounded cursor-pointer transition-colors flex items-center justify-center border-none bg-transparent"
+                          className="p-1 hover:bg-surface-hover/60 text-slate-500 hover:text-text-primary rounded cursor-pointer transition-colors flex items-center justify-center border-none bg-transparent"
                           title={activeTab?.maximizedPaneId === paneId ? "Restore split layout" : "Maximize console"}
                         >
                           {activeTab?.maximizedPaneId === paneId ? (
@@ -2129,7 +2129,7 @@ export function SshTerminalPanel() {
 
                     {/* Move drop target indicator overlay */}
                     {dragOverPaneId === paneId && draggingPaneId !== paneId && (
-                      <div className="absolute inset-0 bg-[#001017]/90 z-40 flex flex-col items-center justify-center gap-2.5 border-2 border-dashed border-[#00b857] animate-fade-in backdrop-blur-[2px] select-none pointer-events-none">
+                      <div className="absolute inset-0 bg-surface-0/90 z-40 flex flex-col items-center justify-center gap-2.5 border-2 border-dashed border-[#00b857] animate-fade-in backdrop-blur-[2px] select-none pointer-events-none">
                         <div className="p-3 bg-[#00b857]/10 rounded-full text-[#00b857] animate-pulse border border-[#00b857]/20 shadow-[0_0_15px_rgba(0,184,87,0.15)]">
                           <Move size={20} />
                         </div>
@@ -2142,7 +2142,7 @@ export function SshTerminalPanel() {
                     {/* Floating find bar overlay */}
                     {showSearch[paneId] && (
                       <div
-                        className="absolute top-3 right-3 z-30 bg-[#001721]/95 border border-[#113243] rounded-md p-1.5 shadow-2xl flex items-center gap-1.5 animate-scale-in select-none text-[11px] backdrop-blur-md"
+                        className="absolute top-3 right-3 z-30 bg-surface-1/95 border border-border rounded-md p-1.5 shadow-2xl flex items-center gap-1.5 animate-scale-in select-none text-[11px] backdrop-blur-md"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
@@ -2162,7 +2162,7 @@ export function SshTerminalPanel() {
                             }
                           }}
                           autoFocus
-                          className="bg-[#001017] border border-slate-800 text-white px-2 py-1 rounded focus:outline-none focus:border-[#00b857] text-[11px] w-28 font-sans"
+                          className="bg-surface-0 border border-border text-text-primary px-2 py-1 rounded focus:outline-none focus:border-[#00b857] text-[11px] w-28 font-sans"
                         />
                         <button
                           onClick={() => handleSearchPrev(paneId)}
@@ -2455,7 +2455,7 @@ export function SshTerminalPanel() {
           {/* Autocomplete suggestions overlay */}
           {showSuggestions && suggestions.length > 0 && (
             <div
-              className="absolute z-50 bg-[#001721]/95 border border-[#113243] rounded-md shadow-[0_0_30px_rgba(0,184,87,0.12)] p-0 py-1 max-h-48 overflow-y-auto w-80 backdrop-blur-md"
+              className="absolute z-50 bg-surface-1/95 border border-border rounded-md shadow-[0_0_30px_rgba(0,184,87,0.12)] p-0 py-1 max-h-48 overflow-y-auto w-80 backdrop-blur-md"
               style={{
                 top: cursorPos.top,
                 left: cursorPos.left,
@@ -2468,8 +2468,8 @@ export function SshTerminalPanel() {
                   onMouseEnter={() => setActiveIndex(idx)}
                   className={`flex items-center justify-between px-3.5 py-1.5 rounded-none text-[11px] cursor-pointer select-none transition-all border-l-[3px] font-sans ${
                     idx === activeIndex
-                      ? 'bg-[#002534] border-[#00b857] text-white shadow-inner'
-                      : 'border-transparent text-slate-300 hover:bg-[#001017] hover:text-white'
+                      ? 'bg-surface-hover border-[#00b857] text-text-primary shadow-inner'
+                      : 'border-transparent text-text-secondary hover:bg-surface-0 hover:text-text-primary'
                   }`}
                   onClick={() => {
                     setActiveIndex(idx);
@@ -2479,11 +2479,11 @@ export function SshTerminalPanel() {
                   }}
                 >
                   <div className="flex items-center gap-2 truncate">
-                    {item.type === 'command' && <TermIcon size={11} className={`${idx === activeIndex ? 'text-slate-200' : 'text-slate-400'} shrink-0`} />}
-                    {item.type === 'folder' && <FolderIcon size={11} className={`${idx === activeIndex ? 'text-slate-200' : 'text-slate-400'} shrink-0`} />}
-                    {item.type === 'file' && <FileIcon size={11} className={`${idx === activeIndex ? 'text-slate-200' : 'text-slate-400'} shrink-0`} />}
+                    {item.type === 'command' && <TermIcon size={11} className={`${idx === activeIndex ? 'text-text-primary' : 'text-slate-400'} shrink-0`} />}
+                    {item.type === 'folder' && <FolderIcon size={11} className={`${idx === activeIndex ? 'text-text-primary' : 'text-slate-400'} shrink-0`} />}
+                    {item.type === 'file' && <FileIcon size={11} className={`${idx === activeIndex ? 'text-text-primary' : 'text-slate-400'} shrink-0`} />}
                     <span className={`font-mono truncate ${
-                      idx === activeIndex ? 'text-white font-semibold' : 'text-slate-200'
+                      idx === activeIndex ? 'text-text-primary font-semibold' : 'text-text-primary'
                     }`}>
                       {renderHighlightedValue(item.value, getQueryWord())}
                     </span>
@@ -2504,7 +2504,7 @@ export function SshTerminalPanel() {
         {/* Dynamic Resize Divider Drag-handle */}
         {showMacroPanel && (
           <div 
-            className="w-[5px] h-full cursor-col-resize hover:bg-[#00b857] active:bg-[#00b857] bg-slate-800/60 hover:opacity-100 opacity-80 transition-all shrink-0 flex items-center justify-center"
+            className="w-[5px] h-full cursor-col-resize hover:bg-[#00b857] active:bg-[#00b857] bg-surface-hover/60 hover:opacity-100 opacity-80 transition-all shrink-0 flex items-center justify-center"
             onMouseDown={handleResizeMouseDown}
           />
         )}
@@ -2513,18 +2513,18 @@ export function SshTerminalPanel() {
         {showMacroPanel && (
           <div 
             style={{ width: sidebarWidth }}
-            className="border-l border-slate-800/80 bg-[#00121a] flex flex-col h-full shrink-0 select-none"
+            className="border-l border-border/80 bg-surface-0 flex flex-col h-full shrink-0 select-none"
           >
             {/* Tab Selector Headers */}
-            <div className="flex border-b border-slate-800/80">
+            <div className="flex border-b border-border/80">
               <button
                 onClick={() => {
                   setSidebarTab('macros');
                 }}
                 className={`flex-1 py-2 text-[11px] font-extrabold uppercase tracking-wider text-center cursor-pointer border-none bg-transparent transition-all ${
                   sidebarTab === 'macros' 
-                    ? 'text-[#00b857] border-b-2 border-[#00b857] bg-[#001721]' 
-                    : 'text-slate-500 hover:text-slate-350'
+                    ? 'text-[#00b857] border-b-2 border-[#00b857] bg-surface-1' 
+                    : 'text-slate-500 hover:text-text-secondary'
                 }`}
               >
                 Macros
@@ -2535,8 +2535,8 @@ export function SshTerminalPanel() {
                 }}
                 className={`flex-1 py-2 text-[11px] font-extrabold uppercase tracking-wider text-center cursor-pointer border-none bg-transparent transition-all ${
                   sidebarTab === 'history' 
-                    ? 'text-[#00b857] border-b-2 border-[#00b857] bg-[#001721]' 
-                    : 'text-slate-500 hover:text-slate-350'
+                    ? 'text-[#00b857] border-b-2 border-[#00b857] bg-surface-1' 
+                    : 'text-slate-500 hover:text-text-secondary'
                 }`}
               >
                 History
@@ -2546,12 +2546,12 @@ export function SshTerminalPanel() {
             {/* Panel Content */}
             {sidebarTab === 'macros' ? (
               /* Run macros list view */
-              <div className="flex-1 flex flex-col min-h-0 bg-[#00121a]">
-                <div className="px-3.5 py-2.5 border-b border-slate-800/80 text-[11px] font-extrabold uppercase text-slate-400 tracking-wider flex items-center justify-between">
+              <div className="flex-1 flex flex-col min-h-0 bg-surface-0">
+                <div className="px-3.5 py-2.5 border-b border-border/80 text-[11px] font-extrabold uppercase text-slate-400 tracking-wider flex items-center justify-between">
                   <span>Quick Macros</span>
                   <button
                     onClick={() => useFileSystemStore.getState().addSshMacroEditorTab('', 'New Macro')}
-                    className="p-1 rounded hover:bg-slate-800 text-slate-500 hover:text-white border-none bg-transparent cursor-pointer flex items-center justify-center transition-all"
+                    className="p-1 rounded hover:bg-surface-hover text-slate-500 hover:text-white border-none bg-transparent cursor-pointer flex items-center justify-center transition-all"
                     title="Create new macro in Code Editor Tab"
                   >
                     <Plus size={12} />
@@ -2578,7 +2578,7 @@ export function SshTerminalPanel() {
                                   macro: m
                                 });
                               }}
-                              className="w-full text-left px-2 py-1.5 bg-[#001e2b] hover:bg-[#00b857]/10 border border-slate-800 hover:border-[#00b857]/30 rounded-lg text-slate-350 hover:text-[#00b857] transition-all font-semibold text-[11px] truncate cursor-pointer flex items-center gap-1 group relative"
+                              className="w-full text-left px-2 py-1.5 bg-surface-1 hover:bg-[#00b857]/10 border border-border hover:border-[#00b857]/30 rounded-lg text-text-secondary hover:text-[#00b857] transition-all font-semibold text-[11px] truncate cursor-pointer flex items-center gap-1 group relative"
                               title={`Click to run, right-click to edit/delete: ${m.command}`}
                             >
                               <Play size={7} className="text-slate-400 group-hover:text-[#00b857]" />
@@ -2593,15 +2593,15 @@ export function SshTerminalPanel() {
               </div>
             ) : (
               /* History view */
-              <div className="flex-1 flex flex-col min-h-0 bg-[#00121a]">
-                <div className="px-3.5 py-2.5 border-b border-slate-800/80 text-[11px] font-extrabold uppercase text-slate-400 tracking-wider flex items-center justify-between">
+              <div className="flex-1 flex flex-col min-h-0 bg-surface-0">
+                <div className="px-3.5 py-2.5 border-b border-border/80 text-[11px] font-extrabold uppercase text-slate-400 tracking-wider flex items-center justify-between">
                   <span>Command History</span>
                   <button
                     onClick={() => {
                       setCommandHistory([]);
                       localStorage.removeItem('filepilot_ssh_history');
                     }}
-                    className="p-1 rounded hover:bg-slate-800 text-slate-500 hover:text-red-400 border-none bg-transparent cursor-pointer"
+                    className="p-1 rounded hover:bg-surface-hover text-slate-500 hover:text-red-400 border-none bg-transparent cursor-pointer"
                     title="Clear history"
                   >
                     <Trash2 size={11} />
@@ -2617,10 +2617,10 @@ export function SshTerminalPanel() {
                       </span>
                       <div className="flex flex-col gap-1">
                         {pinnedCommands.map((cmd, idx) => (
-                          <div key={`pinned-${idx}`} className="w-full bg-[#001e2b]/60 border border-amber-900/35 hover:border-[#00b857]/30 rounded-lg text-slate-350 hover:text-[#00b857] transition-all font-mono text-[11px] truncate flex items-center justify-between group pl-2.5 pr-1.5 py-1">
+                          <div key={`pinned-${idx}`} className="w-full bg-surface-1/60 border border-amber-900/35 hover:border-[#00b857]/30 rounded-lg text-text-secondary hover:text-[#00b857] transition-all font-mono text-[11px] truncate flex items-center justify-between group pl-2.5 pr-1.5 py-1">
                             <button
                               onClick={() => setConfirmCommand(cmd)}
-                              className="flex items-center gap-1.5 min-w-0 flex-1 truncate text-left border-none bg-transparent cursor-pointer text-slate-300 hover:text-[#00b857]"
+                              className="flex items-center gap-1.5 min-w-0 flex-1 truncate text-left border-none bg-transparent cursor-pointer text-text-secondary hover:text-[#00b857]"
                               title={`Click to execute: ${cmd}`}
                             >
                               <Play size={7} className="text-amber-500 group-hover:text-[#00b857]" />
@@ -2628,7 +2628,7 @@ export function SshTerminalPanel() {
                             </button>
                             <button
                               onClick={() => togglePinCommand(cmd)}
-                              className="p-0.5 rounded hover:bg-slate-800 text-amber-500 hover:text-amber-400 border-none bg-transparent cursor-pointer shrink-0 ml-1 opacity-80 group-hover:opacity-100 transition-opacity"
+                              className="p-0.5 rounded hover:bg-surface-hover text-amber-500 hover:text-amber-400 border-none bg-transparent cursor-pointer shrink-0 ml-1 opacity-80 group-hover:opacity-100 transition-opacity"
                               title="Unpin Command"
                             >
                               <PinOff size={10} />
@@ -2653,11 +2653,11 @@ export function SshTerminalPanel() {
                           return (
                             <div
                               key={idx}
-                              className="w-full bg-[#001e2b]/50 hover:bg-[#00b857]/10 border border-slate-800/50 hover:border-[#00b857]/30 rounded-lg text-slate-350 hover:text-[#00b857] transition-all font-mono text-[11px] truncate flex items-center justify-between group pl-2.5 pr-1.5 py-1"
+                              className="w-full bg-surface-1/50 hover:bg-[#00b857]/10 border border-border/50 hover:border-[#00b857]/30 rounded-lg text-text-secondary hover:text-[#00b857] transition-all font-mono text-[11px] truncate flex items-center justify-between group pl-2.5 pr-1.5 py-1"
                             >
                               <button
                                 onClick={() => setConfirmCommand(item.command)}
-                                className="flex items-center gap-1.5 min-w-0 flex-1 truncate text-left border-none bg-transparent cursor-pointer text-slate-350 hover:text-[#00b857]"
+                                className="flex items-center gap-1.5 min-w-0 flex-1 truncate text-left border-none bg-transparent cursor-pointer text-text-secondary hover:text-[#00b857]"
                                 title={`Click to execute: ${item.command}`}
                               >
                                 <Play size={7} className="text-slate-400 group-hover:text-[#00b857]" />
@@ -2693,7 +2693,7 @@ export function SshTerminalPanel() {
       {/* Custom Context Menu for Sidebar Macros */}
       {macroContextMenu && (
         <div 
-          className="fixed z-50 bg-[#001721] border border-slate-800 rounded-md shadow-[0_4px_25px_rgba(0,0,0,0.5)] py-1 w-32 font-sans select-none text-[11px]"
+          className="fixed z-50 bg-surface-1 border border-border rounded-md shadow-[0_4px_25px_rgba(0,0,0,0.5)] py-1 w-32 font-sans select-none text-[11px]"
           style={{ top: macroContextMenu.y, left: macroContextMenu.x }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -2702,7 +2702,7 @@ export function SshTerminalPanel() {
               setConfirmCommand(macroContextMenu.macro.command);
               setMacroContextMenu(null);
             }}
-            className="w-full text-left px-3 py-1.5 hover:bg-[#00b857]/15 hover:text-[#00b857] text-slate-200 border-none bg-transparent cursor-pointer transition-all flex items-center gap-1.5"
+            className="w-full text-left px-3 py-1.5 hover:bg-[#00b857]/15 hover:text-[#00b857] text-text-primary border-none bg-transparent cursor-pointer transition-all flex items-center gap-1.5"
           >
             <Play size={10} /> Run Macro
           </button>
@@ -2711,7 +2711,7 @@ export function SshTerminalPanel() {
               useFileSystemStore.getState().addSshMacroEditorTab(macroContextMenu.macro.id || '', macroContextMenu.macro.label);
               setMacroContextMenu(null);
             }}
-            className="w-full text-left px-3 py-1.5 hover:bg-[#00b857]/15 hover:text-[#00b857] text-slate-200 border-none bg-transparent cursor-pointer transition-all flex items-center gap-1.5"
+            className="w-full text-left px-3 py-1.5 hover:bg-[#00b857]/15 hover:text-[#00b857] text-text-primary border-none bg-transparent cursor-pointer transition-all flex items-center gap-1.5"
           >
             <FileCode size={10} /> Edit Macro
           </button>
@@ -2720,11 +2720,11 @@ export function SshTerminalPanel() {
               handleDuplicateMacro(macroContextMenu.macro);
               setMacroContextMenu(null);
             }}
-            className="w-full text-left px-3 py-1.5 hover:bg-[#00b857]/15 hover:text-[#00b857] text-slate-200 border-none bg-transparent cursor-pointer transition-all flex items-center gap-1.5"
+            className="w-full text-left px-3 py-1.5 hover:bg-[#00b857]/15 hover:text-[#00b857] text-text-primary border-none bg-transparent cursor-pointer transition-all flex items-center gap-1.5"
           >
             <Plus size={10} /> Duplicate
           </button>
-          <div className="border-t border-slate-800/80 my-1" />
+          <div className="border-t border-border/80 my-1" />
           <button
             onClick={() => {
               handleDeleteMacroById(macroContextMenu.macro.id);
@@ -2740,8 +2740,8 @@ export function SshTerminalPanel() {
       {/* Interactive Command Execution Confirmation Dialog */}
       {confirmCommand && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 select-none">
-          <div className="bg-[#001721] border border-slate-800 rounded-lg max-w-sm w-full p-4 shadow-2xl animate-scale-in">
-            <h4 className="text-[11px] font-black uppercase tracking-wider text-white mb-2 flex items-center gap-1.5">
+          <div className="bg-surface-1 border border-border rounded-lg max-w-sm w-full p-4 shadow-2xl animate-scale-in">
+            <h4 className="text-[11px] font-black uppercase tracking-wider text-text-primary mb-2 flex items-center gap-1.5">
               <Sliders size={13} className="text-[#00b857]" /> Confirm Command Execution
             </h4>
             
@@ -2756,14 +2756,14 @@ export function SshTerminalPanel() {
             <p className="text-[11px] text-slate-450 mb-2 leading-relaxed">Are you sure you want to run this command on the remote server?</p>
             
             {/* Command box */}
-            <div className="bg-[#001017] border border-slate-800/85 rounded p-2.5 mb-4 max-h-24 overflow-y-auto font-mono text-[11px] text-slate-200 whitespace-pre-wrap break-all border-l-2 border-l-[#00b857] scrollbar-thin">
+            <div className="bg-surface-0 border border-border/85 rounded p-2.5 mb-4 max-h-24 overflow-y-auto font-mono text-[11px] text-text-primary whitespace-pre-wrap break-all border-l-2 border-l-[#00b857] scrollbar-thin">
               {confirmCommand}
             </div>
             
             <div className="flex gap-2 justify-end">
               <button
                 onClick={() => setConfirmCommand(null)}
-                className="px-3 py-1.5 bg-[#001017] hover:bg-slate-800 text-slate-400 hover:text-white text-[11px] font-bold rounded-lg cursor-pointer border border-slate-800/80 uppercase transition-all"
+                className="px-3 py-1.5 bg-surface-0 hover:bg-surface-hover text-slate-400 hover:text-text-primary text-[11px] font-bold rounded-lg cursor-pointer border border-border/80 uppercase transition-all"
               >
                 Cancel
               </button>

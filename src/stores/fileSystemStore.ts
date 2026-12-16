@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { RemoteEntry } from '../types/file';
 import * as api from '../lib/tauri-api';
 import { useConnectionStore } from './connectionStore';
+import { rememberLastFolder } from '../lib/connectionMeta';
 
 export interface FileSystemTab {
   id: string;
@@ -119,7 +120,7 @@ export async function initDefaultLocalPath(): Promise<string> {
   try {
     const { homeDir } = await import('@tauri-apps/api/path');
     const home = await homeDir();
-    if (home) homeFolder = home;
+    if (typeof home === 'string' && home) homeFolder = home;
   } catch {
     // Browser preview or no permission: keep the root.
   }
@@ -634,6 +635,9 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       if (listingSeq.get(`${tabId}:remote`) !== seq) return; // superseded
       const newPath = result.resolved_path;
       set((state) => updateTab(state, tabId, { remotePath: newPath, remoteEntries: result.entries, remoteLoading: false }));
+      // For "open where I left off".
+      const profileId = useConnectionStore.getState().sessions[connectionId]?.profileId;
+      if (profileId) rememberLastFolder(profileId, newPath);
 
       // Synchronized browsing trigger
       if (!skipSync && get().synchronizedBrowsing && get().activeTabId === tabId) {
