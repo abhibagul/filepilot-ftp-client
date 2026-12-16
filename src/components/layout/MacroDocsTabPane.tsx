@@ -41,9 +41,14 @@ export function MacroDocsTabPane() {
               <b>Your Computer (Local):</b> Use the word <code className="bg-surface-2 border border-border text-text-primary px-1 py-0.5 rounded font-semibold">null</code> (no quotes).
             </li>
             <li>
-              <b>A saved connection:</b> connect it by name and use what you get back:{' '}
-              <code className="bg-surface-2 border border-border text-text-primary px-1 py-0.5 rounded font-semibold">const server = await fp.connect('My server');</code>{' '}
-              (it reuses the connection if it is already open). <code className="bg-surface-2 border border-border text-text-primary px-1 py-0.5 rounded font-semibold">fp.connections()</code> lists the open ones.
+              <b>A saved connection:</b> its name, in quotes, e.g.{' '}
+              <code className="bg-surface-2 border border-border text-text-primary px-1 py-0.5 rounded font-semibold">await fp.list('My server', '/var/www')</code>.
+              FilePilot connects when needed and reuses the connection if it is already open. A wrong name stops with the list of
+              your saved connections.
+            </li>
+            <li>
+              <b>Try it safely:</b> <b>Test run</b> shows what the script would copy, delete or change, without doing it. A run
+              where a step failed ends with “Finished with problems”, also if the script caught the error.
             </li>
           </ul>
         </div>

@@ -89,7 +89,7 @@ export function PluginDocsTabPane() {
                 <div className="p-4 bg-[#e6f8ee] border border-[#a3e9c5] rounded-xl space-y-1">
                   <h4 className="text-xs font-bold text-text-primary uppercase">💡 Developer Quicktip</h4>
                   <p className="text-xs text-text-primary leading-relaxed">
-                    Use our built-in <b>Mock Vault</b> plugin located at <code className="bg-white/60 px-1 py-0.5 rounded font-mono font-bold text-[#00b857]">plugins/mock-vault</code> in the workspace as a template to jumpstart your development.
+                    Start from the complete example in <b>8. Full Boilerplate Script</b>: copy it into a folder with a <code className="bg-surface-1 border border-border px-1 py-0.5 rounded font-mono font-bold">manifest.json</code>, then install that folder from Settings → Plugins.
                   </p>
                 </div>
               </div>

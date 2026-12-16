@@ -1,9 +1,12 @@
 import { useState, useEffect, useRef } from 'react';
 import Editor from '../../lib/monacoEditor';
 import { useThemeStore } from '../../stores/themeStore';
-import { Play, Save, FileCode, Terminal, HelpCircle, Columns, Rows, Square } from 'lucide-react';
+import { Play, Save, FileCode, Terminal, HelpCircle, Columns, Rows, Square, FlaskConical } from 'lucide-react';
 import { useMacroStore, MacroScript } from '../../stores/macroStore';
-import { runMacroInSandbox, stopAllScripts } from '../../lib/macroSandbox';
+import { runMacroInSandbox, stopAllScripts, describeRun, type RunResult } from '../../lib/macroSandbox';
+import { FP_API, fpTypeDeclarations, signature } from '../../lib/fpApi';
+import { EVENT_FIELDS } from '../../stores/automationStore';
+import { useConnectionStore } from '../../stores/connectionStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { SplitPane } from './SplitPane';
 import { useToastStore } from '../../stores/toastStore';
@@ -53,6 +56,19 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
       completionsRef.current.dispose();
     }
 
+    // Types of `fp`, for hover help and checking (shared by every script tab).
+    if (!(window as any).__fpTypesAdded) {
+      (window as any).__fpTypesAdded = true;
+      const js = monaco.languages.typescript?.javascriptDefaults;
+      js?.addExtraLib(fpTypeDeclarations(EVENT_FIELDS), 'ts:filepilot-fp.d.ts');
+      // A script runs inside an async function: top-level await and return
+      // are fine.
+      js?.setDiagnosticsOptions({
+        ...js.getDiagnosticsOptions(),
+        diagnosticCodesToIgnore: [1108, 1375, 1378, 1431],
+      });
+    }
+
     completionsRef.current = monaco.languages.registerCompletionItemProvider('javascript', {
       triggerCharacters: ['.'],
       provideCompletionItems: (model: any, position: any) => {
@@ -67,83 +83,25 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
         // Check if it ends with "fp."
         const isFpDot = textUntilPosition.endsWith('fp.');
 
-        const suggestions = [
-          {
-            label: 'list',
-            kind: monaco.languages.CompletionItemKind.Method,
-            insertText: 'list(${1:connectionId}, "${2:path}")',
-            insertTextRules: monaco.languages.CompletionItemInsertRule.InsertAsSnippet,
-            documentation: 'Lists all files and directories at the specified path.\nReturns an array of file entry objects.',
-            detail: 'fp.list(connId, path)'
-          },
-          {
-            label: 'copy',
-            kind: monaco.languages.CompletionItemKind.Method,
-            insertText: 'copy(${1:srcConnId}, "${2:srcPath}", ${3:destConnId}, "${4:destPath}")',
-            insertTextRules: monaco.languages.CompletionItemInsertRule.InsertAsSnippet,
-            documentation: "Copies a file or folder recursively using FilePilot's multi-cloud pipeline engine.",
-            detail: 'fp.copy(srcC, srcP, destC, destP)'
-          },
-          {
-            label: 'move',
-            kind: monaco.languages.CompletionItemKind.Method,
-            insertText: 'move(${1:srcConnId}, "${2:srcPath}", ${3:destConnId}, "${4:destPath}")',
-            insertTextRules: monaco.languages.CompletionItemInsertRule.InsertAsSnippet,
-            documentation: 'Moves a file or folder recursively (copies then deletes source).',
-            detail: 'fp.move(srcC, srcP, destC, destP)'
-          },
-          {
-            label: 'rename',
-            kind: monaco.languages.CompletionItemKind.Method,
-            insertText: 'rename(${1:connId}, "${2:oldPath}", "${3:newName}")',
-            insertTextRules: monaco.languages.CompletionItemInsertRule.InsertAsSnippet,
-            documentation: 'Renames a file or folder.',
-            detail: 'fp.rename(connId, oldPath, newName)'
-          },
-          {
-            label: 'delete',
-            kind: monaco.languages.CompletionItemKind.Method,
-            insertText: 'delete(${1:connId}, "${2:path}")',
-            insertTextRules: monaco.languages.CompletionItemInsertRule.InsertAsSnippet,
-            documentation: 'Deletes a file or directory recursively.',
-            detail: 'fp.delete(connId, path)'
-          },
-          {
-            label: 'notify',
-            kind: monaco.languages.CompletionItemKind.Method,
-            insertText: 'notify("${1:webhookUrl}", "${2:message}")',
-            insertTextRules: monaco.languages.CompletionItemInsertRule.InsertAsSnippet,
-            documentation: 'Fires a POST request payload to a Discord or Slack Webhook to alert system channels.',
-            detail: 'fp.notify(webhookUrl, message)'
-          },
-          {
-            label: 'log',
-            kind: monaco.languages.CompletionItemKind.Method,
-            insertText: 'log("${1:message}")',
-            insertTextRules: monaco.languages.CompletionItemInsertRule.InsertAsSnippet,
-            documentation: 'Appends a log line to the live terminal stdout stream.',
-            detail: 'fp.log(message)'
-          },
-          {
-            label: 'sleep',
-            kind: monaco.languages.CompletionItemKind.Method,
-            insertText: 'sleep(${1:milliseconds})',
-            insertTextRules: monaco.languages.CompletionItemInsertRule.InsertAsSnippet,
-            documentation: 'Pause script execution flow for the given duration.',
-            detail: 'fp.sleep(ms)'
-          }
-        ];
+        const suggestions = FP_API.map((c) => ({
+          label: c.name,
+          kind: monaco.languages.CompletionItemKind.Method,
+          insertText: `${c.name}(${c.params.map((p, n) => `\${${n + 1}:${p.name.replace('...', '')}}`).join(', ')})`,
+          insertTextRules: monaco.languages.CompletionItemInsertRule.InsertAsSnippet,
+          documentation: { value: `${c.description}\n\n\`\`\`js\n${c.example}\n\`\`\`` },
+          detail: signature(c),
+        }));
 
-        // If they typed "fp.", return just the methods (e.g. "list", "copy") to insert after the dot
+        // After "fp." the types above already suggest the calls, with help.
         if (isFpDot) {
-          return { suggestions };
+          return { suggestions: [] };
         }
 
         // If they didn't type "fp." yet, suggest the full "fp.list", "fp.copy" etc.
-        const fullSuggestions = suggestions.map(s => ({
+        const fullSuggestions = suggestions.map((s, n) => ({
           ...s,
           label: `fp.${s.label}`,
-          insertText: `await fp.${s.insertText}`
+          insertText: `${FP_API[n].sync ? '' : 'await '}fp.${s.insertText}`
         }));
 
         // Also suggest "fp" as a standalone object
@@ -184,7 +142,11 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
         const fs = useFileSystemStore.getState();
         const currentTab = fs.tabs.find(t => t.id === fs.activeTabId);
         const rawId = data.pane === 'remote' ? currentTab?.connectionId : fs.leftConnectionId;
-        const connId = rawId ? `'${rawId}'` : 'null';
+        // Scripts name connections, as ids change every time one is opened.
+        const cs = useConnectionStore.getState();
+        const session = rawId ? cs.sessions[rawId] : undefined;
+        const name = cs.profiles.find((p) => p.id === session?.profileId)?.name;
+        const connId = rawId ? JSON.stringify(name ?? rawId) : 'null';
         
         if (isDir) {
           insertText = `await fp.list(${connId}, ${path})`;
@@ -239,15 +201,16 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
     consoleBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [logs]);
 
-  const handleRun = async () => {
+  const handleRun = async (testRun = false) => {
     if (isRunning) return;
     setRunning(true);
-    addLog('--- Starting execution ---');
+    addLog(testRun ? '--- Test run: nothing is changed ---' : '--- Starting ---');
     try {
-      await runMacroInSandbox(code);
-      addLog('--- Execution finished successfully ---');
+      const result: RunResult = await runMacroInSandbox(code, { testRun });
+      const line = describeRun(result);
+      addLog(result.problems.length ? `⚠️ --- ${line} ---` : `✅ --- ${line} ---`);
     } catch (err: any) {
-      addLog(`❌ Execution crashed: ${err.message || err}`);
+      addLog(`❌ --- ${describeRun(undefined, err)} ---`);
     } finally {
       setRunning(false);
     }
@@ -368,10 +331,10 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
           </div>
 
           {/* Run bar */}
-          <div className="p-3 border-t border-border bg-surface-0/40 flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+          <div className="p-3 border-t border-border bg-surface-0/40 flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 min-w-0">
               <HelpCircle size={12} className="text-cyan-405" />
-              <span>Uses global variable <code>fp</code> (e.g. <code>await fp.list(null, '/')</code>).</span>
+              <span>Use <code>fp</code> with your connections' names, e.g. <code>await fp.list('My server', '/')</code>; <code>null</code> is this computer.</span>
             </div>
             {isRunning ? (
               <button
@@ -385,13 +348,25 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
                 <span>Stop</span>
               </button>
             ) : (
-              <button
-                onClick={handleRun}
-                className="px-4 py-1.5 rounded-lg font-bold border-none cursor-pointer flex items-center gap-1.5 transition-all text-xs bg-[#00b857] text-white hover:bg-[#00a34b]"
-              >
-                <Play size={12} />
-                <span>Run Script</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={() => handleRun(true)}
+                  title="Shows what the script would copy, delete or change, without doing it"
+                  className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer flex items-center gap-1.5 text-xs bg-surface-1 border border-border text-text-primary hover:bg-surface-hover"
+                >
+                  <FlaskConical size={12} aria-hidden />
+                  <span>Test run</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRun()}
+                  className="px-4 py-1.5 rounded-lg font-bold border-none cursor-pointer flex items-center gap-1.5 transition-all text-xs bg-[#00b857] text-white hover:bg-[#00a34b]"
+                >
+                  <Play size={12} aria-hidden />
+                  <span>Run Script</span>
+                </button>
+              </div>
             )}
           </div>
         </div>

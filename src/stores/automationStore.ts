@@ -5,7 +5,7 @@
  */
 import { create } from 'zustand';
 import { listen } from '@tauri-apps/api/event';
-import { runMacroInSandbox, type AutomationContext } from '../lib/macroSandbox';
+import { runMacroInSandbox, describeRun, type AutomationContext } from '../lib/macroSandbox';
 import { useMacroStore } from './macroStore';
 import { useAlertStore } from './alertStore';
 import { useConnectionStore } from './connectionStore';
@@ -148,14 +148,16 @@ async function runRule(rule: AutomationRule, event: AutomationContext): Promise<
       const script = useMacroStore.getState().scripts.find((s) => s.id === a.scriptId);
       if (!script) throw new Error('The script of this automation was deleted');
       const lines: string[] = [];
-      await runMacroInSandbox(script.code, {
+      const result = await runMacroInSandbox(script.code, {
         event,
         onLog: (line) => {
           lines.push(line);
           useMacroStore.getState().addLog(`[${rule.name}] ${line}`);
         },
       });
-      recordRun(rule, true, lines.length ? lines[lines.length - 1] : `Ran “${script.name}”`);
+      // A failed call counts even if the script caught it.
+      const ok = result.problems.length === 0;
+      recordRun(rule, ok, ok ? (lines.length ? lines[lines.length - 1] : `Ran “${script.name}”`) : describeRun(result));
     } else if (a.type === 'notify') {
       const text = fillTemplate(a.message || rule.name, event);
       useAlertStore.getState().addAlert(text, event.type === 'transfer_failed' ? 'error' : 'info');
