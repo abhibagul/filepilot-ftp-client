@@ -7,7 +7,7 @@ import { usePluginStore } from '../../stores/pluginStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useToastStore } from '../../stores/toastStore';
 import { getSetting, saveSetting } from '../../lib/tauri-api';
-import { PERMISSION_LABELS, type PluginPermission } from '../../lib/pluginHost';
+import { PERMISSION_TEXT, type Permission } from '../../lib/pluginContributions';
 
 /** One entry of the catalogue (registry.json in the plugins repository). */
 interface CatalogPlugin {
@@ -23,7 +23,7 @@ interface CatalogPlugin {
   /** Reviewed by the FilePilot maintainers. */
   verified?: boolean;
   min_app_version?: string;
-  /** Extra abilities the plugin asks for (see PERMISSION_LABELS). */
+  /** Extra abilities the plugin asks for (see PERMISSION_TEXT). */
   permissions?: string[];
 }
 
@@ -103,7 +103,7 @@ export function PluginMarketplace() {
         'It runs isolated from the rest of FilePilot: it cannot see your saved connections, passwords or files, only what you open through it.',
         `It asks for: ${
           (p.permissions ?? []).length
-            ? (p.permissions ?? []).map((x) => PERMISSION_LABELS[x as PluginPermission] ?? x).join(', ')
+            ? (p.permissions ?? []).map((x) => PERMISSION_TEXT[x as Permission]?.title ?? x).join(', ')
             : 'nothing extra (no internet access)'
         }.`,
       ].join('\n\n')

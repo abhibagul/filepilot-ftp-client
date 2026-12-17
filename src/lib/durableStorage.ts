@@ -23,6 +23,7 @@ export const DURABLE_KEYS = [
   'filepilot_workflow_schedule',
   'filepilot_workflows_moved',
   'filepilot_automations_moved',
+  'filepilot_dev_plugins',
 ] as const;
 
 export type DurableKey = (typeof DURABLE_KEYS)[number];

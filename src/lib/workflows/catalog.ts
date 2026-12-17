@@ -8,7 +8,7 @@ import { wildcardToRegExp } from '../automationRules';
 import { allVars, itemVars } from './tokens';
 import type { Location, Step, StepResult, StepStatus, Workflow, WorkflowRun } from './types';
 
-export type StepGroup = 'Files' | 'Find' | 'Logic' | 'Server' | 'Messages' | 'Advanced';
+export type StepGroup = 'Files' | 'Find' | 'Logic' | 'Server' | 'Messages' | 'Advanced' | 'Plugins';
 
 export const STEP_GROUPS: { id: StepGroup; label: string; description: string }[] = [
   { id: 'Files', label: 'Files', description: 'Copy, sync, move, rename, delete, pack' },
@@ -17,6 +17,7 @@ export const STEP_GROUPS: { id: StepGroup; label: string; description: string }[
   { id: 'Server', label: 'Server and web', description: 'Commands over SSH, web addresses' },
   { id: 'Messages', label: 'Tell me', description: 'Notifications and chat messages' },
   { id: 'Advanced', label: 'Advanced', description: 'Your own JavaScript' },
+  { id: 'Plugins', label: 'From plugins', description: 'Steps your installed plugins add' },
 ];
 
 // ── Fields ────────────────────────────────────────────────────────────────
@@ -871,6 +872,11 @@ const BY_KIND = new Map(STEPS.map((s) => [s.kind, s]));
 /** Steps from plugins (stage 5) are added here. */
 export function registerStep(def: StepDef) {
   BY_KIND.set(def.kind, def);
+}
+
+/** Drop steps (e.g. those of plugins being reloaded). */
+export function unregisterSteps(match: (kind: string) => boolean) {
+  for (const kind of Array.from(BY_KIND.keys())) if (match(kind)) BY_KIND.delete(kind);
 }
 
 export function stepDef(kind: string): StepDef | undefined {

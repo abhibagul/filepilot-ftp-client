@@ -10,18 +10,22 @@
 // Plugin code is placed in the worker's own script (no eval), so it also runs
 // under the app's content security policy.
 
-export type PluginPermission = 'network';
+import {
+  contributionAbilities,
+  declaredPermissions,
+  PERMISSION_TEXT,
+  type Contributions,
+} from './pluginContributions';
 
-export const PERMISSION_LABELS: Record<PluginPermission, string> = {
-  network: 'Connect to the internet',
-};
+export { PERMISSION_TEXT, declaredPermissions };
 
 export interface PluginHostManifest {
   id: string;
   name: string;
   permissions?: string[];
-  protocol?: { scheme: string; name: string };
+  protocol?: { scheme: string; name?: string };
   panels?: Array<{ id: string; title: string; icon?: string }>;
+  contributes?: Contributions;
 }
 
 /** Messages a plugin sends that the app acts on. */
@@ -30,6 +34,8 @@ export interface PluginHostEvents {
   onRegisterPanel(id: string, title: string, icon?: string): void;
   onRegisterSetting(key: string, label: string, type: string, defaultValue: unknown): void;
   onRefreshPanel(id: string): void;
+  /** A step, command or preview of the manifest got its code. */
+  onRegisterContribution(kind: 'step' | 'command' | 'preview', id: string): void;
   onLog(level: string, message: string): void;
   /** A call the plugin waits on (settings, notifications, pushing file data). */
   onCall(method: string, args: unknown[]): Promise<unknown>;
@@ -76,6 +82,23 @@ function __call(method, args) {
 
 let __protocol = null;
 const __panels = new Map();
+const __steps = new Map();
+const __commands = new Map();
+const __previews = new Map();
+
+// What a step or command may use while it runs; FilePilot checks every call
+// against what it was given (see the guide: permissions).
+function __context(invocation, extra) {
+  const c = (method, args) => __call('ctx', [invocation, method, args]);
+  return Object.freeze(Object.assign({}, extra, {
+    log: (message) => c('log', [__text(message)]),
+    readFile: (path) => c('readFile', [__text(path)]),
+    readText: (path) => c('readText', [__text(path)]),
+    writeFile: (path, data) => c('writeFile', [__text(path), data instanceof Uint8Array ? data : new TextEncoder().encode(__text(data))]),
+    ssh: (command) => c('ssh', [__text(command)]),
+  }));
+}
+const __result = (r) => (r === undefined || r === null ? {} : typeof r === 'string' ? { message: r } : { message: r.message === undefined ? undefined : __text(r.message) });
 const __writeSessions = new Map();
 const __text = (v) => (v === undefined || v === null ? '' : String(v));
 
@@ -94,6 +117,21 @@ const FilePilotAPI = Object.freeze({
     __post({ type: 'registerSetting', key: __text(key), label: __text(options.label || key), settingType: __text(options.type || 'text'), defaultValue: options.default === undefined ? null : options.default });
   },
   refreshPanel(id) { __post({ type: 'refreshPanel', id: __text(id) }); },
+  registerStep(id, handler) {
+    if (typeof handler !== 'function') throw new Error('registerStep needs a function');
+    __steps.set(__text(id), handler);
+    __post({ type: 'registerContribution', kind: 'step', id: __text(id) });
+  },
+  registerCommand(id, handler) {
+    if (typeof handler !== 'function') throw new Error('registerCommand needs a function');
+    __commands.set(__text(id), handler);
+    __post({ type: 'registerContribution', kind: 'command', id: __text(id) });
+  },
+  registerPreview(id, handler) {
+    if (typeof handler !== 'function') throw new Error('registerPreview needs a function');
+    __previews.set(__text(id), handler);
+    __post({ type: 'registerContribution', kind: 'preview', id: __text(id) });
+  },
   log(level, message) { __post({ type: 'log', level: __text(level), message: __text(message) }); },
   getSetting(key) { return __call('getSetting', [__text(key)]); },
   saveSetting(key, value) { return __call('saveSetting', [__text(key), __text(value)]); },
@@ -163,6 +201,23 @@ async function __handle(method, p) {
       const r = await panel.onAction(p.action, p.values || {});
       return { rerender: r !== false };
     }
+    case 'step_run': {
+      const step = __steps.get(p.id);
+      if (!step) throw new Error('This plugin has no step ' + p.id);
+      return __result(await step(p.params || {}, __context(p.invocation, { testRun: !!p.testRun })));
+    }
+    case 'command_run': {
+      const command = __commands.get(p.id);
+      if (!command) throw new Error('This plugin has no command ' + p.id);
+      return __result(await command(__context(p.invocation, { files: p.files || [], server: p.server || null })));
+    }
+    case 'preview_render': {
+      const preview = __previews.get(p.id);
+      if (!preview) throw new Error('This plugin has no preview ' + p.id);
+      const html = await preview({ name: __text(p.name), path: __text(p.path), size: p.size || 0, bytes: p.bytes, text: () => new TextDecoder().decode(p.bytes) });
+      if (typeof html !== 'string') throw new Error('A preview must return an HTML string');
+      return html;
+    }
     default: throw new Error('Unsupported method: ' + method);
   }
 }
@@ -199,18 +254,14 @@ export function buildWorkerSource(code: string, permissions: string[]): string {
   );
 }
 
-export function declaredPermissions(manifest: PluginHostManifest): PluginPermission[] {
-  return (manifest.permissions || []).filter((p): p is PluginPermission => p in PERMISSION_LABELS);
-}
-
 /** What an installed plugin is able to do, in plain words. */
 export function describeAbilities(manifest: PluginHostManifest): string[] {
-  const out: string[] = [];
-  if (manifest.protocol) out.push(`Add ${manifest.protocol.name || manifest.protocol.scheme} connections (${manifest.protocol.scheme}://)`);
-  for (const p of manifest.panels || []) out.push(`Add the “${p.title}” panel`);
-  for (const p of declaredPermissions(manifest)) out.push(PERMISSION_LABELS[p]);
-  if (!declaredPermissions(manifest).includes('network')) out.push('No internet access');
-  return out;
+  const perms = declaredPermissions(manifest);
+  return [
+    ...contributionAbilities(manifest),
+    ...perms.map((p) => PERMISSION_TEXT[p].title),
+    ...(perms.includes('network') ? [] : ['No internet access']),
+  ];
 }
 
 /**
@@ -231,6 +282,11 @@ export function startPlugin(
   let dead = false;
 
   const allowedPanels = new Set((manifest.panels || []).map((p) => p.id));
+  const allowed = {
+    step: new Set((manifest.contributes?.steps ?? []).map((s) => s.id)),
+    command: new Set((manifest.contributes?.commands ?? []).map((s) => s.id)),
+    preview: new Set((manifest.contributes?.previews ?? []).map((s) => s.id)),
+  };
   const allowedScheme = manifest.protocol?.scheme;
 
   const runtime: PluginRuntime = {
@@ -300,6 +356,12 @@ export function startPlugin(
         case 'registerSetting':
           if (m.key) events.onRegisterSetting(m.key, m.label, m.settingType, m.defaultValue);
           return;
+        case 'registerContribution': {
+          const kind = m.kind as 'step' | 'command' | 'preview';
+          if (allowed[kind]?.has(m.id)) events.onRegisterContribution(kind, m.id);
+          else events.onLog('error', `Ignored ${kind} "${m.id}": it is not listed in the manifest's "contributes"`);
+          return;
+        }
         case 'refreshPanel':
           if (allowedPanels.has(m.id)) events.onRefreshPanel(m.id);
           return;

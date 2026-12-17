@@ -265,7 +265,14 @@ registry entries with sha256, marked verified):
   test-run in the unit tests against a fake file system; not yet against a
   real SFTP server. Test runs now remember what earlier steps would have made
   (a later step deleting or listing it works as it would for real).
-- [ ] Stage 5, plugin platform.
+- [x] Stage 5, plugin platform. Steps, commands (file menu, palette) and
+  previews; permissions network, files:read, files:write, ssh (SSH asks once
+  per server; production servers ask first); every file and SSH call checked
+  against what the run was given; install-from-folder shows what a plugin
+  adds and may do first; unknown permissions are refused (Rust); developing
+  from a folder with reload on save, "New plugin…" starter, per-plugin log;
+  both guides rewritten. Toolbar commands are not done (menu and palette
+  cover them).
 - [ ] Stage 6, store and first-party plugins.
 
 ## Stages

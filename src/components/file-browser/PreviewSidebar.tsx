@@ -3,6 +3,8 @@ import { X, Loader2, Eye, FileText, Image as ImageIcon, File, Maximize2 } from '
 import type { RemoteEntry } from '../../types/file';
 import * as api from '../../lib/tauri-api';
 import { FilePreviewModal } from './FilePreviewModal';
+import { usePluginStore } from '../../stores/pluginStore';
+import { PluginPreviewBox } from '../plugins/PluginPreviewBox';
 
 interface PreviewSidebarProps {
   entry: RemoteEntry | null;
@@ -18,6 +20,7 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
   
   // High-Res Lightbox Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const previews = usePluginStore((s) => s.registeredPreviews);
 
   const getExtension = (name: string) => name.split('.').pop()?.toLowerCase() || '';
 
@@ -100,10 +103,10 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
     <div className="w-64 border-l border-border bg-surface-2 flex flex-col h-full overflow-hidden select-text text-xs">
       {/* Sidebar Header */}
       <div className="flex items-center justify-between px-3 py-2 bg-surface-3 border-b border-border shrink-0">
-        <span className="font-semibold text-text-primary flex items-center gap-1.5">
-          <Eye size={12} className="text-[#00b857]" />
+        <h2 className="m-0 text-xs font-semibold text-text-primary flex items-center gap-1.5">
+          <Eye size={12} className="text-[#00b857]" aria-hidden />
           <span>File Preview</span>
-        </span>
+        </h2>
         <button aria-label="Close preview"
           onClick={onClose}
           className="p-0.5 rounded hover:bg-surface-hover text-text-muted hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
@@ -113,7 +116,7 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
       </div>
 
       {/* Preview Container */}
-      <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3 min-h-0">
+      <div tabIndex={0} role="region" aria-label={`Preview of ${entry.name}`} className="flex-1 overflow-y-auto p-3 flex flex-col gap-3 min-h-0">
         {/* Visual Preview Box */}
         <div className="relative group bg-surface-3 border border-border/60 flex items-center justify-center p-3 overflow-hidden min-h-[140px] max-h-[220px] shrink-0">
           {loading ? (
@@ -167,9 +170,15 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
           )}
         </div>
 
+        {/* Previews plugins draw for this kind of file */}
+        {!isDirectory &&
+          previews
+            .filter((p) => p.extensions.map((e) => e.toLowerCase().replace(/^\./, '')).includes(ext))
+            .map((p) => <PluginPreviewBox key={`${p.pluginId}/${p.id}`} preview={p} entry={entry} connectionId={connectionId} />)}
+
         {/* Metadata Details */}
         <div className="space-y-2 select-text text-left">
-          <h4 className="font-bold text-text-primary text-[11px] uppercase tracking-wider text-text-muted">Properties</h4>
+          <h3 className="font-bold text-text-primary text-[11px] uppercase tracking-wider text-text-muted">Properties</h3>
           
           <div className="space-y-1.5 font-mono text-[11px] text-text-secondary bg-surface-3/50 p-2 rounded border border-border/40">
             <div>

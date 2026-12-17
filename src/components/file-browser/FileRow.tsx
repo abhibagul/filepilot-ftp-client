@@ -46,8 +46,11 @@ import { productionWarning, guardProduction } from '../../lib/productionGuard';
 import { useExternalEditStore } from '../../stores/externalEditStore';
 import { webUrlFor } from '../../lib/connectionMeta';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { Workflow as WorkflowIcon } from 'lucide-react';
+import { Workflow as WorkflowIcon, Puzzle } from 'lucide-react';
 import { useWorkflowStore } from '../../stores/workflowStore';
+import { usePluginStore } from '../../stores/pluginStore';
+import { commandApplies } from '../../lib/pluginContributions';
+import { runCommandOnFiles } from '../../lib/pluginCommands';
 import { runOnFiles } from '../workflows/WorkflowEditorTabPane';
 import type { Workflow } from '../../lib/workflows/types';
 
@@ -141,6 +144,21 @@ export function FileRow({
   );
   const pinnedItems = useBookmarkStore((s) => s.pinnedItems);
   const allWorkflows = useWorkflowStore((s) => s.workflows);
+  const pluginCommands = usePluginStore((s) => s.registeredCommands);
+  /** The files a menu action is for: the selection if this row is in it, else this row. */
+  const selectedFiles = () => {
+    const fs = useFileSystemStore.getState();
+    const selected = pane === 'local' ? fs.selectedLocalPaths : fs.selectedRemotePaths;
+    const entries = pane === 'local' ? fs.localEntries : fs.remoteEntries;
+    const paths = selected.has(entry.path) && selected.size > 1 ? Array.from(selected) : [entry.path];
+    return paths
+      .map((p) => entries.find((e) => e.path === p) ?? (p === entry.path ? entry : undefined))
+      .filter((e): e is RemoteEntry => !!e && e.path !== 'PARENT_DIR')
+      .map((e) => ({ name: e.name, path: e.path, isDir: e.entry_type === 'directory', size: e.size ?? 0 }));
+  };
+  const menuPluginCommands = menuOpen
+    ? pluginCommands.filter((c) => (c.where ?? ['file-menu']).includes('file-menu') && commandApplies(c, selectedFiles()))
+    : [];
   const fileMenuWorkflows = menuOpen
     ? allWorkflows.filter((w) => w.enabled && w.trigger.type === 'manual' && w.trigger.inFileMenu)
     : NO_WORKFLOWS;
@@ -819,6 +837,23 @@ export function FileRow({
             <Copy size={12} />
             <span>Copy Absolute Path</span>
           </button>
+
+          {menuPluginCommands.map((cmd) => (
+            <button
+              role="menuitem"
+              type="button"
+              key={`${cmd.pluginId}/${cmd.id}`}
+              onClick={() => {
+                setMenuOpen(false);
+                void runCommandOnFiles(cmd.pluginId, cmd.id, cmd.title, selectedFiles(), isLocalFs ? null : connectionId);
+              }}
+              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
+              title={`From the plugin ${cmd.pluginName}`}
+            >
+              <Puzzle size={12} />
+              <span className="truncate">{cmd.title}</span>
+            </button>
+          ))}
 
           {fileMenuWorkflows.map((wf) => (
             <button

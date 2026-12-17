@@ -25,6 +25,7 @@ export const GROUP_COLORS: Record<StepGroup, string> = {
   Server: 'text-blue-500 bg-blue-500/12',
   Messages: 'text-pink-500 bg-pink-500/12',
   Advanced: 'text-slate-400 bg-slate-500/15',
+  Plugins: 'text-teal-500 bg-teal-500/12',
 };
 
 /** Icons the steps name (catalog.ts); plugins' steps get Puzzle. */

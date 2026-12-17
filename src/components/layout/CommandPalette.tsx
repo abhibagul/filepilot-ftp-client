@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { 
   Search, Command, FileCode, HelpCircle, Laptop, Server, HardDrive, 
   Settings, RefreshCw, Sliders, LogOut, Shuffle, ShieldCheck,
-  Play, Workflow as WorkflowIcon,
+  Play, Workflow as WorkflowIcon, Puzzle,
 } from 'lucide-react';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -15,6 +15,9 @@ import { ConnectCancelled } from '../../lib/profilePassword';
 import { isFavorite, recentIds } from '../../lib/connectionMeta';
 import type { ConnectionProfile } from '../../types/connection';
 import { useWorkflowStore } from '../../stores/workflowStore';
+import { usePluginStore } from '../../stores/pluginStore';
+import { activeSelection, runCommandOnFiles } from '../../lib/pluginCommands';
+import { commandApplies } from '../../lib/pluginContributions';
 import { runByHand } from '../workflows/WorkflowEditorTabPane';
 
 interface PaletteItem {
@@ -468,7 +471,26 @@ export function CommandPalette() {
     })),
   ];
 
-  const allCommands = [...staticCommands, ...workflowCommands, ...profileCommands, ...activeConnCommands];
+  // Plugin commands offered in the palette: they act on the selected files.
+  const pluginCommands: PaletteItem[] = usePluginStore
+    .getState()
+    .registeredCommands.filter((c) => c.where?.includes('palette'))
+    .map((c) => ({
+      id: `plugin-${c.pluginId}-${c.id}`,
+      name: c.title,
+      category: `Plugin: ${c.pluginName}`,
+      icon: Puzzle,
+      action: () => {
+        const { files, connectionId } = activeSelection();
+        if (!commandApplies(c, files)) {
+          useToastStore.getState().addToast(`${c.title}: select ${c.files ? `files like ${c.files}` : 'one or more files'} first.`, 'warning');
+          return;
+        }
+        void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId);
+      },
+    }));
+
+  const allCommands = [...staticCommands, ...workflowCommands, ...pluginCommands, ...profileCommands, ...activeConnCommands];
 
   // Resolve files list
   const activeEntries = activePane === 'local' ? localEntries : remoteEntries;

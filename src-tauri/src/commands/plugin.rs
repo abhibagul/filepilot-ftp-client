@@ -219,6 +219,104 @@ pub async fn load_plugin_script(
     fs::read_to_string(script_path).map_err(|e| format!("Failed to read plugin script: {}", e))
 }
 
+/// Permissions a plugin may ask for. Anything else is refused at install:
+/// an unknown permission could be one a newer FilePilot gives meaning to.
+pub const KNOWN_PERMISSIONS: [&str; 4] = ["network", "files:read", "files:write", "ssh"];
+
+fn check_known_permissions(manifest: &Value) -> Result<(), String> {
+    let unknown: Vec<String> = manifest
+        .get("permissions")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| p.as_str())
+                .filter(|p| !KNOWN_PERMISSIONS.contains(p))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "The plugin asks for permissions this version of FilePilot does not know ({}). Update FilePilot first.",
+            unknown.join(", ")
+        ))
+    }
+}
+
+/// A plugin folder's manifest, checked: its id, its entry file inside the
+/// folder, and its permissions. Returns the manifest and the entry's path.
+fn read_plugin_folder(dir: &Path) -> Result<(Value, PathBuf), String> {
+    let manifest_path = dir.join("manifest.json");
+    if !manifest_path.exists() {
+        return Err("The folder has no manifest.json".to_string());
+    }
+    let manifest: Value = serde_json::from_str(
+        &fs::read_to_string(&manifest_path).map_err(|e| format!("Failed to read manifest: {}", e))?,
+    )
+    .map_err(|e| format!("manifest.json is not valid JSON: {}", e))?;
+    let id = manifest
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "manifest.json must contain 'id'".to_string())?;
+    // Same rules as installed plugins' folder names.
+    plugin_dir_for(dir, id)?;
+    check_known_permissions(&manifest)?;
+    let entry = manifest.get("entry").and_then(|v| v.as_str()).unwrap_or("index.js");
+    let script = dir.join(entry);
+    let inside = match (script.canonicalize(), dir.canonicalize()) {
+        (Ok(s), Ok(d)) => s.starts_with(d),
+        _ => false,
+    };
+    if !inside {
+        return Err(format!("The entry file '{}' is missing or outside the plugin folder", entry));
+    }
+    Ok((manifest, script))
+}
+
+/// Choose a plugin folder (to inspect before installing, or to develop).
+#[tauri::command]
+pub async fn pick_plugin_folder() -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Choose a plugin folder (with manifest.json)")
+        .pick_folder()
+        .await
+        .map(|f| f.path().to_string_lossy().to_string())
+}
+
+/// The manifest of a plugin folder, to show what it asks for before installing.
+#[tauri::command]
+pub async fn inspect_plugin_folder(path: String) -> Result<Value, String> {
+    read_plugin_folder(Path::new(&path)).map(|(m, _)| m)
+}
+
+/// A plugin being developed, read straight from its folder (not installed).
+/// `stamp` changes whenever its manifest or entry file changes.
+#[derive(serde::Serialize)]
+pub struct DevPlugin {
+    pub manifest: Value,
+    pub script: String,
+    pub stamp: u64,
+}
+
+#[tauri::command]
+pub async fn read_dev_plugin(path: String) -> Result<DevPlugin, String> {
+    let dir = Path::new(&path);
+    let (manifest, script_path) = read_plugin_folder(dir)?;
+    let mtime = |p: &Path| {
+        fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    };
+    let stamp = mtime(&dir.join("manifest.json")).max(mtime(&script_path));
+    let script = fs::read_to_string(&script_path).map_err(|e| format!("Failed to read plugin script: {}", e))?;
+    Ok(DevPlugin { manifest, script, stamp })
+}
+
 /// Install a plugin from a source directory.
 #[tauri::command]
 pub async fn install_plugin(
@@ -245,6 +343,7 @@ pub async fn install_plugin(
         .get("id")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "manifest.json must contain 'id'".to_string())?;
+    check_known_permissions(&manifest)?;
 
     let plugins_dir = get_plugins_dir(&app_handle)?;
     let dest_dir = plugin_dir_for(&plugins_dir, plugin_id)?;
@@ -573,6 +672,7 @@ pub async fn install_plugin_from_url(
             return Err(format!("The archive contains plugin '{}', not '{}'", id, plugin_id));
         }
         check_permissions(&manifest, permissions.as_deref().unwrap_or(&[]))?;
+        check_known_permissions(&manifest)?;
         let dest_dir = plugin_dir_for(&plugins_dir, id)?;
         // Replace an older version.
         if dest_dir.exists() {
@@ -588,6 +688,28 @@ pub async fn install_plugin_from_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_permissions_are_refused() {
+        assert!(check_known_permissions(&serde_json::json!({ "permissions": ["network", "files:read", "files:write", "ssh"] })).is_ok());
+        let err = check_known_permissions(&serde_json::json!({ "permissions": ["files:read", "everything"] })).unwrap_err();
+        assert!(err.contains("everything"));
+    }
+
+    #[test]
+    fn plugin_folders_are_checked() {
+        let dir = std::env::temp_dir().join(format!("fp-plugin-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(read_plugin_folder(&dir).unwrap_err().contains("manifest.json"));
+        fs::write(dir.join("manifest.json"), r#"{"id":"com.example.x","entry":"../outside.js"}"#).unwrap();
+        assert!(read_plugin_folder(&dir).is_err());
+        fs::write(dir.join("manifest.json"), r#"{"id":"com.example.x","permissions":["files:read"]}"#).unwrap();
+        fs::write(dir.join("index.js"), "FilePilotAPI.log('info', 'hi');").unwrap();
+        let (m, script) = read_plugin_folder(&dir).unwrap();
+        assert_eq!(m["id"], "com.example.x");
+        assert!(script.ends_with("index.js"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn permissions_must_be_listed_in_the_catalogue() {

@@ -506,7 +506,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       const newId = crypto.randomUUID();
       const newTab: FileSystemTab = {
         id: newId,
-        title: 'Plugin Creator Guide',
+        title: 'Plugin guide',
         connectionId: null,
         leftConnectionId: null,
         localPath: '',

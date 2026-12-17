@@ -1,0 +1,301 @@
+/**
+ * What plugins add, wired into the app: their workflow steps, their
+ * commands (right-click menu, palette) and file previews. Every file or SSH
+ * call a plugin makes while one of these runs is checked against what that
+ * run was given (pluginContributions.ts: grants).
+ */
+import { invoke } from '@tauri-apps/api/core';
+import * as api from './tauri-api';
+import { resolveConnection } from './macroSandbox';
+import { registerStep, unregisterSteps, placeText, StopRun, type FieldSpec, type StepGroup, type StepDef } from './workflows/catalog';
+import { readGrant, writeGrant, declaredPermissions, type Grants, type Permission, type PluginStep, type PluginStepField } from './pluginContributions';
+import type { PluginRuntime } from './pluginHost';
+import type { Location } from './workflows/types';
+import { useConnectionStore } from '../stores/connectionStore';
+import { useModalStore } from '../stores/modalStore';
+import { isProduction } from './connectionMeta';
+
+export interface PluginInfo {
+  id: string;
+  name: string;
+  permissions?: string[];
+}
+
+/** Running plugins and their manifests (set by the plugin store). */
+let lookup: (id: string) => { runtime: PluginRuntime; manifest: PluginInfo } | undefined = () => undefined;
+let logTo: (pluginId: string, level: string, message: string) => void = () => {};
+
+export function connectBridge(
+  find: typeof lookup,
+  log: typeof logTo
+) {
+  lookup = find;
+  logTo = log;
+}
+
+// ── One run of a step or command ──────────────────────────────────────────
+
+interface Invocation {
+  pluginId: string;
+  grants: Grants;
+  /** A person started it: FilePilot may ask (SSH consent). */
+  interactive: boolean;
+  /** May change production servers (workflows: their setting; commands: asked first). */
+  allowProduction: boolean;
+  log: (line: string) => void;
+}
+
+const invocations = new Map<string, Invocation>();
+let invocationSeq = 0;
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+function fromBase64(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+const has = (pluginId: string, p: Permission) => declaredPermissions(lookup(pluginId)?.manifest ?? {}).includes(p);
+
+function profileOf(connectionId: string) {
+  const s = useConnectionStore.getState();
+  const profileId = s.sessions[connectionId]?.profileId;
+  return s.profiles.find((p) => p.id === profileId);
+}
+
+/** Calls a plugin makes from a step or command (FilePilotAPI ctx.*). */
+export async function handleContextCall(pluginId: string, args: unknown[]): Promise<unknown> {
+  const [invocationId, method, rest] = args as [string, string, unknown[]];
+  const inv = invocations.get(String(invocationId));
+  if (!inv || inv.pluginId !== pluginId) throw new Error('This run has ended');
+  const a = Array.isArray(rest) ? rest : [];
+  const name = lookup(pluginId)?.manifest.name ?? pluginId;
+  const path = String(a[0] ?? '');
+  switch (method) {
+    case 'log':
+      inv.log(String(a[0] ?? '').slice(0, 2000));
+      logTo(pluginId, 'info', String(a[0] ?? ''));
+      return null;
+    case 'readFile':
+    case 'readText': {
+      if (!has(pluginId, 'files:read')) throw new Error(`${name} has no permission to read files (it needs "files:read")`);
+      const grant = readGrant(inv.grants, path);
+      if (!grant) throw new Error(`${name} may only read the files it was given, not ${path}`);
+      const bytes = fromBase64(await api.readFileBinary(grant.connectionId, path));
+      return method === 'readText' ? new TextDecoder().decode(bytes) : bytes;
+    }
+    case 'writeFile': {
+      if (!has(pluginId, 'files:write')) throw new Error(`${name} has no permission to save files (it needs "files:write")`);
+      const grant = writeGrant(inv.grants, path);
+      if (!grant) throw new Error(`${name} may only save files next to the files it was given, not ${path}`);
+      const prod = grant.connectionId !== 'local' ? profileOf(grant.connectionId) : undefined;
+      if (prod && isProduction(prod) && !inv.allowProduction) throw new Error(`${prod.name} is a production server: ${name} may not change it here`);
+      const data = a[1] instanceof Uint8Array ? a[1] : new TextEncoder().encode(String(a[1] ?? ''));
+      await invoke('write_file_binary', { connectionId: grant.connectionId, path, contentBase64: toBase64(data) });
+      inv.log(`Saved ${path}`);
+      return null;
+    }
+    case 'ssh': {
+      if (!has(pluginId, 'ssh')) throw new Error(`${name} has no permission to run SSH commands (it needs "ssh")`);
+      const server = inv.grants.sshServer;
+      if (!server) throw new Error(`${name} was given no server to run commands on`);
+      const profile = profileOf(server);
+      if (profile && isProduction(profile) && !inv.allowProduction) throw new Error(`${profile.name} is a production server: ${name} may not run commands on it here`);
+      await sshConsent(pluginId, name, server, inv.interactive);
+      const credentials = useConnectionStore.getState().sshCredentials(server);
+      if (!credentials) throw new Error('That server is not an SFTP (SSH) connection');
+      const command = String(a[0] ?? '');
+      inv.log(`$ ${command}`);
+      return api.executeSshCommand(credentials, command);
+    }
+    default:
+      throw new Error(`Unknown call ctx.${method}`);
+  }
+}
+
+/** A plugin runs SSH commands on a server only after you allowed it once. */
+async function sshConsent(pluginId: string, name: string, server: string, interactive: boolean) {
+  const profile = profileOf(server);
+  const key = `plugin:${pluginId}:ssh-ok:${profile?.id ?? useConnectionStore.getState().sessions[server]?.info.host ?? server}`;
+  if ((await api.getSetting(key).catch(() => null)) === 'true') return;
+  const where = profile?.name ?? 'this server';
+  if (!interactive) throw new Error(`${name} has not been allowed to run commands on ${where} yet: run it once by hand to allow it`);
+  const ok = await useModalStore
+    .getState()
+    .confirm('Allow SSH commands?', `“${name}” wants to run commands on ${where} over SSH. Allow it for this plugin from now on?`, { confirmLabel: 'Allow' });
+  if (!ok) throw new Error(`You did not allow ${name} to run commands on ${where}`);
+  await api.saveSetting(key, 'true');
+}
+
+async function withInvocation<T>(inv: Invocation, run: (id: string) => Promise<T>): Promise<T> {
+  const id = `inv-${++invocationSeq}-${Date.now().toString(36)}`;
+  invocations.set(id, inv);
+  try {
+    return await run(id);
+  } finally {
+    invocations.delete(id);
+  }
+}
+
+// ── Workflow steps ────────────────────────────────────────────────────────
+
+const GROUPS: StepGroup[] = ['Files', 'Find', 'Logic', 'Server', 'Messages', 'Advanced', 'Plugins'];
+
+function toField(f: PluginStepField): FieldSpec {
+  const base = { key: f.key, label: f.label, help: f.help };
+  switch (f.type) {
+    case 'location':
+      return { ...base, type: 'location', pick: f.pick ?? 'any' };
+    case 'textarea':
+      return { ...base, type: 'textarea', placeholder: f.placeholder, tokens: true, default: f.default as string | undefined };
+    case 'number':
+      return { ...base, type: 'number', default: f.default as number | undefined, optional: !f.required };
+    case 'select':
+      return { ...base, type: 'select', options: f.options ?? [], default: f.default as string | undefined };
+    case 'toggle':
+      return { ...base, type: 'toggle', default: !!f.default };
+    case 'secret':
+      return { ...base, type: 'secret' };
+    case 'connection':
+      return { ...base, type: 'connection', sshOnly: f.sshOnly };
+    default:
+      return { ...base, type: 'text', placeholder: f.placeholder, tokens: true, required: f.required, default: f.default as string | undefined };
+  }
+}
+
+export const pluginStepKind = (pluginId: string, stepId: string) => `plugin:${pluginId}/${stepId}`;
+
+/** A workflow step from a plugin, run in the plugin. */
+export function pluginStepDef(plugin: PluginInfo, step: PluginStep): StepDef {
+  const fields = (step.fields ?? []).map(toField);
+  const group = (GROUPS as string[]).includes(step.group ?? '') ? (step.group as StepGroup) : 'Plugins';
+  return {
+    kind: pluginStepKind(plugin.id, step.id),
+    group,
+    title: step.title,
+    description: `${step.description ?? ''}${step.description ? ' ' : ''}(From the plugin ${plugin.name}.)`,
+    icon: step.icon ?? 'Puzzle',
+    fields,
+    changes: step.changes !== false,
+    summary: (p, names) =>
+      step.summary
+        ? step.summary.replace(/\{(\w+)\}/g, (_whole, key: string) => {
+            const field = step.fields?.find((f) => f.key === key);
+            const v = p[key];
+            if (v === undefined || v === null || v === '') return '…';
+            if (field?.type === 'location') return placeText(v, names);
+            if (field?.type === 'connection') return names.connection(String(v));
+            if (field?.type === 'secret') return '••••';
+            return String(v);
+          })
+        : step.title,
+    async run(p, ctx) {
+      const found = lookup(plugin.id);
+      if (!found) throw new Error(`The plugin ${plugin.name} is not running`);
+      const grants: Grants = { places: [] };
+      const values: Record<string, unknown> = {};
+      for (const f of step.fields ?? []) {
+        const v = p[f.key];
+        if (f.type === 'location' && v) {
+          const loc = v as Location;
+          const path = ctx.fill(loc.path);
+          const connectionId = await resolveConnection(ctx.where(loc));
+          // "any": the plugin may read it, and save next to it or in it.
+          if (f.pick !== 'folder') grants.places.push({ connectionId, path, kind: 'file' });
+          if (f.pick !== 'file') grants.places.push({ connectionId, path, kind: 'folder' });
+          values[f.key] = { path, server: connectionId === 'local' ? null : (profileOf(connectionId)?.name ?? connectionId) };
+        } else if (f.type === 'connection' && v) {
+          const connectionId = await resolveConnection(ctx.where(String(v)));
+          if (connectionId !== 'local') grants.sshServer ??= connectionId;
+          values[f.key] = connectionId === 'local' ? null : (profileOf(connectionId)?.name ?? connectionId);
+        } else if ((f.type === 'text' || f.type === 'textarea' || !f.type) && typeof v === 'string') {
+          values[f.key] = ctx.fill(v);
+        } else {
+          values[f.key] = v ?? null;
+        }
+      }
+      if (ctx.testRun && step.changes !== false) {
+        ctx.log(`[test run] Would run “${step.title}” (${plugin.name})`);
+        return { message: 'Would run it (test run)' };
+      }
+      if (ctx.signal.aborted) throw new StopRun('stopped', 'Stopped');
+      const r = await withInvocation(
+        { pluginId: plugin.id, grants, interactive: ctx.interactive, allowProduction: !!ctx.workflow.allowProduction, log: ctx.log },
+        (invocation) => found.runtime.request('step_run', { id: step.id, params: values, invocation, testRun: ctx.testRun })
+      );
+      return r?.message ? { message: String(r.message) } : undefined;
+    },
+  };
+}
+
+/** Add a plugin's steps to the workflow catalogue (and drop old ones). */
+export function registerPluginSteps(plugin: PluginInfo, steps: PluginStep[]) {
+  for (const s of steps) registerStep(pluginStepDef(plugin, s));
+}
+
+export function unregisterPluginSteps() {
+  unregisterSteps((kind) => kind.startsWith('plugin:'));
+}
+
+// ── Commands ──────────────────────────────────────────────────────────────
+
+export interface CommandFile {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size?: number;
+}
+
+/**
+ * Run a plugin command on files of one pane. `connectionId` is the pane's
+ * connection (null: this computer). Resolves with the plugin's message.
+ */
+export async function runPluginCommand(pluginId: string, commandId: string, files: CommandFile[], connectionId: string | null): Promise<string | undefined> {
+  const found = lookup(pluginId);
+  if (!found) throw new Error('The plugin is not running');
+  const conn = connectionId ?? 'local';
+  const grants: Grants = {
+    places: files.map((f) => ({ connectionId: conn, path: f.path, kind: f.isDir ? 'folder' : 'file' })),
+    sshServer: conn === 'local' ? undefined : conn,
+  };
+  // Changing a production server: say so first, as for your own changes.
+  const profile = conn !== 'local' ? profileOf(conn) : undefined;
+  const mayChange = has(pluginId, 'files:write') || has(pluginId, 'ssh');
+  let allowProduction = false;
+  if (profile && isProduction(profile) && mayChange) {
+    allowProduction = await useModalStore
+      .getState()
+      .confirm('Production server', `${profile.name} is marked as production. Let “${found.manifest.name}” change it?`, { danger: true, confirmLabel: 'Go on' });
+    if (!allowProduction) return undefined;
+  }
+  const server = conn === 'local' ? null : (profile?.name ?? conn);
+  const r = await withInvocation(
+    { pluginId, grants, interactive: true, allowProduction, log: (line) => logTo(pluginId, 'info', line) },
+    (invocation) => found.runtime.request('command_run', { id: commandId, invocation, files, server })
+  );
+  return r?.message ? String(r.message) : undefined;
+}
+
+// ── Previews ──────────────────────────────────────────────────────────────
+
+/** Largest file a plugin preview gets. */
+export const PREVIEW_MAX_BYTES = 5 * 1024 * 1024;
+
+export async function renderPluginPreview(
+  pluginId: string,
+  previewId: string,
+  file: { name: string; path: string; size?: number },
+  connectionId: string | null
+): Promise<string> {
+  const found = lookup(pluginId);
+  if (!found) throw new Error('The plugin is not running');
+  if (!has(pluginId, 'files:read')) throw new Error('This preview has no permission to read files');
+  if ((file.size ?? 0) > PREVIEW_MAX_BYTES) throw new Error(`Files over ${PREVIEW_MAX_BYTES / 1024 / 1024} MB are not previewed`);
+  const bytes = fromBase64(await api.readFileBinary(connectionId ?? 'local', file.path));
+  return found.runtime.request('preview_render', { id: previewId, name: file.name, path: file.path, size: bytes.length, bytes }, [bytes.buffer]);
+}

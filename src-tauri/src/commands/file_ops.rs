@@ -467,6 +467,48 @@ pub async fn write_file_content(
     Ok(())
 }
 
+/// Write bytes (base64) to a local or remote file, e.g. an image a plugin
+/// made. At most 64 MB.
+#[tauri::command]
+pub async fn write_file_binary(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+    connection_id: String,
+    path: String,
+    content_base64: String,
+) -> Result<(), String> {
+    use base64::Engine;
+    const MAX_BINARY_BYTES: usize = 64 * 1024 * 1024;
+    if content_base64.len() > MAX_BINARY_BYTES / 3 * 4 + 4 {
+        return Err(format!("The file is larger than {} MB", MAX_BINARY_BYTES / 1024 / 1024));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(content_base64.as_bytes())
+        .map_err(|e| format!("Not valid base64: {}", e))?;
+    emit_log(&app_handle, LogLevel::Command, &format!("writing binary file: {} ({} bytes)", path, bytes.len()));
+    check_write_freeze(&state, &connection_id).await?;
+    let size = bytes.len() as u64;
+    if connection_id == "local" {
+        tokio::fs::write(&path, bytes).await.map_err(|e| e.to_string())?;
+    } else {
+        let active_conn = state
+            .connections
+            .read()
+            .await
+            .get(&connection_id)
+            .cloned()
+            .ok_or_else(|| format!("Connection {} not found", connection_id))?;
+        let provider = active_conn.provider.read().await;
+        let mut stream = provider.write_file(&path, 0, Some(size)).await.map_err(|e| e.to_string())?;
+        use tokio::io::AsyncWriteExt;
+        stream.write_all(&bytes).await.map_err(|e| e.to_string())?;
+        stream.flush().await.map_err(|e| e.to_string())?;
+        stream.shutdown().await.map_err(|e| e.to_string())?;
+    }
+    emit_log(&app_handle, LogLevel::Response, &format!("wrote binary file: {}", path));
+    Ok(())
+}
+
 use std::pin::Pin;
 use std::future::Future;
 

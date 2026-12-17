@@ -3,6 +3,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { startPlugin, type PluginRuntime } from '../lib/pluginHost';
 import { useToastStore } from './toastStore';
+import { saveDurable } from '../lib/durableStorage';
+import { checkContributions, type Contributions, type PluginCommand, type PluginPreview } from '../lib/pluginContributions';
+import { connectBridge, handleContextCall, registerPluginSteps, unregisterPluginSteps } from '../lib/pluginBridge';
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -38,6 +41,8 @@ export interface PluginManifest {
     title: string;
     icon?: string;
   }>;
+  /** Workflow steps, commands and previews it adds. */
+  contributes?: Contributions;
 }
 
 export interface RegisteredPanel {
@@ -58,6 +63,36 @@ export interface RegisteredSetting {
 export interface PluginDetails {
   manifest: PluginManifest;
   enabled: boolean;
+  /** Loaded from this folder while it is being developed (not installed). */
+  dev?: string;
+}
+
+export interface RegisteredCommand extends PluginCommand {
+  pluginId: string;
+  pluginName: string;
+}
+
+export interface RegisteredPreview extends PluginPreview {
+  pluginId: string;
+  pluginName: string;
+}
+
+export interface PluginLogLine {
+  at: string;
+  level: string;
+  message: string;
+}
+
+const DEV_KEY = 'filepilot_dev_plugins';
+const KEEP_LOG = 300;
+
+function devPaths(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(DEV_KEY) || '[]');
+    return Array.isArray(v) ? v.filter((p) => typeof p === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 interface PluginState {
@@ -70,7 +105,17 @@ interface PluginState {
   loadErrors: Record<string, string>;
   /** Bumped when a plugin asks for a panel to be drawn again ("pluginId:panelId"). */
   panelRevisions: Record<string, number>;
+  registeredCommands: RegisteredCommand[];
+  registeredPreviews: RegisteredPreview[];
+  /** What each plugin logged (newest last). */
+  logs: Record<string, PluginLogLine[]>;
+  /** Plugin folders being developed. */
+  devPaths: string[];
   isLoaded: boolean;
+
+  addDevPlugin: (path: string) => Promise<void>;
+  removeDevPlugin: (path: string) => Promise<void>;
+  clearLog: (pluginId: string) => void;
 
   initializePlugins: () => Promise<void>;
   installPlugin: (srcPath: string) => Promise<void>;
@@ -80,6 +125,36 @@ interface PluginState {
 
 /** Running plugins, by id. */
 const runtimes = new Map<string, PluginRuntime>();
+
+/** Plugins being developed reload when their files change. */
+const devStamps = new Map<string, number>();
+let devTimer: ReturnType<typeof setInterval> | null = null;
+
+function watchDevPlugins() {
+  const paths = usePluginStore.getState().devPaths;
+  if (paths.length === 0) {
+    if (devTimer) clearInterval(devTimer);
+    devTimer = null;
+    return;
+  }
+  if (devTimer) return;
+  devTimer = setInterval(async () => {
+    for (const path of usePluginStore.getState().devPaths) {
+      try {
+        const { stamp, manifest } = await invoke<{ stamp: number; manifest: { name?: string } }>('read_dev_plugin', { path });
+        if (devStamps.has(path) && devStamps.get(path) !== stamp) {
+          devStamps.set(path, stamp);
+          await usePluginStore.getState().initializePlugins();
+          useToastStore.getState().addToast(`Reloaded ${manifest.name ?? 'the plugin'}`, 'info', 2500);
+          return;
+        }
+        devStamps.set(path, stamp);
+      } catch {
+        // A half-saved file: try again on the next tick.
+      }
+    }
+  }, 1500);
+}
 
 /** Tail of the plugin (re)load queue; see initializePlugins. */
 let pluginInitQueue: Promise<void> = Promise.resolve();
@@ -125,6 +200,8 @@ const streamChains = new Map<string, Promise<unknown>>();
 async function handlePluginCall(pluginId: string, pluginName: string, method: string, args: unknown[]): Promise<unknown> {
   const settingKey = (key: unknown) => `plugin:${pluginId}:${String(key)}`;
   switch (method) {
+    case 'ctx':
+      return handleContextCall(pluginId, args);
     case 'getSetting':
       return (await invoke<string | null>('get_setting', { key: settingKey(args[0]) })) ?? null;
     case 'saveSetting':
@@ -153,7 +230,23 @@ async function handlePluginCall(pluginId: string, pluginName: string, method: st
 
 // ── Zustand Store ──────────────────────────────────────────────────────
 
+/** Manifests of the running plugins, for the bridge. */
+const manifests = new Map<string, PluginManifest>();
+
 export const usePluginStore = create<PluginState>((set, get) => {
+  const appendLog = (pluginId: string, level: string, message: string) =>
+    set((s) => ({
+      logs: { ...s.logs, [pluginId]: [...(s.logs[pluginId] ?? []), { at: new Date().toISOString(), level, message: message.slice(0, 2000) }].slice(-KEEP_LOG) },
+    }));
+  connectBridge(
+    (id) => {
+      const runtime = runtimes.get(id);
+      const manifest = manifests.get(id);
+      return runtime && manifest ? { runtime, manifest } : undefined;
+    },
+    appendLog
+  );
+
   // The backend asks a plugin connection to do something.
   listen<{ request_id: string; plugin_id: string; method: string; params: any }>('plugin_request', async (event) => {
     const { request_id, plugin_id, method, params } = event.payload;
@@ -200,7 +293,29 @@ export const usePluginStore = create<PluginState>((set, get) => {
     registeredSettings: [],
     loadErrors: {},
     panelRevisions: {},
+    registeredCommands: [],
+    registeredPreviews: [],
+    logs: {},
+    devPaths: devPaths(),
     isLoaded: false,
+
+    addDevPlugin: async (path) => {
+      // Checks the folder (manifest, entry, permissions) before adding it.
+      await invoke('read_dev_plugin', { path });
+      const paths = [...get().devPaths.filter((p) => p !== path), path];
+      saveDurable(DEV_KEY, JSON.stringify(paths));
+      set({ devPaths: paths });
+      await get().initializePlugins();
+    },
+
+    removeDevPlugin: async (path) => {
+      const paths = get().devPaths.filter((p) => p !== path);
+      saveDurable(DEV_KEY, JSON.stringify(paths));
+      set({ devPaths: paths });
+      await get().initializePlugins();
+    },
+
+    clearLog: (pluginId) => set((s) => ({ logs: { ...s.logs, [pluginId]: [] } })),
 
     initializePlugins: async () => {
       // Runs one at a time: two overlapping loads (startup in React dev mode,
@@ -212,17 +327,68 @@ export const usePluginStore = create<PluginState>((set, get) => {
       try {
         for (const rt of runtimes.values()) rt.terminate();
         runtimes.clear();
-        set({ isLoaded: false, registeredPanels: [], registeredSettings: [], registeredProtocols: {}, loadErrors: {} });
+        manifests.clear();
+        unregisterPluginSteps();
+        set({
+          isLoaded: false,
+          registeredPanels: [],
+          registeredSettings: [],
+          registeredProtocols: {},
+          registeredCommands: [],
+          registeredPreviews: [],
+          loadErrors: {},
+        });
 
-        const list: PluginDetails[] = await invoke('list_plugins');
-        set({ plugins: list });
+        // Plugins being developed are read from their folders and take the
+        // place of an installed copy with the same id.
+        const dev: (PluginDetails & { script: string; stamp: number })[] = [];
+        const devErrors: Record<string, string> = {};
+        for (const path of get().devPaths) {
+          try {
+            const d = await invoke<{ manifest: PluginManifest; script: string; stamp: number }>('read_dev_plugin', { path });
+            dev.push({ manifest: d.manifest, enabled: true, dev: path, script: d.script, stamp: d.stamp });
+            devStamps.set(path, d.stamp);
+          } catch (err: any) {
+            devErrors[`dev:${path}`] = err?.message || String(err);
+          }
+        }
+        const installed: PluginDetails[] = await invoke('list_plugins');
+        const list: PluginDetails[] = [
+          ...installed.filter((p) => !dev.some((d) => d.manifest.id === p.manifest.id)),
+          ...dev.map(({ manifest, enabled, dev: path }) => ({ manifest, enabled, dev: path })),
+        ];
+        set({ plugins: list, loadErrors: devErrors });
 
         for (const item of list) {
           if (!item.enabled) continue;
           const manifest = item.manifest;
           try {
-            const script: string = await invoke('load_plugin_script', { pluginId: manifest.id });
+            const problems = checkContributions(manifest);
+            if (problems.length) throw new Error(`manifest.json: ${problems.join('; ')}`);
+            const script: string = item.dev
+              ? dev.find((d) => d.dev === item.dev)!.script
+              : await invoke('load_plugin_script', { pluginId: manifest.id });
+            manifests.set(manifest.id, manifest);
             const rt = await startPlugin(manifest, script, {
+              onRegisterContribution: (kind, id) => {
+                const c = manifest.contributes ?? {};
+                if (kind === 'step') {
+                  const step = c.steps?.find((x) => x.id === id);
+                  if (step) registerPluginSteps(manifest, [step]);
+                } else if (kind === 'command') {
+                  const cmd = c.commands?.find((x) => x.id === id);
+                  if (cmd)
+                    set((s) => ({
+                      registeredCommands: [...s.registeredCommands.filter((x) => x.pluginId !== manifest.id || x.id !== id), { ...cmd, pluginId: manifest.id, pluginName: manifest.name }],
+                    }));
+                } else {
+                  const preview = c.previews?.find((x) => x.id === id);
+                  if (preview)
+                    set((s) => ({
+                      registeredPreviews: [...s.registeredPreviews.filter((x) => x.pluginId !== manifest.id || x.id !== id), { ...preview, pluginId: manifest.id, pluginName: manifest.name }],
+                    }));
+                }
+              },
               onRegisterProtocol: (scheme) =>
                 set((s) => ({ registeredProtocols: { ...s.registeredProtocols, [scheme]: manifest.id } })),
               onRegisterPanel: (id, title, icon) =>
@@ -251,6 +417,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
                   return { panelRevisions: { ...s.panelRevisions, [k]: (s.panelRevisions[k] || 0) + 1 } };
                 }),
               onLog: (level, message) => {
+                appendLog(manifest.id, level, message);
                 const line = `[Plugin: ${manifest.name}] ${message}`;
                 if (level === 'error') console.error(line);
                 else if (level === 'warn') console.warn(line);
@@ -261,11 +428,14 @@ export const usePluginStore = create<PluginState>((set, get) => {
             runtimes.set(manifest.id, rt);
           } catch (err: any) {
             const message = err?.message || String(err);
+            manifests.delete(manifest.id);
+            appendLog(manifest.id, 'error', `Did not load: ${message}`);
             console.error(`[Plugins] ${manifest.name} did not load: ${message}`);
             set((s) => ({ loadErrors: { ...s.loadErrors, [manifest.id]: message } }));
           }
         }
         set({ isLoaded: true });
+        watchDevPlugins();
       } catch (err) {
         console.error('[Plugins] Loading plugins failed:', err);
         set({ isLoaded: true });

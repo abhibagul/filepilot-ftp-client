@@ -1,3 +1,4 @@
+import { starterFiles } from './lib/pluginStarter';
 // Tauri Browser Mock
 if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
   console.log("Injecting Tauri Browser Mock...");
@@ -45,6 +46,7 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
       }
       if (cmd === 'list_plugins') {
         return [
+          { enabled: true, manifest: JSON.parse(starterFiles('Word tools')['manifest.json']) },
           {
             enabled: true,
             manifest: {
@@ -81,6 +83,12 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
             }
           }
         ];
+      }
+      if (cmd === 'load_plugin_script' && args?.pluginId === 'local.word-tools') {
+        return starterFiles('Word tools')['index.js'];
+      }
+      if (cmd === 'read_file_binary') {
+        return btoa(String(args?.path ?? '').endsWith('.csv') ? 'name,size,changed\nindex.html,1204,today\nlogo.png,5521,yesterday' : 'Hello from FilePilot.\nA second line here.');
       }
       if (cmd === 'load_plugin_script') {
         return `
@@ -134,7 +142,14 @@ FilePilotAPI.registerPanel("vault-stats", {
         return { name: "FilePilot Browser", version: __APP_VERSION__, supported_protocols: ["local", "sftp", "mockvault"] };
       }
       if (cmd === 'list_local_directory') {
-        return { resolved_path: 'C:\\', entries: [{ name: 'TestFolder', path: 'C:\\TestFolder', entry_type: 'directory' }] };
+        return {
+          resolved_path: 'C:\\',
+          entries: [
+            { name: 'TestFolder', path: 'C:\\TestFolder', entry_type: 'directory' },
+            { name: 'notes.txt', path: 'C:\\notes.txt', entry_type: 'file', size: 40 },
+            { name: 'pages.csv', path: 'C:\\pages.csv', entry_type: 'file', size: 60 },
+          ],
+        };
       }
       if (cmd === 'get_setting') {
         const mcp: Record<string, string> = {

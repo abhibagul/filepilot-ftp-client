@@ -1,0 +1,197 @@
+/**
+ * What plugins add to FilePilot (manifest "contributes") and what they may
+ * touch while doing it (permissions and grants). No app state here, so it
+ * can be tested on its own.
+ */
+
+// ── Permissions ───────────────────────────────────────────────────────────
+
+export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh'] as const;
+export type Permission = (typeof PERMISSIONS)[number];
+
+/** In plain words, as shown before installing. */
+export const PERMISSION_TEXT: Record<Permission, { title: string; detail: string }> = {
+  network: { title: 'Connect to the internet', detail: 'It can send and receive data on the internet (for example to an API).' },
+  'files:read': { title: 'Read the files you run it on', detail: 'Only the files you select or a workflow step gives it, never others.' },
+  'files:write': { title: 'Save files next to them', detail: 'It can create or replace files in the folders of those files.' },
+  ssh: { title: 'Run commands on the server you run it on', detail: 'Over SSH, on that server only. FilePilot asks you once per server.' },
+};
+
+export function declaredPermissions(manifest: { permissions?: unknown }): Permission[] {
+  return Array.isArray(manifest.permissions)
+    ? manifest.permissions.filter((p): p is Permission => (PERMISSIONS as readonly string[]).includes(p as string))
+    : [];
+}
+
+// ── Contributions ─────────────────────────────────────────────────────────
+
+export type PluginFieldType = 'text' | 'textarea' | 'number' | 'select' | 'toggle' | 'secret' | 'location' | 'connection';
+
+export interface PluginStepField {
+  key: string;
+  label: string;
+  type: PluginFieldType;
+  help?: string;
+  placeholder?: string;
+  default?: unknown;
+  options?: { value: string; label: string }[];
+  /** For location: what to pick. */
+  pick?: 'file' | 'folder' | 'any';
+  /** For connection: only SFTP/SSH servers. */
+  sshOnly?: boolean;
+  required?: boolean;
+}
+
+export interface PluginStep {
+  id: string;
+  title: string;
+  description?: string;
+  /** One of the step groups (Files, Find, Logic, Server, Messages, Advanced); default Plugins. */
+  group?: string;
+  icon?: string;
+  /** How it reads, with {field} for values, e.g. "Clear the cache of {zone}". */
+  summary?: string;
+  fields?: PluginStepField[];
+  /** Whether it changes something (default true): a test run then only says it would. */
+  changes?: boolean;
+}
+
+export interface PluginCommand {
+  id: string;
+  title: string;
+  /** Where it is offered. */
+  where?: ('file-menu' | 'palette')[];
+  /** Only for files like these, e.g. "*.jpg, *.png" (default: any file). */
+  files?: string;
+  /** Also for folders. */
+  folders?: boolean;
+}
+
+export interface PluginPreview {
+  id: string;
+  title?: string;
+  /** e.g. ["csv", "tsv"] */
+  extensions: string[];
+}
+
+export interface Contributions {
+  steps?: PluginStep[];
+  commands?: PluginCommand[];
+  previews?: PluginPreview[];
+}
+
+export interface ContributingManifest {
+  id: string;
+  name: string;
+  permissions?: string[];
+  protocol?: { scheme: string; name?: string };
+  panels?: { id: string; title: string }[];
+  contributes?: Contributions;
+}
+
+const ID = /^[a-zA-Z0-9][\w.-]{0,63}$/;
+
+/** Problems with what a manifest declares (the plugin is not loaded if any). */
+export function checkContributions(m: ContributingManifest): string[] {
+  const out: string[] = [];
+  const c = m.contributes ?? {};
+  const perms = declaredPermissions(m);
+  for (const [kind, list] of [
+    ['step', c.steps],
+    ['command', c.commands],
+    ['preview', c.previews],
+  ] as const) {
+    if (list !== undefined && !Array.isArray(list)) out.push(`contributes.${kind}s must be a list`);
+    const seen = new Set<string>();
+    for (const item of (Array.isArray(list) ? list : []) as { id?: string; title?: string }[]) {
+      if (!item || typeof item.id !== 'string' || !ID.test(item.id)) out.push(`A ${kind} has no valid id (letters, digits, . _ -)`);
+      else if (seen.has(item.id)) out.push(`Two ${kind}s are called “${item.id}”`);
+      else seen.add(item.id);
+      if (kind !== 'preview' && (!item?.title || typeof item.title !== 'string')) out.push(`The ${kind} “${item?.id}” has no title`);
+    }
+  }
+  for (const s of c.steps ?? []) {
+    for (const f of s.fields ?? []) {
+      if (!f?.key || !f.label) out.push(`A field of the step “${s.id}” has no key or label`);
+      if (!['text', 'textarea', 'number', 'select', 'toggle', 'secret', 'location', 'connection'].includes(f?.type)) out.push(`The field “${f?.key}” of “${s.id}” has an unknown type “${f?.type}”`);
+    }
+  }
+  for (const p of c.previews ?? []) {
+    if (!Array.isArray(p.extensions) || p.extensions.length === 0) out.push(`The preview “${p.id}” lists no file extensions`);
+  }
+  if (c.previews?.length && !perms.includes('files:read')) out.push('Previews read the file shown: add the "files:read" permission');
+  return out;
+}
+
+/** What a plugin adds, in plain words (its permissions are listed apart). */
+export function contributionAbilities(m: ContributingManifest): string[] {
+  const out: string[] = [];
+  const c = m.contributes ?? {};
+  if (m.protocol) out.push(`Add ${m.protocol.name || m.protocol.scheme} connections (${m.protocol.scheme}://)`);
+  for (const p of m.panels ?? []) out.push(`Add the “${p.title}” panel`);
+  for (const s of c.steps ?? []) out.push(`Add the workflow step “${s.title}”`);
+  for (const cmd of c.commands ?? []) out.push(`Add “${cmd.title}” to ${cmd.where?.includes('palette') && !cmd.where.includes('file-menu') ? 'the command palette' : 'the right-click menu of files'}`);
+  for (const p of c.previews ?? []) out.push(`Show previews of ${p.extensions.map((e) => `.${e}`).join(', ')} files`);
+  return out;
+}
+
+/** Does a command apply to these files? */
+export function commandApplies(cmd: PluginCommand, files: { name: string; isDir: boolean }[]): boolean {
+  if (files.length === 0) return false;
+  const patterns = (cmd.files ?? '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i'));
+  return files.every((f) => (f.isDir ? !!cmd.folders : patterns.length === 0 || patterns.some((re) => re.test(f.name))));
+}
+
+// ── Grants: what one run of a step or command may touch ───────────────────
+
+/** A place a plugin was given: a file, or a folder (and what is in it). */
+export interface Grant {
+  /** 'local' or an open connection id. */
+  connectionId: string;
+  path: string;
+  kind: 'file' | 'folder';
+}
+
+export interface Grants {
+  places: Grant[];
+  /** The server it may run SSH commands on (an open connection id). */
+  sshServer?: string;
+}
+
+const norm = (p: string) => {
+  const unified = p.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  // Windows paths compare without case.
+  return /^[a-zA-Z]:/.test(unified) ? unified.toLowerCase() : unified;
+};
+
+const parentOf = (p: string) => {
+  const n = norm(p);
+  const i = n.lastIndexOf('/');
+  return i > 0 ? n.slice(0, i) : i === 0 ? '/' : n;
+};
+
+const within = (folder: string, path: string) => {
+  const f = norm(folder);
+  const p = norm(path);
+  return p === f || p.startsWith(f.endsWith('/') ? f : `${f}/`);
+};
+
+/** No "..": a plugin can't climb out of what it was given. */
+const safe = (path: string) => !path.split(/[/\\]/).includes('..');
+
+/** The grant a read of `path` falls under, or null. */
+export function readGrant(g: Grants, path: string): Grant | null {
+  if (!safe(path)) return null;
+  return g.places.find((p) => (p.kind === 'file' ? norm(p.path) === norm(path) : within(p.path, path))) ?? null;
+}
+
+/** The grant a write of `path` falls under: in a given folder, or next to a given file. */
+export function writeGrant(g: Grants, path: string): Grant | null {
+  if (!safe(path)) return null;
+  const folder = parentOf(path);
+  return g.places.find((p) => (p.kind === 'folder' ? within(p.path, path) : norm(parentOf(p.path)) === norm(folder))) ?? null;
+}

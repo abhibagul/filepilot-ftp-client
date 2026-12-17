@@ -1,623 +1,374 @@
-import { useState } from 'react';
-import { HelpCircle, BookOpen, FileJson, Settings, ShieldAlert, Cpu, Terminal, Layers, Code, Bug } from 'lucide-react';
+import { useRef, useState, type ReactNode } from 'react';
+import { Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy } from 'lucide-react';
+import { PERMISSIONS, PERMISSION_TEXT } from '../../lib/pluginContributions';
+import { PLUGIN_TYPES, starterFiles } from '../../lib/pluginStarter';
+import { useToastStore } from '../../stores/toastStore';
 
-type DocTab = 'quick-start' | 'lifecycle' | 'manifest' | 'protocols' | 'settings' | 'panels' | 'security' | 'boilerplate' | 'debugging';
+/** The plugin guide: using plugins, and building them. */
+
+const PARTS = [
+  {
+    title: 'Using plugins',
+    sections: [
+      { id: 'what', label: 'What plugins add', icon: Puzzle },
+      { id: 'install', label: 'Installing', icon: Download },
+      { id: 'permissions', label: 'What a plugin may do', icon: ShieldCheck },
+      { id: 'manage', label: 'Turning off and removing', icon: Power },
+    ],
+  },
+  {
+    title: 'Building plugins',
+    sections: [
+      { id: 'start', label: 'Start in a minute', icon: Rocket },
+      { id: 'manifest', label: 'manifest.json', icon: FileJson },
+      { id: 'steps', label: 'Workflow steps', icon: Workflow },
+      { id: 'commands', label: 'Commands', icon: MousePointerClick },
+      { id: 'previews', label: 'File previews', icon: Eye },
+      { id: 'protocols', label: 'Connection types', icon: Server },
+      { id: 'panels', label: 'Panels', icon: LayoutPanelLeft },
+      { id: 'settings', label: 'Settings', icon: KeyRound },
+      { id: 'debug', label: 'Testing and debugging', icon: Bug },
+      { id: 'publish', label: 'Publishing', icon: Send },
+      { id: 'api', label: 'The whole API', icon: Code2 },
+    ],
+  },
+] as const;
+
+const c = 'px-1 py-0.5 rounded bg-surface-2 border border-border font-mono text-[11px] text-text-primary';
+
+const P = ({ children }: { children: ReactNode }) => <p className="text-[13px] text-text-secondary leading-relaxed">{children}</p>;
+
+function Code({ children, copy = false }: { children: string; copy?: boolean }) {
+  return (
+    <div className="relative">
+      {/* Focusable: long lines scroll sideways with the arrow keys. */}
+      <pre tabIndex={0} aria-label="Code example" className="m-0 p-3 rounded-xl bg-surface-1 border border-border text-[11px] font-mono text-text-primary whitespace-pre overflow-x-auto leading-relaxed">{children}</pre>
+      {copy && (
+        <button
+          type="button"
+          onClick={() =>
+            navigator.clipboard.writeText(children).then(
+              () => useToastStore.getState().addToast('Copied', 'success', 1500),
+              () => useToastStore.getState().addToast('Could not copy', 'error')
+            )
+          }
+          aria-label="Copy"
+          title="Copy"
+          className="absolute top-2 right-2 w-7 h-7 rounded-md flex items-center justify-center text-text-muted hover:text-text-primary bg-surface-2 border border-border cursor-pointer"
+        >
+          <Copy size={12} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <section id={`pguide-${id}`} aria-labelledby={`pguide-${id}-title`} className="space-y-4 scroll-mt-4">
+      <h2 id={`pguide-${id}-title`} tabIndex={-1} className="text-lg font-bold text-text-primary focus:outline-none">
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+function Table({ rows, head }: { rows: [string, string][]; head: [string, string] }) {
+  return (
+    <table className="w-full text-left border-collapse text-[12px]">
+      <thead>
+        <tr>
+          <th className="py-1.5 pr-3 font-semibold text-text-muted border-b border-border">{head[0]}</th>
+          <th className="py-1.5 font-semibold text-text-muted border-b border-border">{head[1]}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(([a, b]) => (
+          <tr key={a} className="align-top">
+            <td className="py-1.5 pr-3 border-b border-border">
+              <code className={c}>{a}</code>
+            </td>
+            <td className="py-1.5 border-b border-border text-text-secondary">{b}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+const starter = starterFiles('Word tools');
 
 export function PluginDocsTabPane() {
-  const [activeSubTab, setActiveSubTab] = useState<DocTab>('quick-start');
-
-  const menuItems = [
-    { id: 'quick-start', label: '1. Quick Start Guide', icon: BookOpen },
-    { id: 'lifecycle', label: '2. Plugin Lifecycle', icon: Layers },
-    { id: 'manifest', label: '3. Manifest Specification', icon: FileJson },
-    { id: 'protocols', label: '4. Protocols API Reference', icon: Terminal },
-    { id: 'settings', label: '5. Settings & Encryption', icon: Settings },
-    { id: 'panels', label: '6. Custom Dashboards & UI', icon: Cpu },
-    { id: 'security', label: '7. Sandbox & Security', icon: ShieldAlert },
-    { id: 'boilerplate', label: '8. Full Boilerplate Script', icon: Code },
-    { id: 'debugging', label: '9. Debugging & Inspector', icon: Bug },
-  ] as const;
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [current, setCurrent] = useState('what');
+  const go = (id: string) => {
+    setCurrent(id);
+    const el = bodyRef.current?.querySelector<HTMLElement>(`#pguide-${id}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
+  };
 
   return (
-    <div className="flex-1 flex flex-col bg-surface-0 overflow-hidden text-left animate-scale-in text-text-primary">
-      {/* Portal Header */}
-      <div className="px-6 py-4 border-b border-border bg-surface-1 flex items-center justify-between shrink-0 shadow-sm">
-        <div className="flex items-center gap-2.5">
-          <HelpCircle size={20} className="text-[#00b857] animate-pulse" />
-          <div>
-            <h3 className="text-sm font-extrabold text-text-primary uppercase tracking-wider">
-              Developer Portal
-            </h3>
-            <p className="text-[11px] text-text-muted">FilePilot Plugin & Extension Architecture Documentation</p>
-          </div>
+    <div className="flex-1 flex min-h-0 bg-surface-0 text-left text-text-primary">
+      <nav aria-label="Plugin guide contents" className="w-56 shrink-0 border-r border-border bg-surface-2/60 p-3 overflow-y-auto hidden md:block">
+        <div className="flex items-center gap-2 px-2 pt-1 pb-2">
+          <Puzzle size={15} className="text-teal-500" aria-hidden />
+          <span className="text-sm font-bold">Plugin guide</span>
         </div>
-      </div>
-
-      {/* Split Pane */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Navigation Sidebar */}
-        <div className="w-64 border-r border-border bg-surface-1 flex flex-col p-4 shrink-0 overflow-y-auto space-y-1.5">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-text-muted px-3.5 mb-2 block">
-            Table of Contents
-          </span>
-          {menuItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeSubTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setActiveSubTab(item.id)}
-                className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left border-none transition-all duration-150 cursor-pointer ${
-                  active
-                    ? 'bg-[#00b857] text-white shadow-md shadow-[#00b857]/10 font-bold scale-[1.02]'
-                    : 'bg-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-                }`}
-              >
-                <Icon size={14} className={active ? 'text-white' : 'text-text-muted'} />
-                <span className="text-[11px] font-medium">{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Content Viewer */}
-        <div className="flex-1 overflow-y-auto bg-surface-0 p-8 md:p-10 scrollbar-thin scrollbar-thumb-border">
-          <div className="max-w-3xl space-y-8">
-
-            {/* 1. QUICK START */}
-            {activeSubTab === 'quick-start' && (
-              <div className="space-y-6">
-                <div className="space-y-2">
-                  <h2 className="text-xl font-black text-text-primary">Extending FilePilot</h2>
-                  <p className="text-xs text-text-secondary leading-relaxed">
-                    Plugins add connection types (for example a company's own storage API), settings and sidebar panels, written in plain JavaScript. Each plugin runs isolated from the rest of FilePilot and can only use what its manifest declares (see Security Sandbox).
-                  </p>
-                </div>
-
-                <div className="bg-surface-3 border border-border/80 p-5 rounded-2xl shadow-sm space-y-3">
-                  <h3 className="text-xs font-bold text-slate-950 uppercase tracking-wider">Scaffolding a Minimal Plugin</h3>
-                  <p className="text-xs text-text-secondary leading-relaxed">
-                    A basic plugin directory consists of two files:
-                  </p>
-                  <pre className="p-4 bg-surface-2 text-[11px] font-mono text-text-primary rounded-xl overflow-x-auto leading-relaxed">
-{`my-plugin/
-├── manifest.json   # Configures settings inputs, UI panels, and protocol schemes
-└── index.js        # Executable logic calling the FilePilot SDK`}
-                  </pre>
-                </div>
-
-                <div className="p-4 bg-[#e6f8ee] border border-[#a3e9c5] rounded-xl space-y-1">
-                  <h4 className="text-xs font-bold text-text-primary uppercase">💡 Developer Quicktip</h4>
-                  <p className="text-xs text-text-primary leading-relaxed">
-                    Start from the complete example in <b>8. Full Boilerplate Script</b>: copy it into a folder with a <code className="bg-surface-1 border border-border px-1 py-0.5 rounded font-mono font-bold">manifest.json</code>, then install that folder from Settings → Plugins.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* 2. LIFECYCLE */}
-            {activeSubTab === 'lifecycle' && (
-              <div className="space-y-6">
-                <div className="space-y-2">
-                  <h2 className="text-xl font-black text-text-primary">Plugin Execution Lifecycle</h2>
-                  <p className="text-xs text-text-secondary leading-relaxed">
-                    Understanding the state lifecycle is critical for managing connections, files, and state updates:
-                  </p>
-                </div>
-
-                <div className="space-y-4">
-                  <div className="border-l-2 border-[#00b857] pl-4 space-y-1">
-                    <span className="font-bold text-xs text-slate-950">1. Installation</span>
-                    <p className="text-xs text-text-secondary leading-normal">
-                      The user selects a plugin directory. The backend unzips/copies it into the secure local storage directory at:
-                      <code className="block bg-surface-2 p-2 rounded font-mono text-[11px] mt-1 text-text-primary">C:\\Users\\&lt;username&gt;\\.gemini\\antigravity-ide\\plugins\\&lt;plugin-id&gt;</code>
-                    </p>
-                  </div>
-
-                  <div className="border-l-2 border-border pl-4 space-y-1">
-                    <span className="font-bold text-xs text-slate-950">2. Startup Initialization</span>
-                    <p className="text-xs text-text-secondary leading-normal">
-                      On application boot, FilePilot reads all `manifest.json` parameters, injects settings fields, and loads entry scripts into the frontend JS Sandbox.
-                    </p>
-                  </div>
-
-                  <div className="border-l-2 border-border pl-4 space-y-1">
-                    <span className="font-bold text-xs text-slate-950">3. Operation Routing</span>
-                    <p className="text-xs text-text-secondary leading-normal">
-                      When the user connects via a custom protocol (e.g. `mockvault://`), transfer requests from the core Rust scheduler are serialized and passed through the Tauri bridge to your plugin callbacks.
-                    </p>
-                  </div>
-
-                  <div className="border-l-2 border-red-300 pl-4 space-y-1">
-                    <span className="font-bold text-xs text-slate-950">4. Disabling & Uninstallation</span>
-                    <p className="text-xs text-text-secondary leading-normal">
-                      When toggled off or deleted, protocol handlers are unregistered, dynamic UI tabs are closed, and directories are removed.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 3. MANIFEST SPECIFICATION */}
-            {activeSubTab === 'manifest' && (
-              <div className="space-y-6">
-                <div className="space-y-2">
-                  <h2 className="text-xl font-black text-text-primary">manifest.json Specification</h2>
-                  <p className="text-xs text-text-secondary leading-relaxed">
-                    The manifest file defines the properties, input fields, custom UI panels, and protocol schemes:
-                  </p>
-                </div>
-
-                <table className="w-100 text-xs text-text-secondary border-collapse bg-surface-3 rounded-xl overflow-hidden border border-border">
-                  <thead>
-                    <tr className="bg-surface-0 border-b border-border">
-                      <th className="px-4 py-2 text-left font-bold text-text-primary">Property</th>
-                      <th className="px-4 py-2 text-left font-bold text-text-primary">Type</th>
-                      <th className="px-4 py-2 text-left font-bold text-text-primary">Description</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr className="border-b border-border">
-                      <td className="px-4 py-2.5 font-mono text-[#00b857] font-bold">id</td>
-                      <td className="px-4 py-2.5 text-text-secondary font-mono">string</td>
-                      <td className="px-4 py-2.5">Unique ID. Namespace keys and folder structures.</td>
-                    </tr>
-                    <tr className="border-b border-border">
-                      <td className="px-4 py-2.5 font-mono text-[#00b857] font-bold">name</td>
-                      <td className="px-4 py-2.5 text-text-secondary font-mono">string</td>
-                      <td className="px-4 py-2.5">Human readable name shown in UI settings lists.</td>
-                    </tr>
-                    <tr className="border-b border-border">
-                      <td className="px-4 py-2.5 font-mono text-[#00b857] font-bold">entry</td>
-                      <td className="px-4 py-2.5 text-text-secondary font-mono">string</td>
-                      <td className="px-4 py-2.5">Target script entry source path (e.g. `"index.js"`).</td>
-                    </tr>
-                    <tr className="border-b border-border">
-                      <td className="px-4 py-2.5 font-mono text-[#00b857] font-bold">protocol</td>
-                      <td className="px-4 py-2.5 text-text-secondary font-mono">object</td>
-                      <td className="px-4 py-2.5">Registers a custom connection protocol scheme.</td>
-                    </tr>
-                    <tr className="border-b border-border">
-                      <td className="px-4 py-2.5 font-mono text-[#00b857] font-bold">settings</td>
-                      <td className="px-4 py-2.5 text-text-secondary font-mono">array</td>
-                      <td className="px-4 py-2.5">Exposed input parameters (e.g. passwords, endpoints).</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {/* 4. PROTOCOLS API REFERENCE */}
-            {activeSubTab === 'protocols' && (
-              <div className="space-y-6">
-                <div className="space-y-2">
-                  <h2 className="text-xl font-black text-text-primary">Custom Protocols API Reference</h2>
-                  <p className="text-xs text-text-secondary leading-relaxed">
-                    Custom protocols route operations through JavaScript. Register yours using:
-                    <code className="block mt-2 bg-surface-2 p-2 rounded font-mono text-xs text-text-primary">FilePilotAPI.registerProtocol(scheme, handlers)</code>
-                  </p>
-                </div>
-
-                <div className="space-y-6">
-                  <div className="bg-surface-3 border border-border/80 p-5 rounded-2xl space-y-3">
-                    <h3 className="text-xs font-bold text-slate-950 uppercase tracking-wider">Methods Specification</h3>
-                    
-                    <div className="space-y-4">
-                      <div>
-                        <span className="font-mono text-xs font-bold text-[#00b857]">connect(config)</span>
-                        <p className="text-[11px] text-text-secondary mt-1">
-                          Receives the profile config parameters. Must return the protocol's transfer capabilities:
-                        </p>
-                        <pre className="p-3 bg-surface-2 font-mono text-[11px] text-text-primary rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
-{`connect: async (config) => {
-  return {
-    capabilities: {
-      can_resume: false,
-      can_rename: true,
-      can_chmod: false,
-      can_symlink: false,
-      can_set_modified: false,
-      can_server_side_copy: false
-    }
-  };
-}`}
-                        </pre>
-                      </div>
-
-                      <div className="border-t border-border pt-3">
-                        <span className="font-mono text-xs font-bold text-[#00b857]">listDir(path)</span>
-                        <p className="text-[11px] text-text-secondary mt-1">
-                          Returns directory metadata and child objects list. Return objects must match `RemoteEntry` structure:
-                        </p>
-                        <pre className="p-3 bg-surface-2 font-mono text-[11px] text-text-primary rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
-{`listDir: async (path) => {
-  return [
-    {
-      name: "credentials.json",
-      path: "/credentials.json",
-      entry_type: "file", // "file" | "directory" | "symlink"
-      size: 104,
-      modified: new Date().toISOString(),
-      permissions: "rw-r--r--", // optional
-      owner: "vault" // optional
-    }
-  ];
-}`}
-                        </pre>
-                      </div>
-
-                      <div className="border-t border-border pt-3">
-                        <span className="font-mono text-xs font-bold text-[#00b857]">readFile(path, offset, onChunk, onEnd, onError)</span>
-                        <p className="text-[11px] text-text-secondary mt-1">
-                          Streams binary content to the client download engine. Use `onChunk(Uint8Array)` to push blocks. Call `onEnd()` once done, or `onError(Error)` on failures.
-                        </p>
-                        <pre className="p-3 bg-surface-2 font-mono text-[11px] text-text-primary rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
-{`readFile: (path, offset, onChunk, onEnd, onError) => {
-  try {
-    const rawBytes = new TextEncoder().encode("Hello World Content");
-    onChunk(rawBytes.slice(offset));
-    onEnd();
-  } catch(e) {
-    onError(e);
-  }
-}`}
-                        </pre>
-                      </div>
-
-                      <div className="border-t border-border pt-3">
-                        <span className="font-mono text-xs font-bold text-[#00b857]">writeFileStart(path, offset, totalSize)</span>
-                        <p className="text-[11px] text-text-secondary mt-1">
-                          Returns a session handler object implementing stream write hooks for uploading files:
-                        </p>
-                        <pre className="p-3 bg-surface-2 font-mono text-[11px] text-text-primary rounded-xl mt-1.5 overflow-x-auto leading-relaxed">
-{`writeFileStart: async (path, offset, totalSize) => {
-  let accumulated = [];
-  return {
-    writeChunk: async (bytes) => {
-      accumulated.push(bytes); // Receives Uint8Array
-    },
-    writeEnd: async () => {
-      // Stream is finished. Save file array buffer...
-      FilePilotAPI.log("info", "Upload finished.");
-    }
-  };
-}`}
-                        </pre>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 5. SETTINGS & ENCRYPTION */}
-            {activeSubTab === 'settings' && (
-              <div className="space-y-6">
-                <div className="space-y-2">
-                  <h2 className="text-xl font-black text-text-primary">Custom Settings & E2EE Storage</h2>
-                  <p className="text-xs text-text-secondary leading-relaxed">
-                    Custom configuration settings are automatically encrypted using application master keys and written to database tables.
-                  </p>
-                </div>
-
-                <div className="bg-surface-3 border border-border/80 p-5 rounded-2xl space-y-3">
-                  <h3 className="text-xs font-bold text-slate-950 uppercase tracking-wider">Accessing Configuration Parameters</h3>
-                  <p className="text-xs text-text-secondary">
-                    Use namespaced APIs to get and save configuration secrets:
-                  </p>
-                  <pre className="p-4 bg-surface-2 text-[11px] font-mono text-text-primary rounded-xl overflow-x-auto leading-relaxed">
-{`// Read custom setting
-const url = await FilePilotAPI.getSetting("endpoint_url");
-
-// Save programmatically
-await FilePilotAPI.saveSetting("endpoint_url", "https://newapi.internal");`}
-                  </pre>
-                </div>
-
-                <div className="p-4 bg-blue-50 border border-blue-200 rounded-xl space-y-1">
-                  <h4 className="text-xs font-bold text-blue-800 uppercase">🔒 Automatic Namespacing</h4>
-                  <p className="text-[11px] text-blue-700 leading-normal">
-                    To prevent collisions, the database prefixes your keys under the hood using <code>plugin:&lt;pluginId&gt;:&lt;key&gt;</code>. Inside your javascript code, you only need to use the simple relative key name (e.g. <code>endpoint_url</code>).
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* 6. CUSTOM DASHBOARDS & UI */}
-            {activeSubTab === 'panels' && (
-              <div className="space-y-6">
-                <div className="space-y-2">
-                  <h2 className="text-xl font-black text-text-primary">Sidebar Custom Panels & UI</h2>
-                  <p className="text-xs text-text-secondary leading-relaxed">
-                    A panel is listed in the sidebar and opens as a tab. Declare it under <code>panels</code> in <code>manifest.json</code>, then register it with a <code>render()</code> function that returns HTML. Buttons with a <code>data-action</code> attribute call <code>onAction(action, values)</code>, where <code>values</code> holds every input, select and textarea that has a <code>name</code>. The panel is drawn again after <code>onAction</code> unless it returns <code>false</code>.
-                  </p>
-                </div>
-
-                <div className="bg-surface-3 border border-border/80 p-5 rounded-2xl space-y-3">
-                  <h3 className="text-xs font-bold text-slate-950 uppercase tracking-wider">Panel API</h3>
-                  <pre className="p-4 bg-surface-2 text-[11px] font-mono text-text-primary rounded-xl overflow-x-auto leading-relaxed">
-{`let count = 0;
-
-FilePilotAPI.registerPanel("stats-panel", {   // id listed in manifest.json "panels"
-  title: "Vault Stats Overview",
-  icon: "Shield",
-  render: async () => \`
-    <style>
-      .box { padding: 16px; font-family: sans-serif; }
-      .num { font-size: 20px; font-weight: bold; }
-    </style>
-    <div class="box">
-      <div>Clicks: <span class="num">\${count}</span></div>
-      <input name="note" placeholder="A note">
-      <button data-action="add">Add one</button>
-    </div>\`,
-  onAction: async (action, values) => {
-    if (action === "add") count++;
-    FilePilotAPI.log("info", "Note: " + values.note);
-    // return false to skip redrawing
-  }
-});
-
-// Redraw from elsewhere, e.g. after a background refresh:
-FilePilotAPI.refreshPanel("stats-panel");`}
-                  </pre>
-                </div>
-
-                <div className="space-y-3">
-                  <h3 className="text-sm font-bold text-slate-950 uppercase tracking-wider font-extrabold">What panel HTML may contain</h3>
-                  <ul className="list-disc pl-5 text-xs text-text-secondary space-y-2">
-                    <li>
-                      <b>No scripts.</b> <code>&lt;script&gt;</code>, <code>onclick=</code> and other event attributes, frames, forms and embedded objects are removed before the HTML is shown. Use <code>data-action</code> buttons instead.
-                    </li>
-                    <li>
-                      <b>Styles stay inside the panel.</b> A <code>&lt;style&gt;</code> block or <code>style=""</code> attributes only affect your panel, and the app's styles do not leak in.
-                    </li>
-                    <li>
-                      <b>Links</b> to <code>https://</code> pages open in the user's browser.
-                    </li>
-                    <li>
-                      <b>Escape what you insert.</b> Text from files or servers should be HTML-escaped before you put it in the template.
-                    </li>
-                  </ul>
-                </div>
-              </div>
-            )}
-
-            {/* 7. SECURITY & SANDBOX */}
-            {activeSubTab === 'security' && (
-              <div className="space-y-6">
-                <div className="space-y-2">
-                  <h2 className="text-xl font-black text-text-primary">Security Sandbox & Permissions</h2>
-                  <p className="text-xs text-text-secondary leading-relaxed">
-                    Each plugin runs in its own Web Worker, isolated from the FilePilot window. It cannot see saved connections, passwords, other plugins, local files or the app's internals. Everything it does goes through <code>FilePilotAPI</code>, and FilePilot checks each call against the plugin's manifest.
-                  </p>
-                </div>
-
-                <div className="bg-red-50 border border-red-200 p-5 rounded-2xl space-y-3">
-                  <h4 className="text-xs font-bold text-red-800 uppercase tracking-wider">🔒 Not available to plugins</h4>
-                  <ul className="list-disc pl-5 text-xs text-red-700 space-y-2">
-                    <li><b>The app window and its data:</b> no <code>window</code>, <code>document</code>, <code>localStorage</code> or Tauri bridge.</li>
-                    <li><b>Other connections:</b> a plugin only receives the requests for the connection type it registered.</li>
-                    <li><b>Undeclared features:</b> a connection type or panel not listed in <code>manifest.json</code> is ignored.</li>
-                    <li><b>The internet</b>, unless the manifest asks for the <code>"network"</code> permission: <code>fetch</code>, <code>XMLHttpRequest</code> and <code>WebSocket</code> are removed.</li>
-                  </ul>
-                </div>
-
-                <div className="bg-surface-3 border border-border/80 p-5 rounded-2xl space-y-3">
-                  <h3 className="text-xs font-bold text-slate-950 uppercase tracking-wider">Asking for internet access</h3>
-                  <pre className="p-4 bg-surface-2 text-[11px] font-mono text-text-primary rounded-xl overflow-x-auto leading-relaxed">
-{`// manifest.json
-{
-  "id": "com.example.myplugin",
-  "permissions": ["network"],
-  ...
-}`}
-                  </pre>
-                  <p className="text-[11px] text-text-secondary leading-relaxed">
-                    Users see the permissions before installing. A catalogue entry must list the same permissions, or FilePilot refuses the download.
-                  </p>
-                </div>
-
-                <div className="space-y-3">
-                  <h3 className="text-sm font-bold text-slate-950 uppercase tracking-wider font-extrabold">The whole SDK</h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {[
-                      ['registerProtocol(scheme, handler)', 'Provide the connection type declared under "protocol".'],
-                      ['registerPanel(id, { title, icon, render, onAction })', 'Provide a panel declared under "panels".'],
-                      ['refreshPanel(id)', 'Draw a panel again.'],
-                      ['registerSetting(key, { label, type, default })', 'Add a field to the plugin\'s settings.'],
-                      ['getSetting(key) / saveSetting(key, value)', 'Read and write this plugin\'s own settings.'],
-                      ['notify(title, body)', 'Show a notification in FilePilot.'],
-                      ['log(level, message)', 'Write to the developer console ("info", "warn", "error").'],
-                    ].map(([sig, text]) => (
-                      <div key={sig} className="bg-surface-3 border border-border/80 p-4 rounded-xl space-y-1">
-                        <span className="font-mono text-xs font-bold text-[#00b857]">FilePilotAPI.{sig}</span>
-                        <p className="text-[11px] text-text-secondary">{text}</p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-
-            {/* 8. FULL BOILERPLATE SCRIPT */}
-            {activeSubTab === 'boilerplate' && (
-              <div className="space-y-6">
-                <div className="space-y-2">
-                  <h2 className="text-xl font-black text-text-primary">Plugin Boilerplate Template</h2>
-                  <p className="text-xs text-text-secondary leading-relaxed">
-                    This is a complete, ready-to-run skeleton implementation of a custom extension. You can copy and paste this code directly into your `index.js` file:
-                  </p>
-                </div>
-
-                <div className="bg-surface-3 border border-border/80 rounded-2xl overflow-hidden">
-                  <div className="bg-surface-0 px-4 py-3 border-b border-border flex items-center justify-between">
-                    <span className="font-mono text-xs font-bold text-text-primary">index.js boilerplate</span>
-                  </div>
-                  <pre className="p-4 bg-surface-2 text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`// 1. In-memory storage dictionary
-let db = {
-  "/": [
-    { name: "welcome.txt", path: "/welcome.txt", entry_type: "file", size: 21, modified: new Date().toISOString() }
-  ]
-};
-let files = {
-  "/welcome.txt": "Welcome to FilePilot!"
-};
-
-// 2. Register File Protocol Client
-FilePilotAPI.registerProtocol("customrest", {
-  connect: async (config) => {
-    const endpoint = await FilePilotAPI.getSetting("endpoint_url") || "https://api.internal";
-    FilePilotAPI.log("info", "Connected customrest plugin to endpoint: " + endpoint);
-    return {
-      capabilities: {
-        can_resume: false,
-        can_rename: true,
-        can_chmod: false
-      }
-    };
-  },
-  disconnect: async () => {
-    FilePilotAPI.log("info", "Disconnected customrest plugin.");
-  },
-  listDir: async (path) => {
-    const key = path.replace(/\\/$/, "") || "/";
-    const entries = db[key];
-    if (!entries) throw new Error("Path not found: " + path);
-    return entries;
-  },
-  mkdir: async (path, recursive) => {
-    const key = path.replace(/\\/$/, "");
-    if (db[key]) return;
-    db[key] = [];
-    const parts = key.split("/");
-    const name = parts.pop();
-    const parent = parts.join("/") || "/";
-    if (db[parent]) {
-      db[parent].push({ name, path: key, entry_type: "directory", modified: new Date().toISOString() });
-    }
-  },
-  stat: async (path) => {
-    const key = path.replace(/\\/$/, "") || "/";
-    if (key === "/") return { name: "/", path: "/", entry_type: "directory" };
-    const parts = key.split("/");
-    const name = parts.pop();
-    const parent = parts.join("/") || "/";
-    const entry = (db[parent] || []).find(e => e.path === key);
-    if (!entry) throw new Error("File not found: " + path);
-    return entry;
-  },
-  deleteFile: async (path) => {
-    const parts = path.split("/");
-    const name = parts.pop();
-    const parent = parts.join("/") || "/";
-    if (db[parent]) db[parent] = db[parent].filter(e => e.path !== path);
-    delete files[path];
-  },
-  rename: async (from, to) => {
-    const content = files[from];
-    if (content !== undefined) {
-      files[to] = content;
-      delete files[from];
-    }
-  },
-  readFile: (path, offset, onChunk, onEnd, onError) => {
-    try {
-      const content = files[path] || "";
-      const bytes = new TextEncoder().encode(content);
-      onChunk(bytes.slice(offset));
-      onEnd();
-    } catch(e) {
-      onError(e);
-    }
-  },
-  writeFileStart: async (path, offset, totalSize) => {
-    let chunks = [];
-    return {
-      writeChunk: async (bytes) => {
-        chunks.push(bytes);
-      },
-      writeEnd: async () => {
-        let totalLen = chunks.reduce((acc, curr) => acc + curr.length, 0);
-        let combined = new Uint8Array(totalLen);
-        let pos = 0;
-        for (let chunk of chunks) {
-          combined.set(chunk, pos);
-          pos += chunk.length;
-        }
-        files[path] = new TextDecoder().decode(combined);
-        const parts = path.split("/");
-        const name = parts.pop();
-        const parent = parts.join("/") || "/";
-        if (!db[parent]) db[parent] = [];
-        if (!db[parent].find(e => e.path === path)) {
-          db[parent].push({ name, path, entry_type: "file", size: totalLen, modified: new Date().toISOString() });
-        }
-      }
-    };
-  }
-});
-
-// 3. Register Sidebar Status Panel (also list "stats-panel" under "panels" in manifest.json)
-FilePilotAPI.registerPanel("stats-panel", {
-  title: "API Connections Stats",
-  icon: "Shield",
-  render: () => \`
-    <div style="padding: 16px; font-family: sans-serif; color: #1e293b;">
-      <h4 style="margin:0 0 6px 0; font-size:13px;">API Status Overview</h4>
-      <p style="margin:0; font-size:11px; color:#64748b;">\${Object.keys(files).length} files stored</p>
-      <button data-action="clear">Clear all files</button>
-    </div>
-  \`,
-  onAction: async (action) => {
-    if (action === "clear") files = {};
-  }
-});`}
-                  </pre>
-                </div>
-              </div>
-            )}
-
-            {/* 9. DEBUGGING & TROUBLESHOOTING */}
-            {activeSubTab === 'debugging' && (
-              <div className="space-y-6">
-                <div className="space-y-2">
-                  <h2 className="text-xl font-black text-text-primary">Debugging & Troubleshooting</h2>
-                  <p className="text-xs text-text-secondary leading-relaxed">
-                    FilePilot runs its user interface inside a standard system webview engine (Chromium on Windows). This means you have access to a full suite of web debugging utilities:
-                  </p>
-                </div>
-
-                <div className="bg-surface-3 border border-border/80 p-5 rounded-2xl space-y-3">
-                  <h3 className="text-xs font-bold text-slate-950 uppercase tracking-wider flex items-center gap-1.5">
-                    <Bug size={14} className="text-[#00b857]" />
-                    <span>How to Access Web DevTools</span>
-                  </h3>
-                  <p className="text-xs text-text-secondary leading-relaxed">
-                    Open the Web Inspector context menu directly inside FilePilot:
-                  </p>
-                  <ul className="list-disc pl-5 text-xs text-text-secondary space-y-2">
-                    <li>
-                      <b>Keyboard Shortcut:</b> Press <kbd className="bg-surface-2 px-1 py-0.5 rounded border border-border shadow-sm font-sans font-bold">F12</kbd> or <kbd className="bg-surface-2 px-1 py-0.5 rounded border border-border shadow-sm font-sans font-bold">Ctrl + Shift + I</kbd> when the application has window focus.
-                    </li>
-                    <li>
-                      <b>Debugging in Inspector:</b> In the DevTools window, navigate to the <b>"Console"</b> tab to review script logs or use the <b>"Sources"</b> tab to set breakpoints in your plugin. Each plugin appears there as its own worker, named <code>plugin:&lt;id&gt;</code>.
-                    </li>
-                  </ul>
-                </div>
-
-                <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-1">
-                  <h4 className="text-xs font-bold text-amber-800 uppercase">💡 Developer Tip</h4>
-                  <p className="text-[11px] text-amber-700 leading-normal">
-                    You can insert the <code>debugger;</code> keyword directly into your plugin Javascript script source. If DevTools is open, the web view will automatically halt execution on that line so you can step-debug variables.
-                  </p>
-                </div>
-              </div>
-            )}
-
+        {PARTS.map((part) => (
+          <div key={part.title} className="pt-2">
+            <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-text-muted">{part.title}</div>
+            {part.sections.map((s) => {
+              const Icon = s.icon;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => go(s.id)}
+                  aria-current={current === s.id ? 'true' : undefined}
+                  className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs border-none cursor-pointer ${
+                    current === s.id ? 'bg-brand-500/12 text-text-primary font-semibold' : 'bg-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary'
+                  }`}
+                >
+                  <Icon size={13} aria-hidden className={current === s.id ? 'text-brand-500' : 'text-text-muted'} />
+                  {s.label}
+                </button>
+              );
+            })}
           </div>
+        ))}
+      </nav>
+
+      <div ref={bodyRef} className="flex-1 min-w-0 overflow-y-auto">
+        <div className="max-w-3xl mx-auto px-8 py-8 space-y-12">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-text-muted -mb-8">Using plugins</div>
+
+          <Section id="what" title="What plugins add">
+            <P>Plugins are small add-ons that give FilePilot something new:</P>
+            <ul className="list-disc pl-5 space-y-1.5 text-[13px] text-text-secondary">
+              <li>
+                <b>Workflow steps</b>, like “Clear Cloudflare cache” or “Resize images”, in the blocks of your workflows.
+              </li>
+              <li>
+                <b>Commands</b> in the right-click menu of files or in the command palette (Ctrl+K).
+              </li>
+              <li>
+                <b>File previews</b> for kinds of files FilePilot doesn’t show itself.
+              </li>
+              <li>
+                <b>Connection types</b> for storage FilePilot doesn’t know (a company’s own API, for example), and <b>panels</b> in the sidebar.
+              </li>
+            </ul>
+          </Section>
+
+          <Section id="install" title="Installing">
+            <P>
+              In <b>Settings → Plugins</b>, the catalogue lists plugins you can install with one click. FilePilot downloads the exact file the
+              catalogue reviewed (its fingerprint is checked) and refuses anything else. <b>Verified</b> plugins were read line by line by
+              FilePilot’s maintainers.
+            </P>
+            <P>
+              <b>Install from a folder…</b> installs a plugin someone gave you. Before anything is installed, FilePilot shows what the plugin
+              adds and what it may do; install only plugins you trust.
+            </P>
+          </Section>
+
+          <Section id="permissions" title="What a plugin may do">
+            <P>
+              Each plugin runs in its own sandbox: no access to your saved connections, passwords, other files or the rest of FilePilot. It
+              can only use what it asked for when you installed it:
+            </P>
+            <div className="rounded-2xl border border-border divide-y divide-border bg-surface-3">
+              {PERMISSIONS.map((p) => (
+                <div key={p} className="px-4 py-3">
+                  <div className="text-xs font-bold text-text-primary">{PERMISSION_TEXT[p].title}</div>
+                  <div className="text-[12px] text-text-secondary">{PERMISSION_TEXT[p].detail}</div>
+                </div>
+              ))}
+            </div>
+            <P>
+              A plugin never decides on its own which files it gets: you choose them (right-click), or a workflow step gives them (the
+              places you set in the step). On a production server, FilePilot asks before a plugin may change anything.
+            </P>
+          </Section>
+
+          <Section id="manage" title="Turning off and removing">
+            <P>
+              The switch next to a plugin turns it off; its steps then show as “from a plugin that is not installed” in workflows until you
+              turn it back on. <b>Remove</b> deletes its files; its settings are kept in case you install it again. Every plugin has a log
+              (Settings → Plugins → Log) that shows what it did and why it failed.
+            </P>
+          </Section>
+
+          <div className="text-[11px] font-bold uppercase tracking-wider text-text-muted -mb-8 pt-4">Building plugins</div>
+
+          <Section id="start" title="Start in a minute">
+            <ol className="list-decimal pl-5 space-y-2 text-[13px] text-text-secondary leading-relaxed">
+              <li>
+                <b>Settings → Plugins → New plugin…</b>, give it a name and choose a folder. FilePilot makes a working plugin there (a
+                workflow step, a command and a preview) and loads it.
+              </li>
+              <li>
+                Open the folder in your editor. <code className={c}>filepilot-plugin.d.ts</code> gives it the API’s types.
+              </li>
+              <li>
+                Change <code className={c}>index.js</code> and save: FilePilot reloads the plugin at once (marked <b>Developing</b>).
+              </li>
+              <li>Try it: right-click a .txt file → Count words, or add the “Count lines” step to a workflow.</li>
+            </ol>
+            <P>Already have a plugin folder? <b>Load a plugin folder…</b> runs it from where it is, with the same reloading.</P>
+          </Section>
+
+          <Section id="manifest" title="manifest.json">
+            <P>Says who the plugin is, what it adds and what it may do. The one “New plugin…” makes:</P>
+            <Code copy>{starter['manifest.json']}</Code>
+            <Table
+              head={['Field', 'Meaning']}
+              rows={[
+                ['id', 'Unique, letters, digits, . _ - (e.g. com.yourname.tool). Must match the catalogue entry.'],
+                ['name, version, description, author', 'Shown in Settings and the catalogue.'],
+                ['entry', 'The JavaScript file (default index.js), inside the folder.'],
+                ['permissions', `Any of: ${PERMISSIONS.join(', ')}. Ask for as little as you can.`],
+                ['contributes.steps', 'Workflow steps (see below).'],
+                ['contributes.commands', 'Right-click and palette commands.'],
+                ['contributes.previews', 'File previews.'],
+                ['protocol, panels', 'A connection type, and sidebar panels.'],
+              ]}
+            />
+          </Section>
+
+          <Section id="steps" title="Workflow steps">
+            <P>
+              Declare a step in <code className={c}>contributes.steps</code> and give it code with{' '}
+              <code className={c}>registerStep</code>. FilePilot draws its fields (so people don’t write code), fills in values like{' '}
+              <code className={c}>{'{date}'}</code>, and gives your code the places chosen in it as{' '}
+              <code className={c}>{'{ path, server }'}</code>. Your step may read and save only in those places.
+            </P>
+            <Table
+              head={['Step field', 'Meaning']}
+              rows={[
+                ['id, title, description', 'What people see in the block library.'],
+                ['group', 'Files, Find, Logic, Server, Messages or Advanced (default: “From plugins”).'],
+                ['summary', 'How it reads in the editor, with {field} for values: "Clear the cache of {zone}".'],
+                ['changes', 'true (default): a test run only says it would run. false: it only looks, and runs in test runs too.'],
+                ['fields', 'What it asks for: { key, label, type, help?, placeholder?, default?, options?, pick?, sshOnly?, required? }'],
+                ['type', 'text, textarea, number, select, toggle, secret, location (a place: pick file / folder / any), connection (a server).'],
+              ]}
+            />
+            <Code copy>{`FilePilotAPI.registerStep('count-lines', async (params, ctx) => {
+  const text = await ctx.readText(params.file.path);
+  await ctx.log('It has ' + text.split('\\n').length + ' lines');
+  return 'Done';            // shown as the step's result
+});`}</Code>
+            <P>Throw an error to make the step fail; the message shows in the workflow.</P>
+          </Section>
+
+          <Section id="commands" title="Commands">
+            <P>
+              A command acts on files the user chose: in the right-click menu (<code className={c}>"file-menu"</code>) and/or the
+              command palette (<code className={c}>"palette"</code>). <code className={c}>files</code> limits it to names like{' '}
+              <code className={c}>*.jpg, *.png</code>; <code className={c}>folders: true</code> also offers it for folders.
+            </P>
+            <Code copy>{`FilePilotAPI.registerCommand('word-count', async (ctx) => {
+  // ctx.files: [{ name, path, isDir, size }]; ctx.server: its server's name or null
+  let words = 0;
+  for (const f of ctx.files) words += (await ctx.readText(f.path)).split(/\\s+/).length;
+  return words + ' words';   // shown to the user
+});`}</Code>
+            <P>
+              With <code className={c}>files:write</code> it may save new files next to them:{' '}
+              <code className={c}>{"await ctx.writeFile(f.path + '.txt', 'text or Uint8Array')"}</code>. With{' '}
+              <code className={c}>ssh</code> it may run commands on their server: <code className={c}>{"await ctx.ssh('uptime')"}</code>.
+            </P>
+          </Section>
+
+          <Section id="previews" title="File previews">
+            <P>
+              A preview is HTML drawn in the preview sidebar for the extensions you list. It needs <code className={c}>files:read</code>{' '}
+              (it reads the file shown; files over 5 MB are not previewed). Scripts, event attributes, frames and forms are removed.
+            </P>
+            <Code copy>{`FilePilotAPI.registerPreview('csv-table', (file) => {
+  // file: { name, path, size, bytes (Uint8Array), text() }
+  const rows = file.text().split('\\n').slice(0, 50);
+  return '<table>' + rows.map((r) => '<tr><td>' + r + '</td></tr>').join('') + '</table>';
+});`}</Code>
+          </Section>
+
+          <Section id="protocols" title="Connection types">
+            <P>
+              A connection type lets people connect to storage FilePilot doesn’t know. Declare <code className={c}>{'"protocol": { "scheme": "vault", "name": "My vault" }'}</code>{' '}
+              and register an object with these functions (FilePilot calls them; files stream in chunks):
+            </P>
+            <Table
+              head={['Function', 'Does']}
+              rows={[
+                ['connect(config)', 'Connect with the connection’s settings; return { capabilities: { can_rename, can_resume, … } }.'],
+                ['disconnect()', 'Close it.'],
+                ['listDir(path)', 'Return [{ name, path, entry_type: "file" | "directory" | "symlink", size, modified }].'],
+                ['stat(path)', 'One entry like those of listDir.'],
+                ['mkdir(path, recursive), rmdir(path, recursive)', 'Make or remove a folder.'],
+                ['deleteFile(path), rename(from, to)', 'Delete or rename.'],
+                ['readFile(path, offset, onChunk, onEnd, onError)', 'Send the file from offset: onChunk(Uint8Array) for each part, then onEnd().'],
+                ['writeFileStart(path, offset, totalSize)', 'Return { writeChunk(bytes), writeEnd() } to receive an upload.'],
+              ]}
+            />
+          </Section>
+
+          <Section id="panels" title="Panels">
+            <P>
+              A panel is listed in the sidebar and opens as a tab. Declare it under <code className={c}>panels</code>, then register a{' '}
+              <code className={c}>render()</code> that returns HTML. Buttons with <code className={c}>data-action</code> call{' '}
+              <code className={c}>onAction(action, values)</code> with every named input; the panel is drawn again afterwards (return{' '}
+              <code className={c}>false</code> to skip that).
+            </P>
+            <Code copy>{`let count = 0;
+FilePilotAPI.registerPanel('counter', {
+  title: 'Counter',
+  render: () => '<p>Clicked ' + count + ' times</p><button data-action="add">Add one</button>',
+  onAction: async (action) => { if (action === 'add') count++; },
+});`}</Code>
+          </Section>
+
+          <Section id="settings" title="Settings">
+            <P>
+              <code className={c}>registerSetting(key, {'{ label, type, default }'})</code> adds a field under the plugin in Settings → Plugins
+              (types: text, password, number, boolean). Read it with <code className={c}>await FilePilotAPI.getSetting(key)</code>; save your
+              own values with <code className={c}>saveSetting</code>. Settings stay when the plugin is removed.
+            </P>
+          </Section>
+
+          <Section id="debug" title="Testing and debugging">
+            <ul className="list-disc pl-5 space-y-1.5 text-[13px] text-text-secondary">
+              <li>
+                <code className={c}>FilePilotAPI.log('info', …)</code> and <code className={c}>ctx.log(…)</code> write to the plugin’s log in
+                Settings → Plugins. Errors that stop your plugin from loading show there too, and on its card.
+              </li>
+              <li>A step’s log lines also appear in the workflow’s run log.</li>
+              <li>Test workflow steps with Test run: steps with “changes”: false run; others say they would.</li>
+              <li>
+                A call your plugin may not make fails with a clear message (“may only read the files it was given”), so you see at once
+                what permission or place is missing.
+              </li>
+            </ul>
+          </Section>
+
+          <Section id="publish" title="Publishing">
+            <ol className="list-decimal pl-5 space-y-2 text-[13px] text-text-secondary leading-relaxed">
+              <li>Zip the plugin folder (manifest.json at the top, or in one folder inside the zip).</li>
+              <li>Publish the zip, for example as a GitHub release asset, and note its SHA-256.</li>
+              <li>
+                Add an entry to the catalogue’s <code className={c}>registry.json</code> with a pull request: id, name, version, the https
+                download link, its sha256 and the permissions it asks for. Maintainers review it; “verified” is set only after reading the
+                code of that exact version.
+              </li>
+            </ol>
+          </Section>
+
+          <Section id="api" title="The whole API">
+            <P>This is also the file filepilot-plugin.d.ts that “New plugin…” puts in your folder.</P>
+            <Code copy>{PLUGIN_TYPES}</Code>
+          </Section>
         </div>
       </div>
     </div>

@@ -69,7 +69,7 @@
   /* Muted text still reads at 4.5:1 (WCAG AA) on every surface. */
   --color-text-primary: #1c2d38;
   --color-text-secondary: #46565f;
-  --color-text-muted: #5f717a;
+  --color-text-muted: #56676f;
   --color-accent-red: #b91c1c;
 
   --color-border: #d8e2e0;
