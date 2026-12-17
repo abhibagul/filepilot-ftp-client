@@ -1,0 +1,349 @@
+// End-to-end tests: the real FilePilot app runs workflows against real servers.
+//
+// The app is a build with the test hooks (src/e2e/hooks.ts) and its own
+// identifier, so it never shares data with an installed FilePilot:
+//   npm run tauri build -- --debug --no-bundle --config '{"identifier":"com.filepilot.e2e","build":{"beforeBuildCommand":"npm run build:e2e"}}'
+// The servers come from tests/servers/docker-compose.yml. Then:
+//   FILEPILOT_APP=target/debug/filepilot node scripts/e2e/run.mjs
+//
+// Settings (environment):
+//   FILEPILOT_APP    the app to test (required)
+//   E2E_SERVERS      which test servers to use: sftp,ftp,ftps,s3 (default all;
+//                    "none" for this computer only)
+//   TAURI_DRIVER     the tauri-driver command (default: tauri-driver)
+//   NATIVE_DRIVER    on Windows: path of msedgedriver.exe for tauri-driver
+//
+// The tests talk WebDriver (https://www.w3.org/TR/webdriver2/) to
+// tauri-driver, find the main window and call window.__filepilotTest there.
+import { spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const APP = process.env.FILEPILOT_APP;
+if (!APP) {
+  console.error('Set FILEPILOT_APP to the FilePilot build to test (see the top of this file).');
+  process.exit(2);
+}
+// The app keeps its data in a folder of its own (see core/src/paths.rs).
+const dataDir = mkdtempSync(join(tmpdir(), 'filepilot-e2e-data-'));
+process.env.FILEPILOT_DATA_DIR = dataDir;
+const PORT = 4444;
+const WD = `http://127.0.0.1:${PORT}`;
+const RUN = Date.now().toString(36);
+
+// ── The test servers (tests/servers/docker-compose.yml) ───────────────────
+
+const SERVERS = {
+  sftp: {
+    profile: { name: 'E2E SFTP', protocol: 'sftp', host: '127.0.0.1', port: 2222, username: 'tester', options: { host_key_policy: 'accept_any' } },
+    password: 'password',
+    base: `/upload/e2e-${RUN}`,
+  },
+  ftp: {
+    profile: { name: 'E2E FTP', protocol: 'ftp', host: '127.0.0.1', port: 2121, username: 'tester', options: {} },
+    password: 'password',
+    base: `/e2e-ftp-${RUN}`,
+  },
+  ftps: {
+    profile: {
+      name: 'E2E FTPS',
+      protocol: 'ftps',
+      host: '127.0.0.1',
+      port: 2121,
+      username: 'tester',
+      options: { ftps_mode: 'explicit', ftps_accept_invalid_certs: 'true' },
+    },
+    password: 'password',
+    base: `/e2e-ftps-${RUN}`,
+  },
+  s3: {
+    profile: {
+      name: 'E2E S3',
+      protocol: 's3',
+      host: 'filepilot-test',
+      port: 9090,
+      username: 'tester',
+      options: { endpoint: 'http://127.0.0.1:9090', region: 'us-east-1' },
+    },
+    password: 'password123',
+    base: `/e2e-${RUN}`,
+  },
+};
+const wanted = (process.env.E2E_SERVERS ?? 'sftp,ftp,ftps,s3')
+  .split(',')
+  .map((s) => s.trim())
+  .filter((s) => s && s !== 'none');
+for (const s of wanted) if (!SERVERS[s]) throw new Error(`Unknown test server ${s}`);
+
+// ── WebDriver ─────────────────────────────────────────────────────────────
+
+async function wd(method, path, body) {
+  const res = await fetch(`${WD}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`WebDriver ${method} ${path}: ${res.status} ${JSON.stringify(json.value ?? json).slice(0, 500)}`);
+  return json.value;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function startDriver() {
+  const args = ['--port', String(PORT)];
+  if (process.env.NATIVE_DRIVER) args.push('--native-driver', process.env.NATIVE_DRIVER);
+  const driver = spawn(process.env.TAURI_DRIVER || 'tauri-driver', args, { stdio: ['ignore', 'inherit', 'inherit'] });
+  for (let i = 0; i < 60; i++) {
+    try {
+      await wd('GET', '/status');
+      return driver;
+    } catch {
+      await sleep(500);
+    }
+  }
+  driver.kill();
+  throw new Error('tauri-driver did not start');
+}
+
+let session;
+/** Call window.__filepilotTest in the app; resolves with what it returns. */
+async function app(name, ...args) {
+  const out = await wd('POST', `/session/${session}/execute/sync`, {
+    script:
+      'return window.__filepilotTest.call(arguments[0], arguments[1]).then(' +
+      '(r) => ({ ok: true, r: r === undefined ? null : r }),' +
+      '(e) => ({ ok: false, e: String((e && e.message) || e) }))',
+    args: [name, args],
+  });
+  if (!out?.ok) throw new Error(`${name}: ${out?.e ?? JSON.stringify(out)}`);
+  return out.r;
+}
+
+/** Switch to the window with the test hooks (the splash screen has none). */
+async function findMainWindow() {
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    for (const handle of await wd('GET', `/session/${session}/window/handles`).catch(() => [])) {
+      await wd('POST', `/session/${session}/window`, { handle }).catch(() => {});
+      const ready = await wd('POST', `/session/${session}/execute/sync`, {
+        script: 'return !!window.__filepilotTest && window.__filepilotTest.call("ready")',
+        args: [],
+      }).catch(() => false);
+      if (ready === true) return;
+    }
+    await sleep(1000);
+  }
+  throw new Error('The FilePilot window with the test hooks did not appear (is FILEPILOT_APP an e2e build?)');
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────
+
+const results = [];
+async function test(name, fn) {
+  const started = Date.now();
+  try {
+    await fn();
+    results.push({ name, ok: true });
+    console.log(`✓ ${name} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+  } catch (e) {
+    results.push({ name, ok: false, error: e });
+    console.log(`✗ ${name}\n    ${String(e.stack || e).split('\n').join('\n    ')}`);
+  }
+}
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+let stepNo = 0;
+const step = (kind, params, extra = {}) => ({ id: `s${++stepNo}`, kind, params, enabled: true, onError: 'stop', ...extra });
+const at = (connection, path) => ({ connection, path });
+function workflow(name, steps, extra = {}) {
+  const now = new Date().toISOString();
+  return { id: `e2e-${++stepNo}`, name, enabled: true, trigger: { type: 'manual' }, mode: 'blocks', steps, createdAt: now, updatedAt: now, ...extra };
+}
+/** Run and expect a status; returns the run. */
+async function run(wf, expected = 'success', options = {}) {
+  const r = await app('run', wf, options);
+  const steps = r.steps.map((s) => `${s.status}: ${s.message ?? ''}`).join(' | ');
+  assert(r.status === expected, `“${wf.name}” ended “${r.status}: ${r.message}”, expected ${expected}. Steps: ${steps}\nLog:\n  ${r.log.join('\n  ')}`);
+  return r;
+}
+const names = async (conn, folder) => ((await app('fp', 'list', [conn, folder])) ?? []).map((e) => e.name).sort();
+const exists = (conn, path) => app('fp', 'exists', [conn, path]);
+const sameList = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+
+// Files on this computer, made by the test.
+const local = mkdtempSync(join(tmpdir(), 'filepilot-e2e-'));
+const site = join(local, 'site');
+mkdirSync(join(site, 'css'), { recursive: true });
+writeFileSync(join(site, 'index.html'), '<h1>Hello from FilePilot</h1>\n');
+writeFileSync(join(site, 'css', 'site.css'), 'h1 { color: green }\n');
+writeFileSync(join(site, 'draft.tmp'), 'not for the server\n');
+writeFileSync(join(local, 'report.txt'), 'quarterly numbers\n');
+
+async function serverTests(key) {
+  const s = SERVERS[key];
+  const id = await app('saveProfile', s.profile, s.password);
+  const base = s.base;
+  const label = s.profile.name.replace('E2E ', '');
+
+  await test(`${label}: copy up and down, rename, write, delete`, async () => {
+    const down = join(local, `down-${key}`);
+    await run(
+      workflow(`${label} files`, [
+        step('mkdir', { folder: at(id, base) }),
+        step('copy', { from: at('local', join(local, 'report.txt')), to: at(id, base) }),
+        step('copy', { from: at('local', site), to: at(id, base) }),
+        step('rename', { target: at(id, `${base}/report.txt`), newName: 'renamed.txt' }),
+        step('write-text', { file: at(id, `${base}/note.txt`), text: '{workflow} wrote this' }),
+        step('mkdir', { folder: at('local', down) }),
+        step('copy', { from: at(id, `${base}/site`), to: at('local', down) }),
+      ])
+    );
+    const top = await names(id, base);
+    assert(sameList(top, ['note.txt', 'renamed.txt', 'site']), `On the server: ${top.join(', ')}`);
+    const note = await app('fp', 'readText', [id, `${base}/note.txt`]);
+    assert(note === `${label} files wrote this`, `note.txt says “${note}”`);
+    assert(readFileSync(join(down, 'site', 'css', 'site.css'), 'utf8') === 'h1 { color: green }\n', 'site.css came back different');
+
+    await run(workflow(`${label} delete`, [step('delete', { target: at(id, `${base}/renamed.txt`) })]));
+    assert(!(await exists(id, `${base}/renamed.txt`)), 'renamed.txt is still there');
+  });
+
+  await test(`${label}: a test run changes nothing`, async () => {
+    const r = await run(
+      workflow(`${label} test run`, [
+        step('mkdir', { folder: at(id, `${base}/never`) }),
+        step('copy', { from: at('local', join(local, 'report.txt')), to: at(id, `${base}/never`) }),
+        step('delete', { target: at(id, `${base}/note.txt`) }),
+      ]),
+      'success',
+      { testRun: true }
+    );
+    assert(r.testRun, 'The run is not marked as a test run');
+    assert(!(await exists(id, `${base}/never`)), 'The test run created a folder');
+    assert(await exists(id, `${base}/note.txt`), 'The test run deleted note.txt');
+  });
+
+  await test(`${label}: a failing step stops the run`, async () => {
+    const r = await run(
+      workflow(`${label} failure`, [
+        step('copy', { from: at(id, `${base}/no-such-file.txt`), to: at('local', local) }),
+        step('write-text', { file: at(id, `${base}/after-failure.txt`), text: 'should not exist' }),
+      ]),
+      'failed'
+    );
+    assert(r.steps[1]?.status !== 'ok', 'The step after the failure ran');
+    assert(!(await exists(id, `${base}/after-failure.txt`)), 'The step after the failure wrote its file');
+  });
+
+  await test(`${label}: deploy and nightly backup recipes`, async () => {
+    const deploy = await app(
+      'recipe',
+      'deploy-site',
+      { project: site, server: id, remote: `${base}/www`, exclude: '*.tmp', after: '', webhook: '' },
+      `${label} deploy`
+    );
+    // The recipe ends with a desktop notification; leave it out where none can be shown.
+    if (process.env.E2E_NO_NOTIFICATIONS) deploy.steps = deploy.steps.filter((x) => x.kind !== 'desktop-notify');
+    await run(deploy, 'success', { answer: true });
+    const www = await names(id, `${base}/www`);
+    assert(sameList(www, ['css', 'index.html']), `Deployed: ${www.join(', ')} (draft.tmp must be left out)`);
+
+    // A second deploy finds nothing new.
+    const again = await run(deploy, 'success', { answer: true });
+    const sync = again.steps.find((x) => /^0 files copied\b.*\bunchanged/.test(x.message ?? ''));
+    assert(sync, `The second deploy did not report “nothing new”: ${again.steps.map((x) => x.message).join(' | ')}`);
+
+    const backups = join(local, `backups-${key}`);
+    const backup = await app(
+      'recipe',
+      'nightly-backup',
+      { server: id, remote: `${base}/www`, backups, keep: '2', time: '02:00', webhook: '' },
+      `${label} backup`
+    );
+    await run(backup);
+    const dated = readdirSync(backups);
+    assert(dated.length === 1, `Backups: ${dated.join(', ')}`);
+    assert(existsSync(join(backups, dated[0], 'www', 'index.html')), `The backup has no www/index.html: ${readdirSync(join(backups, dated[0])).join(', ')}`);
+  });
+
+  if (key === 'sftp') {
+    await test(`${label}: production servers need the workflow's consent`, async () => {
+      const prodId = await app('saveProfile', { ...s.profile, name: 'E2E production', options: { ...s.profile.options, ui_production: 'true' } }, s.password);
+      const write = (allow) =>
+        workflow(`Production ${allow ? 'allowed' : 'refused'}`, [step('write-text', { file: at(prodId, `${base}/prod.txt`), text: 'changed' })], {
+          allowProduction: allow,
+        });
+      const refused = await run(write(false), 'failed');
+      assert(/production/i.test(refused.message + refused.steps.map((x) => x.message).join(' ')), `Refused for another reason: ${refused.message}`);
+      assert(!(await exists(prodId, `${base}/prod.txt`)), 'The refused workflow wrote anyway');
+      await run(write(true));
+      assert(await exists(prodId, `${base}/prod.txt`), 'The allowed workflow did not write');
+    });
+  }
+
+  await test(`${label}: clean up`, async () => {
+    await run(workflow(`${label} clean up`, [step('delete', { target: at(id, base) })]));
+    assert(!(await exists(id, base)), 'The test folder is still there');
+  });
+}
+
+async function localTests() {
+  await test('This computer: copy, zip, unzip, keep newest', async () => {
+    const out = join(local, 'out');
+    await run(
+      workflow('Local files', [
+        step('mkdir', { folder: at('local', join(out, 'a')) }),
+        step('mkdir', { folder: at('local', join(out, 'b')) }),
+        step('mkdir', { folder: at('local', join(out, 'c')) }),
+        step('copy', { from: at('local', site), to: at('local', out) }),
+        step('zip', { target: at('local', join(out, 'site')), archiveName: 'site.zip' }),
+        step('mkdir', { folder: at('local', join(out, 'unpacked')) }),
+        step('unzip', { archive: at('local', join(out, 'site.zip')), folder: join(out, 'unpacked') }),
+      ])
+    );
+    assert(existsSync(join(out, 'site', 'css', 'site.css')), 'The copy is missing site/css/site.css');
+    const unpacked = readdirSync(join(out, 'unpacked'));
+    assert(unpacked.length > 0, 'Nothing was unpacked');
+
+    // Folders a, b, c: keep the newest 1 of the folders named like "?".
+    await run(workflow('Keep newest', [step('keep-newest', { in: at('local', out), count: 1, pattern: '?', what: 'folders' })]));
+    const left = readdirSync(out).filter((n) => n.length === 1);
+    assert(left.length === 1, `Single-letter folders left: ${left.join(', ')}`);
+  });
+}
+
+// ── Run ───────────────────────────────────────────────────────────────────
+
+const driver = await startDriver();
+let failed = 0;
+try {
+  session = (
+    await wd('POST', '/session', {
+      capabilities: { alwaysMatch: { browserName: 'wry', 'tauri:options': { application: APP } } },
+    })
+  ).sessionId;
+  await wd('POST', `/session/${session}/timeouts`, { script: 600_000 });
+  await findMainWindow();
+  console.log(`FilePilot is up. Servers: ${wanted.join(', ') || 'none'}. Local files in ${local}\n`);
+
+  await localTests();
+  for (const key of wanted) await serverTests(key);
+  await app('disconnectAll');
+} catch (e) {
+  console.error(`\nThe tests could not run: ${e.stack || e}`);
+  failed++;
+} finally {
+  if (session) await wd('DELETE', `/session/${session}`).catch(() => {});
+  driver.kill();
+  rmSync(local, { recursive: true, force: true });
+  rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+}
+
+failed += results.filter((r) => !r.ok).length;
+console.log(`\n${results.filter((r) => r.ok).length} passed, ${results.filter((r) => !r.ok).length} failed.`);
+process.exit(failed ? 1 : 0);

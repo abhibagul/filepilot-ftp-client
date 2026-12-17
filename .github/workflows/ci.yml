@@ -73,3 +73,44 @@ jobs:
       - name: Server logs
         if: failure()
         run: docker compose -f tests/servers/docker-compose.yml logs
+
+  # The real app runs workflows against the test servers (scripts/e2e/run.mjs).
+  e2e:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      # WebKitWebDriver drives the app's window; Xvfb gives it a screen;
+      # gnome-keyring keeps the saved passwords, as on a Linux desktop.
+      - name: Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+            libdbus-1-dev pkg-config webkit2gtk-driver xvfb gnome-keyring dbus-x11
+      - name: tauri-driver
+        run: cargo install tauri-driver --locked
+      - name: Start test servers
+        run: docker compose -f tests/servers/docker-compose.yml up -d --wait --wait-timeout 300
+      - run: npm ci
+      - name: Build the app with test hooks
+        run: npm run tauri build -- --debug --no-bundle --config '{"identifier":"com.filepilot.e2e","build":{"beforeBuildCommand":"npm run build:e2e"}}'
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+      - name: Workflows against SFTP, FTP, FTPS and S3
+        env:
+          FILEPILOT_APP: target/debug/filepilot
+          # No notification service on the runner: the deploy test leaves out
+          # its desktop notification.
+          E2E_NO_NOTIFICATIONS: '1'
+        run: |
+          dbus-run-session -- bash -c '
+            echo -n e2e | gnome-keyring-daemon --unlock --components=secrets > /dev/null
+            xvfb-run -a node scripts/e2e/run.mjs'
+      - name: Server logs
+        if: failure()
+        run: docker compose -f tests/servers/docker-compose.yml logs

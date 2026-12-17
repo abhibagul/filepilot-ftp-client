@@ -49,6 +49,11 @@ async function start() {
     await import('./mock-tauri');
   }
 
+  // Hooks for the end-to-end tests (scripts/e2e). Only in `vite build --mode e2e`.
+  if (import.meta.env.MODE === 'e2e') {
+    await import('./e2e/hooks');
+  }
+
   // Scripts, automations and pinned items from the database (see
   // durableStorage) must be in place before the stores read them.
   await restoreDurable();

@@ -13,8 +13,12 @@ use std::path::PathBuf;
 
 const APP_IDENTIFIER: &str = "com.filepilot.app";
 
-/// Root of all FilePilot user data.
+/// Root of all FilePilot user data. `FILEPILOT_DATA_DIR` replaces it, for
+/// tests that run the app next to a real installation (scripts/e2e).
 pub fn app_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("FILEPILOT_DATA_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
     dirs::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join(APP_IDENTIFIER)

@@ -8,6 +8,7 @@
     "predev": "node scripts/stop-dev-mcp.mjs",
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:e2e": "tsc && vite build --mode e2e",
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",
