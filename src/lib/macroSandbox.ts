@@ -145,6 +145,12 @@ export function createApi(log: (line: string) => void, testRun = false) {
     log(`[test run] Would ${what}`);
     return true;
   };
+  // In a test run, what earlier calls would have made: a later step that uses
+  // it (delete the .enc copy, list the new folder) then works as for real.
+  const made = new Set<string>();
+  const placeKey = (connId: string, path: string) => `${connId}|${path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()}`;
+  const wouldMake = (connId: string, path: string) => made.add(placeKey(connId, path));
+  const wasMade = (connId: string, path: string) => made.has(placeKey(connId, path));
 
   return {
     log: (...parts: unknown[]) => {
@@ -167,13 +173,18 @@ export function createApi(log: (line: string) => void, testRun = false) {
 
     list: async (where: unknown, path: string) => {
       const c = await resolve(where);
+      // A folder an earlier step would have made is empty in a test run.
+      if (testRun && wasMade(c, path)) return [];
       const res = c === 'local' ? await api.listLocalDirectory(path) : await api.listDirectory(c, path);
       return res.entries.filter((e) => e.path !== 'PARENT_DIR').map(toEntry);
     },
 
     copy: async (from: unknown, fromPath: string, to: unknown, toPath: string) => {
       const [src, dest] = [await resolve(from), await resolve(to)];
-      if (testRun) return wouldDo(`copy ${placeName(src, fromPath)} → ${placeName(dest, toPath)}`);
+      if (testRun) {
+        wouldMake(dest, toPath);
+        return wouldDo(`copy ${placeName(src, fromPath)} → ${placeName(dest, toPath)}`);
+      }
       log(`Copying ${placeName(src, fromPath)} → ${placeName(dest, toPath)}`);
       const id = await api.migrateFolders(transferId(src), fromPath, transferId(dest), toPath, false, { skipUnchanged: true });
       const t = await waitForTransfer(id);
@@ -183,7 +194,10 @@ export function createApi(log: (line: string) => void, testRun = false) {
 
     move: async (from: unknown, fromPath: string, to: unknown, toPath: string) => {
       const [src, dest] = [await resolve(from), await resolve(to)];
-      if (testRun) return wouldDo(`move ${placeName(src, fromPath)} → ${placeName(dest, toPath)}`);
+      if (testRun) {
+        wouldMake(dest, toPath);
+        return wouldDo(`move ${placeName(src, fromPath)} → ${placeName(dest, toPath)}`);
+      }
       log(`Moving ${placeName(src, fromPath)} → ${placeName(dest, toPath)}`);
       const id = await api.migrateFolders(transferId(src), fromPath, transferId(dest), toPath, true);
       const t = await waitForTransfer(id);
@@ -200,6 +214,7 @@ export function createApi(log: (line: string) => void, testRun = false) {
       let parent = sep > 0 ? trimmed.slice(0, sep) : sep === 0 ? '/' : '.';
       if (/^[a-zA-Z]:$/.test(parent)) parent += '\\';
       const name = trimmed.slice(sep + 1);
+      if (testRun && wasMade(c, trimmed)) return wouldDo(`delete ${placeName(c, trimmed)} (made earlier in this run)`);
       const listing = c === 'local' ? await api.listLocalDirectory(parent) : await api.listDirectory(c, parent);
       const entry = listing.entries.find((e) => e.path === trimmed || e.name === name);
       if (!entry) throw new Error(`Not found: ${placeName(c, path)}`);
@@ -216,6 +231,7 @@ export function createApi(log: (line: string) => void, testRun = false) {
       const slash = Math.max(oldPath.lastIndexOf('/'), oldPath.lastIndexOf('\\'));
       const newPath = (slash >= 0 ? oldPath.slice(0, slash + 1) : '') + newName;
       if (testRun) {
+        wouldMake(c, newPath);
         wouldDo(`rename ${placeName(c, oldPath)} → ${newName}`);
         return newPath;
       }
@@ -226,7 +242,10 @@ export function createApi(log: (line: string) => void, testRun = false) {
 
     mkdir: async (where: unknown, path: string, recursive = true) => {
       const c = await resolve(where);
-      if (testRun) return wouldDo(`create the folder ${placeName(c, path)}`);
+      if (testRun) {
+        wouldMake(c, path);
+        return wouldDo(`create the folder ${placeName(c, path)}`);
+      }
       await api.createDirectory(c, path, recursive);
       return true;
     },
@@ -242,7 +261,10 @@ export function createApi(log: (line: string) => void, testRun = false) {
 
     writeText: async (where: unknown, path: string, content: string) => {
       const c = await resolve(where);
-      if (testRun) return wouldDo(`write ${String(content ?? '').length} characters to ${placeName(c, path)}`);
+      if (testRun) {
+        wouldMake(c, path);
+        return wouldDo(`write ${String(content ?? '').length} characters to ${placeName(c, path)}`);
+      }
       await api.writeFileContent(c, path, content);
       return true;
     },
@@ -254,10 +276,16 @@ export function createApi(log: (line: string) => void, testRun = false) {
       return api.downloadUrlToPath(url, transferId(c), folder);
     },
 
-    encrypt: async (srcPath: string, destPath: string, password: string) =>
-      testRun ? wouldDo(`encrypt ${srcPath} → ${destPath}`) : api.encryptFile(srcPath, destPath, password || ''),
-    decrypt: async (srcPath: string, destPath: string, password: string) =>
-      testRun ? wouldDo(`decrypt ${srcPath} → ${destPath}`) : api.decryptFile(srcPath, destPath, password || ''),
+    encrypt: async (srcPath: string, destPath: string, password: string) => {
+      if (!testRun) return api.encryptFile(srcPath, destPath, password || '');
+      wouldMake('local', destPath);
+      return wouldDo(`encrypt ${srcPath} → ${destPath}`);
+    },
+    decrypt: async (srcPath: string, destPath: string, password: string) => {
+      if (!testRun) return api.decryptFile(srcPath, destPath, password || '');
+      wouldMake('local', destPath);
+      return wouldDo(`decrypt ${srcPath} → ${destPath}`);
+    },
 
     /** Send a message to a Slack / Discord / Teams style webhook. */
     notify: async (webhookUrl: string, message: string) => {
@@ -290,6 +318,7 @@ export function createApi(log: (line: string) => void, testRun = false) {
     exists: async (where: unknown, path: string) => {
       try {
         const c = await resolve(where);
+        if (testRun && wasMade(c, path)) return true;
         const { parent, name } = splitPath(path);
         const listing = c === 'local' ? await api.listLocalDirectory(parent) : await api.listDirectory(c, parent);
         return listing.entries.some((e) => e.path !== 'PARENT_DIR' && (e.name === name || e.path === path));
@@ -346,7 +375,13 @@ export function createApi(log: (line: string) => void, testRun = false) {
     keepNewest: async (where: unknown, folder: string, count: number, options: FindOptions = {}) => {
       const c = await resolve(where);
       const items = await createApi(log, testRun).find(c, folder, { what: 'both', ...options, recursive: false });
-      const keep = Math.max(0, Math.floor(Number(count) || 0));
+      let keep = Math.max(0, Math.floor(Number(count) || 0));
+      if (testRun) {
+        // What this run would have just made there is the newest.
+        const inFolder = placeKey(c, folder) + '/';
+        const newOnes = [...made].filter((k) => k.startsWith(inFolder) && !k.slice(inFolder.length).includes('/')).length;
+        keep = Math.max(0, keep - newOnes);
+      }
       const extra = items.slice(keep);
       if (extra.length === 0) {
         log(`${items.length} item(s) in ${placeName(c, folder)}: nothing to delete`);
@@ -417,6 +452,7 @@ export function createApi(log: (line: string) => void, testRun = false) {
       const sep = parent.includes('\\') || /^[a-zA-Z]:/.test(parent) ? '\\' : '/';
       const archive = parent.replace(/[/\\]+$/, '') + sep + archiveName;
       if (testRun) {
+        wouldMake(c, archive);
         wouldDo(`pack ${placeName(c, path)} into ${placeName(c, archive)}`);
         return archive;
       }

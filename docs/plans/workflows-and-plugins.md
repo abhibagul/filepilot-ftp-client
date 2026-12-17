@@ -260,7 +260,11 @@ registry entries with sha256, marked verified):
   Not done yet: the "files appear in a folder" trigger (a schedule with
   "For each … only new ones" covers it for now), and reviewing sync conflicts
   of workflow syncs (the Scheduler tab only shows the old jobs' conflicts).
-- [ ] Stage 4, recipes and guide.
+- [x] Stage 4, recipes and guide. Ten recipes (the list above; "share link"
+  in client delivery left out: it needs a pre-signed URL step). Each one is
+  test-run in the unit tests against a fake file system; not yet against a
+  real SFTP server. Test runs now remember what earlier steps would have made
+  (a later step deleting or listing it works as it would for real).
 - [ ] Stage 5, plugin platform.
 - [ ] Stage 6, store and first-party plugins.
 

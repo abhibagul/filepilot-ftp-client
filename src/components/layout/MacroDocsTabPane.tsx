@@ -1,267 +1,367 @@
-import { FileCode, HelpCircle } from 'lucide-react';
+import { useRef, useState, type ReactNode } from 'react';
+import { BookOpen, Sparkles, Hand, CalendarClock, Zap, FlaskConical, ShieldAlert, Braces, HelpCircle, Play, Code2, Workflow as WorkflowIcon } from 'lucide-react';
+import { RECIPES } from '../../lib/workflows/recipes';
+import { STEP_GROUPS, allSteps } from '../../lib/workflows/catalog';
+import { ITEM_TOKENS, TIME_TOKENS } from '../../lib/workflows/tokens';
+import { FP_API, signature } from '../../lib/fpApi';
+import { EVENT_FIELDS, EVENT_LABELS, type AutomationEventType } from '../../stores/automationStore';
+import { StepIcon } from '../workflows/fields';
+import { openNewWorkflow } from '../workflows/NewWorkflowDialog';
+
+/**
+ * The Workflows guide. The step and fp references are made from the same
+ * definitions the app uses (lib/workflows/catalog.ts, lib/fpApi.ts), so they
+ * always match.
+ */
+
+const SECTIONS = [
+  { id: 'start', label: 'What workflows do', icon: Sparkles },
+  { id: 'first', label: 'Your first workflow', icon: Play },
+  { id: 'triggers', label: 'What starts a workflow', icon: Zap },
+  { id: 'steps', label: 'All the steps', icon: WorkflowIcon },
+  { id: 'values', label: 'Values like {date}', icon: Braces },
+  { id: 'safety', label: 'Test runs and safety', icon: FlaskConical },
+  { id: 'code', label: 'Writing code (fp)', icon: Code2 },
+  { id: 'faq', label: 'Questions', icon: HelpCircle },
+] as const;
+
+const card = 'bg-surface-3 border border-border rounded-2xl p-5 space-y-3';
+const code = 'px-1 py-0.5 rounded bg-surface-2 border border-border font-mono text-[11px] text-text-primary';
+
+const recipeGroup = (category: string) =>
+  category === 'Alerts' ? 'Messages' : category === 'Websites' ? 'Server' : category === 'Backups' ? 'Find' : 'Files';
+
+function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <section id={`guide-${id}`} aria-labelledby={`guide-${id}-title`} className="space-y-4 scroll-mt-4">
+      <h2 id={`guide-${id}-title`} tabIndex={-1} className="text-lg font-bold text-text-primary focus:outline-none">
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+const P = ({ children }: { children: ReactNode }) => <p className="text-[13px] text-text-secondary leading-relaxed">{children}</p>;
+
+const TRIGGERS: [typeof Hand, string, string][] = [
+  [
+    Hand,
+    'By hand',
+    'Click Run (or ▶ in the sidebar), use its keyboard shortcut, or run it from the command palette (Ctrl+K). Turn on “Offer it when right-clicking files” to run it on the files you select: {file} and {path} are the file, and “The trigger’s server” is where it is. “Show it in the SSH terminal” adds it to the terminal’s quick commands.',
+  ],
+  [
+    CalendarClock,
+    'On a schedule',
+    'Every few minutes, hourly, daily at a time, on some weekdays, monthly, or a custom schedule. Workflows run while FilePilot is open; with “Run a missed run when FilePilot starts”, a run missed while it was closed happens once at the next start.',
+  ],
+  [
+    Zap,
+    'When something happens',
+    'An upload or download finishes, a transfer fails, a server connects or disconnects, FilePilot starts. You can limit it to one server, or to files like *.csv. What happened is available as values: {file}, {server}, {error}…',
+  ],
+];
+
+const FAQ: [string, string][] = [
+  ['Do workflows run when FilePilot is closed?', 'No. They run while FilePilot is open (it can stay in the background). A scheduled run missed while it was closed can run once at the next start.'],
+  [
+    'Where did my macros, automations and scheduled jobs go?',
+    'They are workflows now, in the sidebar under Workflows, and run as before. The old ones are kept (scheduled jobs paused) in case you need them, under Transfers → Scheduler.',
+  ],
+  ['A step failed. What now?', 'Open the workflow: the step shows the error, and Runs → Log has the details. Fix the step and test-run again.'],
+  [
+    'Can a workflow ask me something?',
+    'Yes, when you run it by hand: add questions in its settings (“Ask when run by hand”) and use the answers as {input.name}, or add an “Ask me” step for a yes/no question.',
+  ],
+  ['Can I add my own kinds of steps?', 'Plugins will be able to add steps, like “Clear Cloudflare cache”. Until then, “Run JavaScript” can do anything fp offers.'],
+];
 
 export function MacroDocsTabPane() {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [current, setCurrent] = useState<string>('start');
+  const go = (id: string) => {
+    setCurrent(id);
+    const el = bodyRef.current?.querySelector<HTMLElement>(`#guide-${id}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
+  };
+
   return (
-    <div className="flex-1 flex flex-col bg-surface-0 overflow-hidden text-left animate-scale-in text-text-primary">
-      {/* Header */}
-      <div className="px-5 py-4 border-b border-border bg-surface-1 flex items-center gap-2.5 shrink-0 shadow-sm">
-        <HelpCircle size={18} className="text-[#00b857] animate-pulse" />
-        <h3 className="text-sm font-bold text-text-primary uppercase tracking-wider">
-          Macros & Automated Actions - Beginner Friendly Guide
-        </h3>
+    <div className="flex-1 flex min-h-0 bg-surface-0 text-left text-text-primary">
+      <nav aria-label="Guide contents" className="w-56 shrink-0 border-r border-border bg-surface-2/60 p-3 space-y-0.5 overflow-y-auto hidden md:block">
+        <div className="flex items-center gap-2 px-2 pt-1 pb-3">
+          <BookOpen size={15} className="text-brand-500" aria-hidden />
+          <span className="text-sm font-bold">Workflows guide</span>
+        </div>
+        {SECTIONS.map((s) => {
+          const Icon = s.icon;
+          return (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => go(s.id)}
+              aria-current={current === s.id ? 'true' : undefined}
+              className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs border-none cursor-pointer ${
+                current === s.id ? 'bg-brand-500/12 text-text-primary font-semibold' : 'bg-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary'
+              }`}
+            >
+              <Icon size={13} aria-hidden className={current === s.id ? 'text-brand-500' : 'text-text-muted'} />
+              {s.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div ref={bodyRef} className="flex-1 min-w-0 overflow-y-auto">
+        <div className="max-w-3xl mx-auto px-8 py-8 space-y-12">
+          <Section id="start" title="What workflows do">
+            <P>
+              A workflow does a job for you: <b>when</b> something happens (you click Run, it’s 2 at night, an upload finishes), it{' '}
+              <b>does</b> a list of steps (copy, sync, rename, delete, post to Slack…). You build it with blocks, or write it as code if
+              you like. These are ready to use: pick one and fill in the blanks.
+            </P>
+            <div className="grid sm:grid-cols-2 gap-2">
+              {RECIPES.map((r) => (
+                <div key={r.id} className="flex items-start gap-3 p-3 rounded-xl border border-border bg-surface-3">
+                  <StepIcon name={r.icon} group={recipeGroup(r.category)} />
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-xs font-bold text-text-primary">{r.title}</h3>
+                    <p className="text-[11px] text-text-secondary leading-snug mt-0.5">{r.summary}</p>
+                    <button
+                      type="button"
+                      onClick={() => openNewWorkflow(r.id)}
+                      aria-label={`Use “${r.title}”`}
+                      className="mt-1.5 text-[11px] font-semibold text-brand-500 hover:underline bg-transparent border-none p-0 cursor-pointer"
+                    >
+                      Use this
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Section>
+
+          <Section id="first" title="Your first workflow, in three minutes">
+            <P>Let’s make one that tidies a folder: it deletes .tmp files older than a week.</P>
+            <ol className="list-decimal pl-5 space-y-2 text-[13px] text-text-secondary leading-relaxed">
+              <li>
+                In the sidebar, open <b>Workflows</b> and click <b>+</b>, then <b>Start from scratch</b>.
+              </li>
+              <li>
+                Click the <b>When</b> card. Leave it on <b>By hand</b> for now (later: <b>On a schedule</b>, every Sunday).
+              </li>
+              <li>
+                Click <b>Add a step</b>, type <i>for each</i> and press Enter. On the right, choose <b>This computer</b>, pick the folder,
+                write <span className={code}>*.tmp</span> under “Names like” and <span className={code}>7</span> under “Only if older
+                than”.
+              </li>
+              <li>
+                Inside it, click <b>Add a step</b> and choose <b>Delete</b>. It already says <span className={code}>{'{item.path}'}</span>:
+                “the file For each found”.
+              </li>
+              <li>
+                Click <b>Test run</b>. Below the steps you see each file it <i>would</i> delete. Nothing is deleted yet.
+              </li>
+              <li>
+                Happy? Click <b>Run</b>. Every run is kept under <b>History</b>.
+              </li>
+            </ol>
+            <P>
+              Tip: drag steps from the <b>Blocks</b> list on the left onto the steps, move them with Alt+↑ / Alt+↓, and remove them with
+              Delete. Ctrl+Z undoes.
+            </P>
+          </Section>
+
+          <Section id="triggers" title="What starts a workflow">
+            <div className="grid gap-2">
+              {TRIGGERS.map(([Icon, title, text]) => (
+                <div key={title} className={`${card} flex gap-3 !space-y-0`}>
+                  <Icon size={16} className="text-brand-500 shrink-0 mt-0.5" aria-hidden />
+                  <div>
+                    <h3 className="text-xs font-bold text-text-primary">{title}</h3>
+                    <p className="text-[12px] text-text-secondary leading-relaxed mt-1">{text}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Section>
+
+          <Section id="steps" title="All the steps">
+            <P>
+              Every step reads as a sentence in the editor. A place is “where” (this computer, a saved connection, the trigger’s server,
+              or where the file of a For each is) plus a path. If a step fails, the workflow stops, unless you set that step to “Note
+              the problem and go on”.
+            </P>
+            {STEP_GROUPS.map((g) => {
+              const steps = allSteps().filter((s) => s.group === g.id);
+              if (steps.length === 0) return null;
+              return (
+                <div key={g.id} className="space-y-2">
+                  <h3 className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
+                    {g.label} <span className="normal-case font-normal tracking-normal">· {g.description}</span>
+                  </h3>
+                  <div className="rounded-2xl border border-border divide-y divide-border bg-surface-3">
+                    {steps.map((s) => (
+                      <div key={s.kind} className="flex gap-3 p-4">
+                        <StepIcon name={s.icon} group={s.group} />
+                        <div className="min-w-0 space-y-1">
+                          <h4 className="text-xs font-bold text-text-primary">{s.title}</h4>
+                          <p className="text-[12px] text-text-secondary leading-relaxed">{s.description}</p>
+                          {s.fields.some((f) => f.type !== 'code') && (
+                            <p className="text-[11px] text-text-muted leading-relaxed">
+                              Asks for:{' '}
+                              {s.fields
+                                .filter((f) => f.type !== 'code')
+                                .map((f) => f.label.toLowerCase())
+                                .join(' · ')}
+                            </p>
+                          )}
+                          {s.changes && <p className="text-[11px] text-text-muted">Changes files or servers: a test run only says what it would do.</p>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </Section>
+
+          <Section id="values" title="Values like {date}">
+            <P>
+              In names, paths and messages you can put values in braces. The <span className={code}>{'{ }'}</span> button next to a field
+              lists the ones that work there. A value FilePilot doesn’t know stays as it is, so a typo shows in the test run.
+            </P>
+            <TokenTable title="Date and time" rows={TIME_TOKENS} />
+            <P>
+              Any date can be written your way: <span className={code}>{'{date:dd.MM.yyyy}'}</span>,{' '}
+              <span className={code}>{'{item.modified:yyyy-MM}'}</span>. Letters: yyyy year, MM month, dd day, HH hour, mm minute, ss second,
+              dddd weekday, MMMM month name.
+            </P>
+            <TokenTable title="Inside For each: the file it found" rows={ITEM_TOKENS} />
+            <div className="space-y-2">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-text-muted">What happened (When something happens)</h3>
+              <div className="rounded-2xl border border-border divide-y divide-border bg-surface-3">
+                {(Object.keys(EVENT_LABELS) as AutomationEventType[]).map((e) => (
+                  <div key={e} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5">
+                    <span className="text-xs text-text-primary w-56 shrink-0">{EVENT_LABELS[e]}</span>
+                    <span className="flex flex-wrap gap-1">
+                      {EVENT_FIELDS[e]
+                        .filter((f) => f !== 'connectionId')
+                        .map((f) => (
+                          <code key={f} className={code}>{`{${f}}`}</code>
+                        ))}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <P>
+              Also: <span className={code}>{'{workflow}'}</span> its name, <span className={code}>{'{input.name}'}</span> answers to the
+              questions it asks when run by hand, <span className={code}>{'{archive}'}</span> the archive “Pack” made, and{' '}
+              <span className={code}>{'{output}'}</span> what the last SSH command printed.
+            </P>
+          </Section>
+
+          <Section id="safety" title="Test runs and safety">
+            <div className={card}>
+              <h3 className="flex items-center gap-2 text-xs font-bold text-text-primary">
+                <FlaskConical size={14} className="text-brand-500" aria-hidden /> Test run first
+              </h3>
+              <P>
+                A test run does everything that only looks (lists folders, finds files, checks what a sync would copy) and skips everything
+                that changes something, saying what it <i>would</i> do: “Would delete C:/logs/old.log”. The numbers are real, so you see
+                exactly which files a step would touch.
+              </P>
+            </div>
+            <div className={card}>
+              <h3 className="flex items-center gap-2 text-xs font-bold text-text-primary">
+                <ShieldAlert size={14} className="text-amber-500" aria-hidden /> Production servers
+              </h3>
+              <P>
+                Servers you marked as production are protected. Workflows run on their own, so they can’t ask you first: a workflow may
+                only change a production server when “Allowed to change production servers” is on in its settings. Workflows moved from
+                your old scheduled jobs and automations have it on, as they could change those servers before.
+              </P>
+            </div>
+            <div className={card}>
+              <h3 className="text-xs font-bold text-text-primary">Results and history</h3>
+              <P>
+                Each run ends as Finished, Finished with problems, Failed or Stopped, with every step’s result and a log. The last 30 runs
+                of each workflow are kept. A workflow that ran on its own and had a problem also tells you, with a message and a desktop
+                notification.
+              </P>
+            </div>
+          </Section>
+
+          <Section id="code" title="Writing code (fp)">
+            <P>
+              For anything the blocks can’t do, write JavaScript: a whole workflow in code (+ → Write code), or a “Run JavaScript” step
+              among blocks. Your code runs in a sandbox and can only use <span className={code}>fp</span>. Most calls are async: put{' '}
+              <span className={code}>await</span> in front. A saved connection is named by its name, e.g.{' '}
+              <span className={code}>{"await fp.list('Shop server', '/var/www')"}</span>; <span className={code}>null</span> is this computer.
+              Any block workflow can be shown as code (⋯ → Show as code) to see how it’s done.
+            </P>
+            {(['Basics', 'Connections', 'Files', 'Server', 'Messages'] as const).map((group) => (
+              <div key={group} className="space-y-2">
+                <h3 className="text-[11px] font-bold uppercase tracking-wider text-text-muted">{group}</h3>
+                <div className="rounded-2xl border border-border divide-y divide-border bg-surface-3">
+                  {FP_API.filter((c) => c.group === group).map((c) => (
+                    <div key={c.name} className="p-4 space-y-2">
+                      <h4 className="font-mono text-xs font-bold text-text-primary">{signature(c)}</h4>
+                      <p className="text-[12px] text-text-secondary leading-relaxed">
+                        {c.description} {c.changes && <span className="text-text-muted">(A test run reports it instead.)</span>}
+                      </p>
+                      {c.params.length > 0 && (
+                        <dl className="text-[11px] grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 m-0">
+                          {c.params.map((p) => (
+                            <div key={p.name} className="contents">
+                              <dt className="font-mono text-text-primary">{p.name}</dt>
+                              <dd className="text-text-muted m-0">{p.description}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      )}
+                      <pre className="m-0 p-2.5 rounded-lg bg-surface-1 border border-border text-[11px] font-mono text-text-primary whitespace-pre-wrap">{c.example}</pre>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <div className={card}>
+              <h3 className="font-mono text-xs font-bold text-text-primary">fp.event</h3>
+              <P>
+                What started the run: <span className={code}>null</span> when run by hand, else its values (see “Values like {'{date}'}”
+                above), e.g. <span className={code}>fp.event.file</span>, <span className={code}>fp.event.server</span>. In a “Run JavaScript”
+                step inside For each, <span className={code}>fp.event.item</span> is the file.
+              </P>
+            </div>
+          </Section>
+
+          <Section id="faq" title="Questions">
+            {FAQ.map(([q, a]) => (
+              <div key={q} className={card}>
+                <h3 className="text-xs font-bold text-text-primary">{q}</h3>
+                <P>{a}</P>
+              </div>
+            ))}
+          </Section>
+        </div>
       </div>
+    </div>
+  );
+}
 
-      {/* Docs Body Content */}
-      <div className="flex-1 overflow-y-auto p-6 md:p-8 space-y-6 max-w-4xl mx-auto scrollbar-thin scrollbar-thumb-border">
-        
-        {/* Intro */}
-        <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-3">
-          <h4 className="text-base font-bold text-text-primary flex items-center gap-2">
-            <FileCode size={16} className="text-[#00b857]" />
-            <span>What are Macros?</span>
-          </h4>
-          <p className="text-xs leading-relaxed text-text-secondary">
-            Think of a <b>Macro</b> as a smart checklist of actions that FilePilot performs automatically for you. 
-            Instead of manually clicking around to copy folders, rename files, or backup directories every day, you can write a short list of instructions (a script) and let FilePilot do the hard work in one click.
-          </p>
-          <div className="p-3 bg-surface-2 rounded-xl border border-border text-xs text-text-secondary space-y-1">
-            <p className="font-bold text-text-primary">💡 Easy Drag & Drop Shortcut:</p>
-            <p>You don't need to type file paths manually! Simply grab any file or folder from your file pane and drag it directly into the script editor to automatically paste it.</p>
+function TokenTable({ title, rows }: { title: string; rows: { token: string; label: string }[] }) {
+  return (
+    <div className="space-y-2">
+      <h3 className="text-[11px] font-bold uppercase tracking-wider text-text-muted">{title}</h3>
+      <div className="rounded-2xl border border-border divide-y divide-border bg-surface-3">
+        {rows.map((r) => (
+          <div key={r.token} className="flex items-baseline gap-3 px-4 py-2">
+            <code className="px-1 py-0.5 rounded bg-surface-2 border border-border font-mono text-[11px] text-text-primary shrink-0 w-48">{r.token}</code>
+            <span className="text-[12px] text-text-secondary">{r.label}</span>
           </div>
-        </div>
-
-        {/* Connection Parameters */}
-        <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-3">
-          <h4 className="text-xs font-bold text-text-primary uppercase tracking-wider">How to tell the script which drive to use</h4>
-          <p className="text-xs text-text-secondary leading-relaxed">
-            When you instruct FilePilot to copy, move, or rename things, it needs to know whether the files are on your computer or a remote server.
-          </p>
-          <ul className="list-disc pl-5 text-xs text-text-secondary space-y-2">
-            <li>
-              <b>Your Computer (Local):</b> Use the word <code className="bg-surface-2 border border-border text-text-primary px-1 py-0.5 rounded font-semibold">null</code> (no quotes).
-            </li>
-            <li>
-              <b>A saved connection:</b> its name, in quotes, e.g.{' '}
-              <code className="bg-surface-2 border border-border text-text-primary px-1 py-0.5 rounded font-semibold">await fp.list('My server', '/var/www')</code>.
-              FilePilot connects when needed and reuses the connection if it is already open. A wrong name stops with the list of
-              your saved connections.
-            </li>
-            <li>
-              <b>Try it safely:</b> <b>Test run</b> shows what the script would copy, delete or change, without doing it. A run
-              where a step failed ends with “Finished with problems”, also if the script caught the error.
-            </li>
-          </ul>
-        </div>
-
-        {/* Automations */}
-        <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-3">
-          <h4 className="text-xs font-bold text-text-primary uppercase tracking-wider">Running a script automatically</h4>
-          <p className="text-xs text-text-secondary leading-relaxed">
-            In <b>Settings → Automations</b>, choose an event (an upload finishes, a connection opens, a scheduled job ends…)
-            and <b>Run a script</b>. The script then gets <code className="bg-surface-2 border border-border text-text-primary px-1 py-0.5 rounded font-semibold">fp.event</code>{' '}
-            with what happened, for example <code>fp.event.file</code>, <code>fp.event.remotePath</code>,{' '}
-            <code>fp.event.connectionId</code> or <code>fp.event.status</code>. Run by hand, <code>fp.event</code> is <code>null</code>.
-          </p>
-          <p className="text-xs text-text-secondary leading-relaxed">
-            Scripts run isolated from the app (no access to its windows or settings) and can be stopped at any time.
-            Also available: <code>fp.readText(drive, path)</code>, <code>fp.writeText(drive, path, text)</code>,{' '}
-            <code>fp.toast(message)</code>.
-          </p>
-        </div>
-
-        <hr className="border-border" />
-
-        {/* API Functions */}
-        <div className="space-y-4">
-          <h4 className="text-xs font-bold text-text-primary uppercase tracking-wider">Commands You Can Use</h4>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            
-            {/* fp.list */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">1. Look inside a folder</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.list(drive, folderPath)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Tells the script to look inside a folder and return a list of all files inside it.
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`// Look inside C:\\temp on your computer
-const files = await fp.list(null, 'C:\\\\temp');
-
-// Log the name of each file to the console
-for (const file of files) {
-  fp.log("Found file: " + file.name);
-}`}
-              </pre>
-            </div>
-
-            {/* fp.copy */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">2. Copy a file or folder</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.copy(fromDrive, source, toDrive, destination)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Copies a file or folder from one place to another. Works between your computer and remote servers.
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`// Copy C:\\logs folder to a server's /backups folder
-await fp.copy(null, 'C:\\\\logs', server, '/backups'); // server = await fp.connect('My S3 bucket')`}
-              </pre>
-            </div>
-
-            {/* fp.move */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">3. Move a file or folder</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.move(fromDrive, source, toDrive, destination)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Moves a file or folder. This is like copying, except it deletes the original file after it safely arrives at the destination.
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`// Move file from server to local folder
-await fp.move(server, '/outbox/report.pdf', null, 'D:\\\\reports');`}
-              </pre>
-            </div>
-
-            {/* fp.rename */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">4. Rename a file or folder</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.rename(drive, filePath, newName)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Renames a file or folder. You just need to specify the path and the new name.
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`// Rename old.txt to new.txt locally
-await fp.rename(null, 'C:\\\\old.txt', 'new.txt');`}
-              </pre>
-            </div>
-
-            {/* fp.delete */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">5. Delete a file or folder</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.delete(drive, path)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Permanently deletes a file or folder. Be careful with this one!
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`// Delete temporary file from computer
-await fp.delete(null, 'C:\\\\temp\\\\unneeded.tmp');`}
-              </pre>
-            </div>
-
-            {/* fp.notify */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">6. Send alert messages to Slack/Discord</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.notify(webhookUrl, message)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Sends a chat message to a Slack or Discord channel. Useful for notifying your team when a backup is complete.
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`const url = 'https://discord.com/api/webhooks/...';
-await fp.notify(url, '🎉 Macro Sync complete successfully!');`}
-              </pre>
-            </div>
-
-            {/* fp.log */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">7. Print status messages</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">fp.log(message)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Prints a text message to the black "Console Log Output" panel on the right side of the screen so you can track progress.
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`fp.log('Script is at step 3: copying files now...');`}
-              </pre>
-            </div>
-
-            {/* fp.sleep */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">8. Wait / Pause execution</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.sleep(milliseconds)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Tells the script to pause and wait for a specified number of milliseconds (1000 milliseconds = 1 second).
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`fp.log('Waiting 5 seconds...');
-await fp.sleep(5000);`}
-              </pre>
-            </div>
-
-            {/* fp.downloadUrl */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">9. Download direct URL files</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.downloadUrl(url, destDrive, destPath)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Downloads files directly from a public web URL into the local or remote target destination.
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`await fp.downloadUrl("https://example.com/data.zip", null, "C:\\\\temp");`}
-              </pre>
-            </div>
-
-            {/* fp.mkdir */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">10. Create a folder directory</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.mkdir(drive, folderPath)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Creates a new folder directory in the target workspace destination (local or remote).
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`await fp.mkdir("sftp-server", "/backups/today");`}
-              </pre>
-            </div>
-
-            {/* fp.chmod */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">11. Set folder permissions</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.chmod(drive, path, permissions)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Modifies file permissions on target local or remote files. Uses standard UNIX octals.
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`await fp.chmod("sftp-server", "/backups/script.sh", "755");`}
-              </pre>
-            </div>
-
-            {/* fp.encrypt & decrypt */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2">
-              <h5 className="text-xs font-bold text-text-primary">12. Encrypt & Decrypt files (E2EE)</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.encrypt(src, dest, pass) / decrypt(src, dest, pass)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Encrypts or decrypts local files using FilePilot's AES-256 E2EE algorithm.
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`await fp.encrypt("C:\\\\temp\\\\raw.txt", "C:\\\\temp\\\\raw.enc", "pass123");`}
-              </pre>
-            </div>
-
-            {/* fp.ssh */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2 col-span-1 md:col-span-2">
-              <h5 className="text-xs font-bold text-text-primary">13. Execute SSH Shell command</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">await fp.ssh(credentials, command)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Connects to a remote server using SSH and runs a command, returning the stdout console output.
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`const output = await fp.ssh({ host: "10.0.0.5", username: "admin", password: "pwd" }, "ls -la");
-fp.log("SSH output: " + output);`}
-              </pre>
-            </div>
-
-            {/* fp.toast */}
-            <div className="bg-surface-3 border border-border p-5 rounded-2xl shadow-sm space-y-2 col-span-1 md:col-span-2">
-              <h5 className="text-xs font-bold text-text-primary">14. Trigger Toast alert notification</h5>
-              <code className="text-[#00b857] font-mono font-bold text-xs block">fp.toast(message, type)</code>
-              <p className="text-[11px] text-text-secondary leading-relaxed">
-                Triggers a premium, in-app toast notification alert in the main workspace view. Types include 'info', 'success', 'warning', and 'error'.
-              </p>
-              <pre className="bg-surface-2 p-3 rounded-xl text-[11px] font-mono text-text-primary overflow-x-auto leading-relaxed">
-{`fp.toast("Backup transfer successfully completed!", "success");`}
-              </pre>
-            </div>
-
-          </div>
-
-        </div>
-
+        ))}
       </div>
     </div>
   );

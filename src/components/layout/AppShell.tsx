@@ -33,7 +33,7 @@ import { useThemeStore } from '../../stores/themeStore';
 import { UpdateBanner } from './UpdateBanner';
 import { TitleBar, WindowOutline } from './TitleBar';
 import { WorkflowEditorTabPane, runByHand } from '../workflows/WorkflowEditorTabPane';
-import { NewWorkflowDialog } from '../workflows/WorkflowsPanel';
+import { NewWorkflowDialog } from '../workflows/NewWorkflowDialog';
 import { shortcutFromEvent } from '../workflows/TriggerEditor';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { useA11yPrefs } from '../../lib/a11yPrefs';
@@ -75,11 +75,11 @@ export function AppShell() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>('general');
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showMigrationModal, setShowMigrationModal] = useState(false);
-  const [showNewWorkflow, setShowNewWorkflow] = useState(false);
+  const [showNewWorkflow, setShowNewWorkflow] = useState<{ recipe?: string } | null>(null);
 
-  // "New workflow" from the sidebar, the palette and the gallery.
+  // "New workflow" from the sidebar, the palette and the guide (maybe at a recipe).
   useEffect(() => {
-    const open = () => setShowNewWorkflow(true);
+    const open = (e: Event) => setShowNewWorkflow((e as CustomEvent<{ recipe?: string } | undefined>).detail ?? {});
     window.addEventListener('open-new-workflow', open);
     return () => window.removeEventListener('open-new-workflow', open);
   }, []);
@@ -415,7 +415,7 @@ export function AppShell() {
       <CommandPalette />
 
       {/* Migration Wizard Modal */}
-      {showNewWorkflow && <NewWorkflowDialog onClose={() => setShowNewWorkflow(false)} />}
+      {showNewWorkflow && <NewWorkflowDialog recipeId={showNewWorkflow.recipe} onClose={() => setShowNewWorkflow(null)} />}
       {showMigrationModal && (
         <MigrationWizardModal onClose={() => setShowMigrationModal(false)} />
       )}

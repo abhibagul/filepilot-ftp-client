@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Play, Search, Hand, CalendarClock, Zap, BookOpen, Blocks, Code2, X, Square } from 'lucide-react';
+import { Play, Search, Hand, CalendarClock, Zap, BookOpen, Square } from 'lucide-react';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useModalStore } from '../../stores/modalStore';
@@ -37,55 +37,6 @@ export function createWorkflow(mode: 'blocks' | 'code', name?: string, extra: Pa
 
 export function newWorkflow() {
   window.dispatchEvent(new CustomEvent('open-new-workflow'));
-}
-
-/** "New workflow": blocks or code (ready-made recipes come with the gallery). */
-export function NewWorkflowDialog({ onClose }: { onClose: () => void }) {
-  const choose = (mode: 'blocks' | 'code') => {
-    createWorkflow(mode);
-    onClose();
-  };
-  const options: { mode: 'blocks' | 'code'; icon: typeof Blocks; title: string; text: string }[] = [
-    { mode: 'blocks', icon: Blocks, title: 'Build with blocks', text: 'Pick what starts it, then add steps: copy, sync, rename, delete, post to Slack… No code needed.' },
-    { mode: 'code', icon: Code2, title: 'Write code', text: 'JavaScript with fp, for anything the blocks can’t do. Test runs and history work the same.' },
-  ];
-  return (
-    <div role="dialog" aria-modal="true" aria-labelledby="new-wf-title" className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/55" onClick={onClose} />
-      <div className="relative w-full max-w-lg rounded-2xl border border-border bg-surface-1 shadow-2xl text-left animate-scale-in">
-        <div className="flex items-center justify-between px-5 pt-5 pb-2">
-          <h2 id="new-wf-title" className="text-sm font-bold text-text-primary">
-            New workflow
-          </h2>
-          <button type="button" onClick={onClose} aria-label="Close" className="w-7 h-7 rounded-md flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer">
-            <X size={15} />
-          </button>
-        </div>
-        <p className="px-5 text-[11px] text-text-secondary">A workflow does things for you: when you click Run, on a schedule, or when something happens.</p>
-        <div className="p-5 grid gap-2">
-          {options.map((o) => {
-            const Icon = o.icon;
-            return (
-              <button
-                key={o.mode}
-                type="button"
-                onClick={() => choose(o.mode)}
-                className="flex items-start gap-3 text-left p-3.5 rounded-xl border border-border bg-surface-3 hover:border-brand-500 hover:bg-brand-500/5 cursor-pointer"
-              >
-                <span className="w-9 h-9 rounded-lg bg-brand-500/15 text-brand-500 flex items-center justify-center shrink-0" aria-hidden>
-                  <Icon size={18} />
-                </span>
-                <span>
-                  <span className="block text-xs font-bold text-text-primary">{o.title}</span>
-                  <span className="block text-[11px] text-text-secondary leading-snug mt-0.5">{o.text}</span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  );
 }
 
 const GROUPS: { type: Workflow['trigger']['type']; label: string; icon: typeof Hand }[] = [
