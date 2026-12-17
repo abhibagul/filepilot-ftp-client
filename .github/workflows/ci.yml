@@ -30,6 +30,8 @@ jobs:
         run: npm test
       - name: Build
         run: npx vite build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
 
   rust:
     strategy:
@@ -59,6 +61,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
+      # libdbus-sys (saved passwords on Linux) needs the D-Bus headers.
+      - name: Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
       - name: Start test servers
         run: docker compose -f tests/servers/docker-compose.yml up -d --wait --wait-timeout 300
       - name: Round trips against SFTP, FTP, FTPS and S3
