@@ -531,6 +531,29 @@ export async function toggleDevtools(): Promise<void> {
   return invoke('toggle_devtools');
 }
 
+export interface WebResponse {
+  status: number;
+  ok: boolean;
+  headers: Record<string, string>;
+  body: string;
+}
+
+/**
+ * A web request made by the app (not the web view, whose cross-site rules
+ * would block webhooks and APIs). `publicOnly`: internet addresses only.
+ */
+export async function webRequest(request: {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  publicOnly?: boolean;
+}): Promise<WebResponse> {
+  return invoke('web_request', {
+    request: { url: request.url, method: request.method ?? 'GET', headers: request.headers ?? {}, body: request.body, public_only: !!request.publicOnly },
+  });
+}
+
 export async function executeSshCommand(credentials: any, command: string): Promise<string> {
   return invoke('execute_ssh_command', { credentials, command });
 }

@@ -273,7 +273,16 @@ registry entries with sha256, marked verified):
   from a folder with reload on save, "New plugin…" starter, per-plugin log;
   both guides rewritten. Toolbar commands are not done (menu and palette
   cover them).
-- [ ] Stage 6, store and first-party plugins.
+- [x] Stage 6, store and first-party plugins (app 0.4.0). Web requests from
+  workflows and plugins go through FilePilot (`web_request` in Rust), so
+  Slack, Teams, Discord and Cloudflare work despite the window's CORS rules;
+  plugins only reach public internet addresses (no redirects, private and
+  local addresses refused after DNS). Store page: filters (updates, installed,
+  reviewed, tags), what each plugin adds, permission chips, "needs FilePilot
+  x.y", update all. Four plugins in the filepilot-plugins repository
+  (Cloudflare cache purge, Slack/Teams/Discord, image tools, WordPress
+  helper) with tests, a repeatable zip build and catalogue entries; they
+  need FilePilot 0.4.0. Not tested against the real services yet.
 
 ## Stages
 

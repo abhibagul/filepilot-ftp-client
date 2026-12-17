@@ -70,6 +70,12 @@ declare const FilePilotAPI: {
   saveSetting(key: string, value: string): Promise<void>;
   /** A short message in FilePilot. */
   notify(title: string, body?: string): Promise<void>;
+  /**
+   * A web request made by FilePilot (needs "network"). Unlike fetch(), it is
+   * not blocked by browser cross-site rules, so any API or webhook works.
+   * Only internet addresses: never this computer or the local network.
+   */
+  http(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; ok: boolean; headers: Record<string, string>; body: string }>;
   log(level: 'info' | 'warn' | 'error', message: string): void;
   refreshPanel(id: string): void;
 };

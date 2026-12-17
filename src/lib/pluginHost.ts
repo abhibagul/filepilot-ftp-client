@@ -136,6 +136,11 @@ const FilePilotAPI = Object.freeze({
   getSetting(key) { return __call('getSetting', [__text(key)]); },
   saveSetting(key, value) { return __call('saveSetting', [__text(key), __text(value)]); },
   notify(title, body) { return __call('notify', [__text(title), __text(body)]); },
+  /** A web request through FilePilot (needs "network"; internet addresses only). */
+  http(url, options) {
+    options = options || {};
+    return __call('http', [__text(url), { method: __text(options.method || 'GET'), headers: options.headers || {}, body: options.body === undefined ? undefined : __text(options.body) }]);
+  },
 });
 self.FilePilotAPI = FilePilotAPI;
 

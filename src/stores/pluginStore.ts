@@ -202,6 +202,13 @@ async function handlePluginCall(pluginId: string, pluginName: string, method: st
   switch (method) {
     case 'ctx':
       return handleContextCall(pluginId, args);
+    case 'http': {
+      const manifest = manifests.get(pluginId);
+      if (!manifest?.permissions?.includes('network')) throw new Error(`${pluginName} has no permission to use the internet (it needs "network")`);
+      const [url, options] = args as [string, { method?: string; headers?: Record<string, string>; body?: string }];
+      const { webRequest } = await import('../lib/tauri-api');
+      return webRequest({ url, method: options?.method, headers: options?.headers, body: options?.body, publicOnly: true });
+    }
     case 'getSetting':
       return (await invoke<string | null>('get_setting', { key: settingKey(args[0]) })) ?? null;
     case 'saveSetting':

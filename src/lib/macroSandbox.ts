@@ -123,6 +123,35 @@ function splitPath(path: string): { parent: string; name: string } {
   return { parent, name: trimmed.slice(sep + 1) };
 }
 
+/**
+ * What a chat webhook expects: Slack and Mattermost read `text`, Discord
+ * `content`, Teams (workflow webhooks) an Adaptive Card; anything else gets
+ * both text fields.
+ */
+export function webhookPayload(url: string, message: string): unknown {
+  const host = (() => {
+    try {
+      return new URL(url).hostname;
+    } catch {
+      return '';
+    }
+  })();
+  if (host.endsWith('discord.com') || host.endsWith('discordapp.com')) return { content: message.slice(0, 2000) };
+  if (host.endsWith('logic.azure.com') || host.endsWith('webhook.office.com') || host.includes('powerautomate') || host.includes('powerplatform')) {
+    return {
+      type: 'message',
+      attachments: [
+        {
+          contentType: 'application/vnd.microsoft.card.adaptive',
+          content: { type: 'AdaptiveCard', version: '1.4', body: [{ type: 'TextBlock', text: message, wrap: true }] },
+        },
+      ],
+    };
+  }
+  if (host.endsWith('hooks.slack.com')) return { text: message };
+  return { text: message, content: message };
+}
+
 /** How a place reads in the log: "Shop server:/var/www" or "C:\\Reports". */
 function placeName(connId: string, path: string): string {
   if (connId === 'local') return path;
@@ -291,12 +320,13 @@ export function createApi(log: (line: string) => void, testRun = false) {
     notify: async (webhookUrl: string, message: string) => {
       if (!/^https?:\/\//i.test(String(webhookUrl ?? ''))) throw new Error('fp.notify needs a webhook address (https://…)');
       if (testRun) return wouldDo(`post to the webhook: ${message}`);
-      const response = await fetch(webhookUrl, {
+      const response = await api.webRequest({
+        url: webhookUrl,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: message, text: message }),
+        body: JSON.stringify(webhookPayload(webhookUrl, String(message ?? ''))),
       });
-      if (!response.ok) throw new Error(`Webhook failed: ${response.status} ${response.statusText}`);
+      if (!response.ok) throw new Error(`Webhook failed: ${response.status} ${response.body.slice(0, 200)}`);
       return true;
     },
 
@@ -491,9 +521,9 @@ export function createApi(log: (line: string) => void, testRun = false) {
         return { status: 0, ok: true, body: '' };
       }
       log(`${method} ${url}`);
-      const response = await fetch(url, { method, headers: options.headers, body: method === 'GET' || method === 'HEAD' ? undefined : options.body });
-      const body = (await response.text()).slice(0, 100_000);
-      if (!response.ok) throw new Error(`${url} answered ${response.status} ${response.statusText}`);
+      const response = await api.webRequest({ url, method, headers: options.headers, body: method === 'GET' || method === 'HEAD' ? undefined : options.body });
+      const body = response.body.slice(0, 100_000);
+      if (!response.ok) throw new Error(`${url} answered ${response.status}: ${body.slice(0, 200)}`);
       return { status: response.status, ok: response.ok, body };
     },
 

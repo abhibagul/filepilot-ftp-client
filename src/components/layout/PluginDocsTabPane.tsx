@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy } from 'lucide-react';
+import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy } from 'lucide-react';
 import { PERMISSIONS, PERMISSION_TEXT } from '../../lib/pluginContributions';
 import { PLUGIN_TYPES, starterFiles } from '../../lib/pluginStarter';
 import { useToastStore } from '../../stores/toastStore';
@@ -26,6 +26,7 @@ const PARTS = [
       { id: 'previews', label: 'File previews', icon: Eye },
       { id: 'protocols', label: 'Connection types', icon: Server },
       { id: 'panels', label: 'Panels', icon: LayoutPanelLeft },
+      { id: 'web', label: 'Calling the internet', icon: Globe },
       { id: 'settings', label: 'Settings', icon: KeyRound },
       { id: 'debug', label: 'Testing and debugging', icon: Bug },
       { id: 'publish', label: 'Publishing', icon: Send },
@@ -328,6 +329,22 @@ FilePilotAPI.registerPanel('counter', {
   render: () => '<p>Clicked ' + count + ' times</p><button data-action="add">Add one</button>',
   onAction: async (action) => { if (action === 'add') count++; },
 });`}</Code>
+          </Section>
+
+          <Section id="web" title="Calling the internet">
+            <P>
+              With the <code className={c}>network</code> permission, use <code className={c}>FilePilotAPI.http(url, {'{ method, headers, body }'})</code>{' '}
+              to call an API or a webhook. FilePilot makes the request itself, so APIs that don’t allow browsers (Cloudflare, Slack
+              webhooks) work. It reaches internet addresses only, never this computer or the local network, and returns{' '}
+              <code className={c}>{'{ status, ok, headers, body }'}</code>.
+            </P>
+            <Code copy>{`const token = await FilePilotAPI.getSetting('token');
+const res = await FilePilotAPI.http('https://api.example.com/purge', {
+  method: 'POST',
+  headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ everything: true }),
+});
+if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
           </Section>
 
           <Section id="settings" title="Settings">

@@ -64,6 +64,7 @@ pub fn run() {
             commands::file_ops::read_file_binary,
             commands::file_ops::write_file_content,
             commands::file_ops::write_file_binary,
+            commands::web::web_request,
             commands::file_ops::get_file_metadata,
             commands::file_ops::backup_revert_file,
             commands::file_ops::search_files,
