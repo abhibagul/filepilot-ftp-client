@@ -1,8 +1,8 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-// @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
 // Paths compared with forward slashes and in lower case (Windows paths ignore case).
@@ -21,13 +21,15 @@ const WATCHED = [
   "vite.config.ts",
 ];
 
+const nodeStorageOff: string[] =
+  process.allowedNodeEnvironmentFlags.has("--experimental-webstorage") ? ["--no-experimental-webstorage"] : [];
+
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [react(), tailwindcss()],
 
   // App version shown in the UI, taken from package.json.
   define: {
-    // @ts-expect-error process is a nodejs global
     __APP_VERSION__: JSON.stringify(process.env.npm_package_version || "dev"),
   },
 
@@ -57,6 +59,15 @@ export default defineConfig(async () => ({
         const rel = f.slice(projectRoot.length + 1);
         return !WATCHED.some((name) => rel === name || rel.indexOf(`${name}/`) === 0);
       },
+    },
+  },
+
+  // Unit tests (vitest). Node 25 and newer have their own localStorage, which
+  // hides the test window's and fails without a storage file: turn it off.
+  test: {
+    poolOptions: {
+      forks: { execArgv: nodeStorageOff },
+      threads: { execArgv: nodeStorageOff },
     },
   },
 }));
