@@ -253,7 +253,13 @@ registry entries with sha256, marked verified):
 - [x] Stage 2, workflow engine. Not switched on yet: moving the old things
   over and starting schedules and event triggers (`startWorkflows`) happen
   with stage 3, so nothing changes until the Workflows screens exist.
-- [ ] Stage 3, builder.
+- [x] Stage 3, builder. Switched on: at the first start, macros, automations,
+  scheduled jobs and your own SSH macros become workflows (kept: the old
+  records; paused: the old jobs; stopped: old automation rules). Moved items
+  keep "allowed to change production servers", as they could before.
+  Not done yet: the "files appear in a folder" trigger (a schedule with
+  "For each … only new ones" covers it for now), and reviewing sync conflicts
+  of workflow syncs (the Scheduler tab only shows the old jobs' conflicts).
 - [ ] Stage 4, recipes and guide.
 - [ ] Stage 5, plugin platform.
 - [ ] Stage 6, store and first-party plugins.

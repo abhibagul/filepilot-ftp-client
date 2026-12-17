@@ -73,6 +73,7 @@ export async function resolveConnection(where: unknown, log?: (line: string) => 
     );
   }
   const { connectionId, opened } = await store.connectInBackground(profile);
+  if (!connectionId) throw new Error(`Could not connect to ${profile.name}`);
   if (opened) log?.(`Connected to ${profile.name}`);
   return connectionId;
 }

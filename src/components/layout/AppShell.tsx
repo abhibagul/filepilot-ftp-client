@@ -32,6 +32,10 @@ import { SshMacroEditorTabPane } from './SshMacroEditorTabPane';
 import { useThemeStore } from '../../stores/themeStore';
 import { UpdateBanner } from './UpdateBanner';
 import { TitleBar, WindowOutline } from './TitleBar';
+import { WorkflowEditorTabPane, runByHand } from '../workflows/WorkflowEditorTabPane';
+import { NewWorkflowDialog } from '../workflows/WorkflowsPanel';
+import { shortcutFromEvent } from '../workflows/TriggerEditor';
+import { useWorkflowStore } from '../../stores/workflowStore';
 import { useA11yPrefs } from '../../lib/a11yPrefs';
 import { isTypingTarget } from '../../lib/shortcuts';
 import { fileListCommand, focusFileList } from '../../lib/fileActions';
@@ -71,6 +75,31 @@ export function AppShell() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>('general');
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showMigrationModal, setShowMigrationModal] = useState(false);
+  const [showNewWorkflow, setShowNewWorkflow] = useState(false);
+
+  // "New workflow" from the sidebar, the palette and the gallery.
+  useEffect(() => {
+    const open = () => setShowNewWorkflow(true);
+    window.addEventListener('open-new-workflow', open);
+    return () => window.removeEventListener('open-new-workflow', open);
+  }, []);
+
+  // Workflows' own shortcuts (Ctrl+Alt+… set in their "When").
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isTypingTarget(e.target)) return;
+      const shortcut = shortcutFromEvent(e);
+      if (!shortcut) return;
+      const wf = useWorkflowStore
+        .getState()
+        .workflows.find((w) => w.enabled && w.trigger.type === 'manual' && w.trigger.shortcut === shortcut);
+      if (!wf) return;
+      e.preventDefault();
+      void runByHand(wf.id);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [bottomExpanded, setBottomExpandedState] = useState(
     () => localStorage.getItem('filepilot_bottom_panel_collapsed') !== 'true'
   );
@@ -310,6 +339,9 @@ export function AppShell() {
             if (activeTab?.type === 'ssh-macro-editor') {
               return <SshMacroEditorTabPane key={activeTab.id} tab={activeTab} />;
             }
+            if (activeTab?.type === 'workflow-editor') {
+              return <WorkflowEditorTabPane key={activeTab.id} tab={activeTab} />;
+            }
             return (() => {
               const showBottom = showMessageLog || showTransferPanel;
               if (showBottom && bottomExpanded) {
@@ -383,6 +415,7 @@ export function AppShell() {
       <CommandPalette />
 
       {/* Migration Wizard Modal */}
+      {showNewWorkflow && <NewWorkflowDialog onClose={() => setShowNewWorkflow(false)} />}
       {showMigrationModal && (
         <MigrationWizardModal onClose={() => setShowMigrationModal(false)} />
       )}

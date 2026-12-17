@@ -8,6 +8,7 @@ import { SettingsSection, NotificationsCard, VerifyUploadsCard, RestoreSessionCa
 import { AboutTab, CreditsTab } from './settings/AboutTab';
 import { KeyboardTab } from './settings/KeyboardTab';
 import { AccessibilityTab } from './settings/AccessibilityTab';
+import { MovedToWorkflows, movedToWorkflows } from '../workflows/MovedToWorkflows';
 import {
   X, Award, AlertCircle, CheckCircle, Loader2, Globe, Eye, EyeOff, Server, Lock, Cpu, Timer, Check, Search,
   SlidersHorizontal, Accessibility, Keyboard, Shield, Bot, Zap, Puzzle, Building2, Import, Info, Heart,
@@ -1031,11 +1032,14 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
               <PluginsTab onClose={onClose} loading={loading} setLoading={setLoading} setError={setError} setSuccess={setSuccess} />
             )}
 
-            {activeTab === 'automation' && (
-              <div className="flex-1 overflow-y-auto p-6 md:p-8 animate-fade-in">
-                <AutomationPanel onCloseSettings={onClose} />
-              </div>
-            )}
+            {activeTab === 'automation' &&
+              (movedToWorkflows() ? (
+                <MovedToWorkflows what="Automations" only="event" onOpen={onClose} />
+              ) : (
+                <div className="flex-1 overflow-y-auto p-6 md:p-8 animate-fade-in">
+                  <AutomationPanel onCloseSettings={onClose} />
+                </div>
+              ))}
 
             {activeTab === 'agents' && <AgentsTab />}
 

@@ -32,6 +32,40 @@ import {
 } from 'lucide-react';
 
 import { SplitPane } from './SplitPane';
+import { useWorkflowStore } from '../../stores/workflowStore';
+import { createWorkflow } from '../workflows/WorkflowsPanel';
+import type { Workflow } from '../../lib/workflows/types';
+
+/** Workflows shown as quick commands: their SSH commands, typed into the terminal. */
+function terminalWorkflowSnippets(workflows: Workflow[]): MacroSnippet[] {
+  return workflows
+    .filter((w) => w.enabled && w.trigger.type === 'manual' && w.trigger.inTerminal)
+    .map((w) => ({
+      id: `workflow:${w.id}`,
+      label: w.name,
+      command: w.steps
+        .filter((s) => s.enabled && s.kind === 'ssh')
+        .map((s) => String(s.params.commands ?? ''))
+        .join('\n'),
+      category: 'Workflows',
+    }))
+    .filter((m) => m.command.trim());
+}
+
+const isWorkflowSnippet = (m: MacroSnippet) => !!m.id?.startsWith('workflow:');
+
+function openSnippetWorkflow(id: string) {
+  const wf = useWorkflowStore.getState().workflows.find((w) => w.id === id.slice('workflow:'.length));
+  if (wf) useFileSystemStore.getState().addWorkflowTab(wf.id, wf.name);
+}
+
+/** A new quick command: a workflow with an SSH step, shown in the terminal. */
+function newTerminalWorkflow() {
+  createWorkflow('blocks', 'New quick command', {
+    trigger: { type: 'manual', inTerminal: true },
+    steps: [{ id: `s-${Date.now().toString(36)}`, kind: 'ssh', params: { server: 'active', commands: '' }, enabled: true, onError: 'stop' }],
+  });
+}
 import 'xterm/css/xterm.css';
 
 import {
@@ -599,28 +633,36 @@ export function SshTerminalPanel() {
 
   // Custom Macro creation and deletion helpers
   const [macros, setMacros] = useState<MacroSnippet[]>([]);
+  const workflows = useWorkflowStore((s) => s.workflows);
 
   // Reload macros list from localStorage whenever sidebar tab is displayed or macros are updated
   useEffect(() => {
+    let stored: MacroSnippet[];
     const saved = localStorage.getItem('filepilot_ssh_macros');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        const migrated = parsed.map((m: any) => {
+        stored = parsed.map((m: any) => {
           if (!m.id) {
             return { ...m, id: crypto.randomUUID() };
           }
           return m;
         });
-        setMacros(migrated);
       } catch {
-        setMacros(DEFAULT_MACROS);
+        stored = DEFAULT_MACROS;
       }
     } else {
-      setMacros(DEFAULT_MACROS);
+      stored = DEFAULT_MACROS;
       saveDurable('filepilot_ssh_macros', JSON.stringify(DEFAULT_MACROS));
     }
-  }, [sidebarTab, activeTabId]);
+    // SSH macros you made are workflows now: list those shown in the
+    // terminal instead of the old copies.
+    const moved = new Set(workflows.filter((w) => w.migratedFrom?.kind === 'ssh-macro').map((w) => w.migratedFrom!.id));
+    setMacros([...stored.filter((m) => !moved.has(m.id ?? '')), ...terminalWorkflowSnippets(workflows)]);
+  }, [sidebarTab, activeTabId, workflows]);
+
+  /** Only the macros saved here (not the ones that come from workflows). */
+  const savedMacros = (list: MacroSnippet[]) => list.filter((m) => !isWorkflowSnippet(m));
 
   const handleDuplicateMacro = (macro: MacroSnippet) => {
     const newItem: MacroSnippet = {
@@ -631,14 +673,19 @@ export function SshTerminalPanel() {
     };
     const updated = [...macros, newItem];
     setMacros(updated);
-    saveDurable('filepilot_ssh_macros', JSON.stringify(updated));
+    saveDurable('filepilot_ssh_macros', JSON.stringify(savedMacros(updated)));
   };
 
   const handleDeleteMacroById = (id?: string) => {
     if (!id) return;
+    if (id.startsWith('workflow:')) {
+      // A workflow: change or delete it in Workflows.
+      openSnippetWorkflow(id);
+      return;
+    }
     const updated = macros.filter((m) => m.id !== id);
     setMacros(updated);
-    saveDurable('filepilot_ssh_macros', JSON.stringify(updated));
+    saveDurable('filepilot_ssh_macros', JSON.stringify(savedMacros(updated)));
   };
 
   // Exposes complete terminal scrollback buffer to download
@@ -2555,9 +2602,9 @@ export function SshTerminalPanel() {
                 <div className="px-3.5 py-2.5 border-b border-border/80 text-[11px] font-extrabold uppercase text-slate-400 tracking-wider flex items-center justify-between">
                   <span>Quick Macros</span>
                   <button
-                    onClick={() => useFileSystemStore.getState().addSshMacroEditorTab('', 'New Macro')}
+                    onClick={() => newTerminalWorkflow()}
                     className="p-1 rounded hover:bg-surface-hover text-slate-500 hover:text-white border-none bg-transparent cursor-pointer flex items-center justify-center transition-all"
-                    title="Create new macro in Code Editor Tab"
+                    title="New quick command (a workflow shown in the terminal)"
                   >
                     <Plus size={12} />
                   </button>
@@ -2713,7 +2760,8 @@ export function SshTerminalPanel() {
           </button>
           <button
             onClick={() => {
-              useFileSystemStore.getState().addSshMacroEditorTab(macroContextMenu.macro.id || '', macroContextMenu.macro.label);
+              if (isWorkflowSnippet(macroContextMenu.macro)) openSnippetWorkflow(macroContextMenu.macro.id!);
+              else useFileSystemStore.getState().addSshMacroEditorTab(macroContextMenu.macro.id || '', macroContextMenu.macro.label);
               setMacroContextMenu(null);
             }}
             className="w-full text-left px-3 py-1.5 hover:bg-[#00b857]/15 hover:text-[#00b857] text-text-primary border-none bg-transparent cursor-pointer transition-all flex items-center gap-1.5"

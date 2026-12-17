@@ -21,8 +21,9 @@ export interface FileSystemTab {
   selectedRemotePaths: Set<string>;
   activePane: 'local' | 'remote';
   localGitStatuses: Record<string, 'modified' | 'staged' | 'untracked' | null>;
-  type?: 'file-browser' | 'macro-editor' | 'macro-docs' | 'plugin-panel' | 'plugin-docs' | 'ssh-macro-editor';
+  type?: 'file-browser' | 'macro-editor' | 'macro-docs' | 'plugin-panel' | 'plugin-docs' | 'ssh-macro-editor' | 'workflow-editor';
   macroScriptId?: string;
+  workflowId?: string;
   pluginId?: string;
   pluginPanelId?: string;
   sshMacroId?: string;
@@ -68,6 +69,7 @@ interface FileSystemState {
   // Actions
   addTab: (title?: string, connectionId?: string | null) => void;
   addMacroEditorTab: (scriptId: string, title: string) => void;
+  addWorkflowTab: (workflowId: string, title: string) => void;
   addSshMacroEditorTab: (macroId: string, title: string) => void;
   addMacroDocsTab: () => void;
   addPluginPanelTab: (pluginId: string, panelId: string, title: string) => void;
@@ -344,6 +346,37 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         activeTabId: newId,
         ...newTab
       };
+    });
+  },
+
+  addWorkflowTab: (workflowId, title) => {
+    set((state) => {
+      const existing = state.tabs.find((t) => t.type === 'workflow-editor' && t.workflowId === workflowId);
+      if (existing) {
+        return { activeTabId: existing.id, ...existing, title };
+      }
+      const newId = crypto.randomUUID();
+      const newTab: FileSystemTab = {
+        id: newId,
+        title,
+        connectionId: null,
+        leftConnectionId: null,
+        localPath: '',
+        remotePath: '',
+        localEntries: [],
+        remoteEntries: [],
+        localLoading: false,
+        remoteLoading: false,
+        localError: null,
+        remoteError: null,
+        selectedLocalPaths: new Set(),
+        selectedRemotePaths: new Set(),
+        activePane: 'local',
+        type: 'workflow-editor',
+        localGitStatuses: {},
+        workflowId,
+      };
+      return { tabs: [...state.tabs, newTab], activeTabId: newId, ...newTab };
     });
   },
 

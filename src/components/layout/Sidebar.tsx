@@ -9,7 +9,7 @@ import {
   ChevronRight,
   Shield,
   CloudLightning,
-  FileCode,
+  Workflow,
   Server,
   HardDrive,
   Puzzle,
@@ -35,7 +35,8 @@ import { SavedConnections } from './sidebar/SavedConnections';
 import { ProfileItem } from './sidebar/ProfileItem';
 import { ActivityButton } from './sidebar/ActivityButton';
 import { WorkspacesPanel } from './sidebar/WorkspacesPanel';
-import { MacrosPanel, newMacro } from './sidebar/MacrosPanel';
+import { WorkflowsPanel, newWorkflow } from '../workflows/WorkflowsPanel';
+import { useWorkflowStore } from '../../stores/workflowStore';
 import { PluginsPanel } from './sidebar/PluginsPanel';
 
 interface SidebarProps {
@@ -45,12 +46,12 @@ interface SidebarProps {
   onMigrate: () => void;
 }
 
-type Section = 'connections' | 'workspaces' | 'macros' | 'plugins';
+type Section = 'connections' | 'workspaces' | 'workflows' | 'plugins';
 
 const SECTIONS: { id: Section; label: string; icon: React.ReactNode }[] = [
   { id: 'connections', label: 'Connections', icon: <Server size={17} /> },
   { id: 'workspaces', label: 'This computer', icon: <HardDrive size={17} /> },
-  { id: 'macros', label: 'Macros', icon: <FileCode size={17} /> },
+  { id: 'workflows', label: 'Workflows', icon: <Workflow size={17} /> },
   { id: 'plugins', label: 'Plugins', icon: <Puzzle size={17} /> },
 ];
 
@@ -59,7 +60,8 @@ const LAYOUT_KEY = 'filepilot_sidebar';
 function savedLayout(): { section: Section; open: boolean } {
   try {
     const v = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}');
-    const section = SECTIONS.some((s) => s.id === v.section) ? v.section : 'connections';
+    const wanted = v.section === 'macros' ? 'workflows' : v.section;
+    const section = SECTIONS.some((s) => s.id === wanted) ? wanted : 'connections';
     return { section, open: v.open !== false };
   } catch {
     return { section: 'connections', open: true };
@@ -78,7 +80,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
   const isMasterSet = useSecurityStore((s) => s.isMasterSet);
   const isUnlocked = useSecurityStore((s) => s.isUnlocked);
   const lock = useSecurityStore((s) => s.lock);
-  const scripts = useMacroStore((s) => s.scripts);
+  const workflowCount = useWorkflowStore((s) => s.workflows.length);
   const loadScripts = useMacroStore((s) => s.loadScripts);
   const panelCount = usePluginStore((s) => s.registeredPanels.length);
   const { navigateLocal, navigateRemote, setActivePane } = useFileSystemStore();
@@ -220,9 +222,9 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
           <Plus size={14} />
         </button>
       );
-    if (section === 'macros')
+    if (section === 'workflows')
       return (
-        <button type="button" onClick={newMacro} className={cls} title="New macro" aria-label="New macro">
+        <button type="button" onClick={newWorkflow} className={cls} title="New workflow" aria-label="New workflow">
           <Plus size={14} />
         </button>
       );
@@ -248,7 +250,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
             active={open && section === s.id}
             onClick={() => setSection(s.id)}
             ariaControls="sidebar-panel"
-            badge={s.id === 'macros' ? scripts.length : s.id === 'plugins' ? panelCount : undefined}
+            badge={s.id === 'workflows' ? workflowCount : s.id === 'plugins' ? panelCount : undefined}
             dot={s.id === 'connections' && openCount > 0 ? 'var(--color-accent-green)' : undefined}
           />
         ))}
@@ -314,7 +316,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
               </div>
             )}
             {section === 'workspaces' && <WorkspacesPanel onOpenLocal={openLocal} onPinClick={handlePinClick} />}
-            {section === 'macros' && <MacrosPanel />}
+            {section === 'workflows' && <WorkflowsPanel />}
             {section === 'plugins' && (
               <PluginsPanel onManage={() => window.dispatchEvent(new CustomEvent('open-settings-modal', { detail: { tab: 'plugins' } }))} />
             )}

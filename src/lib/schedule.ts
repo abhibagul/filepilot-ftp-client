@@ -81,9 +81,14 @@ export function fromCron(expr: string): ScheduleSpec {
   if (!isNum(mi) || !isNum(ho)) return { ...base, frequency: 'custom' };
   const time = { minute: Number(mi), hour: Number(ho) };
   if (dom === '*' && dow === '*') return { ...base, ...time, frequency: 'daily' };
-  if (dom === '*' && /^[0-7](,[0-7])*$/.test(dow)) {
-    const days = [...new Set(dow.split(',').map((d) => Number(d) % 7))];
-    return { ...base, ...time, frequency: 'weekly', days };
+  // Weekdays as a list (1,3,5) or ranges (1-5).
+  if (dom === '*' && /^[0-7](-[0-7])?(,[0-7](-[0-7])?)*$/.test(dow)) {
+    const days = new Set<number>();
+    for (const part of dow.split(',')) {
+      const [a, b = a] = part.split('-').map(Number);
+      for (let d = a; d <= b; d++) days.add(d % 7);
+    }
+    return { ...base, ...time, frequency: 'weekly', days: [...days] };
   }
   if (isNum(dom) && dow === '*') return { ...base, ...time, frequency: 'monthly', dayOfMonth: Number(dom) };
   return { ...base, frequency: 'custom' };

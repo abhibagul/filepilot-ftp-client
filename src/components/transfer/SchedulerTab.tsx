@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import * as api from '../../lib/tauri-api';
 import type { SyncJob, SyncJobInput, SyncJobFinished, SyncConflictRecord } from '../../lib/tauri-api';
+import { MovedToWorkflows, movedToWorkflows } from '../workflows/MovedToWorkflows';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useToastStore } from '../../stores/toastStore';
@@ -51,6 +52,9 @@ const iconBtn =
   'p-1.5 rounded-md text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer disabled:opacity-40';
 
 export function SchedulerTab() {
+  // Once jobs are workflows, the old ones are kept here (paused) for their
+  // conflicts and in case one is needed again.
+  const moved = movedToWorkflows();
   const confirm = useModalStore((s) => s.confirm);
   const toast = useToastStore((s) => s.addToast);
   const [jobs, setJobs] = useState<SyncJob[]>([]);
@@ -115,10 +119,11 @@ export function SchedulerTab() {
 
   return (
     <div className="flex flex-col h-full overflow-hidden p-3 gap-3 text-left">
+      {moved && <MovedToWorkflows what="Scheduled jobs" only="schedule" />}
       <div className="flex items-center justify-between gap-3 shrink-0">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-text-primary">
-            <CalendarClock size={14} className="text-brand-400" /> Scheduled jobs
+            <CalendarClock size={14} className="text-brand-400" /> {moved ? 'Old scheduled jobs (paused)' : 'Scheduled jobs'}
           </div>
           <p className="text-[11px] text-text-muted truncate">
             Copy new and changed files between folders on a schedule, while FilePilot is running. A run missed while it

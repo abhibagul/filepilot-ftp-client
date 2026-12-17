@@ -46,6 +46,12 @@ import { productionWarning, guardProduction } from '../../lib/productionGuard';
 import { useExternalEditStore } from '../../stores/externalEditStore';
 import { webUrlFor } from '../../lib/connectionMeta';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { Workflow as WorkflowIcon } from 'lucide-react';
+import { useWorkflowStore } from '../../stores/workflowStore';
+import { runOnFiles } from '../workflows/WorkflowEditorTabPane';
+import type { Workflow } from '../../lib/workflows/types';
+
+const NO_WORKFLOWS: Workflow[] = [];
 import { useClampedPosition, useMenuKeys } from '../../lib/useMenuKeys';
 import type { RowAction } from '../../lib/fileActions';
 
@@ -134,6 +140,10 @@ export function FileRow({
     isLocalFs ? null : paneProfileId || paneHost
   );
   const pinnedItems = useBookmarkStore((s) => s.pinnedItems);
+  const allWorkflows = useWorkflowStore((s) => s.workflows);
+  const fileMenuWorkflows = menuOpen
+    ? allWorkflows.filter((w) => w.enabled && w.trigger.type === 'manual' && w.trigger.inFileMenu)
+    : NO_WORKFLOWS;
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -809,6 +819,26 @@ export function FileRow({
             <Copy size={12} />
             <span>Copy Absolute Path</span>
           </button>
+
+          {fileMenuWorkflows.map((wf) => (
+            <button
+              role="menuitem"
+              type="button"
+              key={wf.id}
+              onClick={() => {
+                setMenuOpen(false);
+                const selected = pane === 'local' ? selectedLocalPaths : selectedRemotePaths;
+                const paths = selected.has(entry.path) && selected.size > 1 ? Array.from(selected) : [entry.path];
+                const files = paths.map((p) => ({ path: p, name: p.split(/[/\\]/).pop() || p }));
+                void runOnFiles(wf.id, files, isLocalFs ? null : connectionId);
+              }}
+              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
+              title={wf.description || 'Run this workflow on the selected item(s)'}
+            >
+              <WorkflowIcon size={12} />
+              <span className="truncate">Run “{wf.name}”</span>
+            </button>
+          ))}
 
           {pane === 'remote' && activeConnection && (
             <button

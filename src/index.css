@@ -193,6 +193,11 @@ body {
   color: #006b30;
 }
 
+/* Amber warnings on light backgrounds: a darker amber (5:1). */
+:root:not([data-theme='dark']) :where(.text-amber-500, .text-amber-400, .text-yellow-500, .text-accent-amber) {
+  color: #a14f00;
+}
+
 /* Fixed greys from before the themes had their own: the theme's muted grey,
    which is readable on both. */
 :root:not([data-theme='dark']) :where(.text-slate-400, .text-slate-450, .text-slate-455),

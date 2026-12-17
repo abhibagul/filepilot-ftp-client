@@ -6,6 +6,7 @@ import { useTransferStore } from './stores/transferStore';
 import { usePluginStore } from './stores/pluginStore';
 import { useMacroStore } from './stores/macroStore';
 import { startAutomations } from './stores/automationStore';
+import { activateWorkflows } from './lib/workflows/activate';
 import { AppShell } from './components/layout/AppShell';
 import type { TransferProgress } from './types/transfer';
 import * as api from './lib/tauri-api';
@@ -62,7 +63,11 @@ export default function App() {
     // Load scripts, then start the automations (they run "app started" rules
     // once; starting twice in React dev StrictMode is ignored).
     useMacroStore.getState().loadScripts();
-    const startupTimer = setTimeout(() => startAutomations(), 1000);
+    const startupTimer = setTimeout(() => {
+      startAutomations();
+      // Macros, automations and scheduled jobs become workflows (once).
+      void activateWorkflows();
+    }, 1000);
 
     // The page has drawn: the app swaps the splash for this window as soon as
     // starting up has finished.

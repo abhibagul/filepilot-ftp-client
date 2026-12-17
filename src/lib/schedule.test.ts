@@ -27,7 +27,8 @@ describe('schedules', () => {
 
   it('describes schedules in plain words', () => {
     expect(describeSchedule('0 2 * * *')).toBe('Every day at 02:00');
-    expect(describeSchedule('30 9 * * 1-5')).toBe('Custom (30 9 * * 1-5)');
+    expect(describeSchedule('30 9 * * 1-5')).toBe('Weekdays at 09:30');
+    expect(describeSchedule('0 8 * * 1-3,5')).toBe('Mon, Tue, Wed, Fri at 08:00');
     expect(describeSchedule('30 9 * * 1,2,3,4,5')).toBe('Weekdays at 09:30');
     expect(describeSchedule('*/10 * * * *')).toBe('Every 10 minutes');
     expect(describeSchedule('0 0 1 1 *')).toBe('Custom (0 0 1 1 *)');

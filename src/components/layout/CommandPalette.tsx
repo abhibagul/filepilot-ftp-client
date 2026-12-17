@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { 
   Search, Command, FileCode, HelpCircle, Laptop, Server, HardDrive, 
-  Settings, RefreshCw, Sliders, LogOut, Shuffle, ShieldCheck 
+  Settings, RefreshCw, Sliders, LogOut, Shuffle, ShieldCheck,
+  Play, Workflow as WorkflowIcon,
 } from 'lucide-react';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -13,6 +14,8 @@ import { openProfile } from '../../lib/openProfile';
 import { ConnectCancelled } from '../../lib/profilePassword';
 import { isFavorite, recentIds } from '../../lib/connectionMeta';
 import type { ConnectionProfile } from '../../types/connection';
+import { useWorkflowStore } from '../../stores/workflowStore';
+import { runByHand } from '../workflows/WorkflowEditorTabPane';
 
 interface PaletteItem {
   id: string;
@@ -365,7 +368,7 @@ export function CommandPalette() {
     },
     {
       id: 'macro-docs',
-      name: 'Open Macro API Documentation Reference',
+      name: 'Open the workflows and scripts guide',
       category: 'Help',
       icon: HelpCircle,
       action: () => useFileSystemStore.getState().addMacroDocsTab(),
@@ -436,7 +439,36 @@ export function CommandPalette() {
     }
   });
 
-  const allCommands = [...staticCommands, ...profileCommands, ...activeConnCommands];
+  // Workflows: run any of them, or make a new one.
+  const workflowCommands: PaletteItem[] = [
+    {
+      id: 'wf-new',
+      name: 'New workflow',
+      category: 'Workflows',
+      icon: WorkflowIcon,
+      action: () => window.dispatchEvent(new CustomEvent('open-new-workflow')),
+    },
+    ...useWorkflowStore
+      .getState()
+      .workflows.filter((w) => w.enabled)
+      .map((w) => ({
+        id: `wf-run-${w.id}`,
+        name: `Run workflow: ${w.name}`,
+        category: 'Workflows',
+        shortcut: w.trigger.type === 'manual' ? w.trigger.shortcut : undefined,
+        icon: Play,
+        action: () => void runByHand(w.id),
+      })),
+    ...useWorkflowStore.getState().workflows.map((w) => ({
+      id: `wf-open-${w.id}`,
+      name: `Edit workflow: ${w.name}`,
+      category: 'Workflows',
+      icon: WorkflowIcon,
+      action: () => useFileSystemStore.getState().addWorkflowTab(w.id, w.name),
+    })),
+  ];
+
+  const allCommands = [...staticCommands, ...workflowCommands, ...profileCommands, ...activeConnCommands];
 
   // Resolve files list
   const activeEntries = activePane === 'local' ? localEntries : remoteEntries;

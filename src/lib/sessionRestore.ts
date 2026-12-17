@@ -14,6 +14,7 @@ import { getSetting } from './tauri-api';
 import { saveDurable } from './durableStorage';
 import { openProfile } from './openProfile';
 import { needsPassword } from './profilePassword';
+import { useWorkflowStore } from '../stores/workflowStore';
 
 const KEY = 'filepilot_session';
 
@@ -25,6 +26,7 @@ interface SavedTab {
   /** Saved connection shown on the right. */
   profileId?: string;
   macroScriptId?: string;
+  workflowId?: string;
   sshMacroId?: string;
   pluginId?: string;
   pluginPanelId?: string;
@@ -65,6 +67,7 @@ function snapshot(): SavedSession {
       remotePath: profileId ? t.remotePath : pending?.path,
       profileId: profileId ?? pending?.profileId,
       macroScriptId: t.macroScriptId,
+      workflowId: t.workflowId,
       sshMacroId: t.sshMacroId,
       pluginId: t.pluginId,
       pluginPanelId: t.pluginPanelId,
@@ -143,6 +146,12 @@ export async function restoreSession(): Promise<void> {
     } else if (t.type === 'macro-editor' && t.macroScriptId && scripts.some((s) => s.id === t.macroScriptId)) {
       fs().addMacroEditorTab(t.macroScriptId, t.title.replace(/^Macro:\s*/, ''));
       tabIds.push(fs().activeTabId);
+    } else if (t.type === 'workflow-editor' && t.workflowId) {
+      const wf = useWorkflowStore.getState().workflows.find((w) => w.id === t.workflowId);
+      if (wf) {
+        fs().addWorkflowTab(wf.id, wf.name);
+        tabIds.push(fs().activeTabId);
+      }
     } else if (t.type === 'ssh-macro-editor' && t.sshMacroId) {
       fs().addSshMacroEditorTab(t.sshMacroId, t.title);
       tabIds.push(fs().activeTabId);

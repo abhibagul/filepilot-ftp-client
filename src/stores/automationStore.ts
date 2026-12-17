@@ -211,6 +211,9 @@ export { emitAutomationEvent, fillTemplate };
 let started = false;
 
 /** Listen for app events and run matching automations (once per app). */
+/** Set when the automations became workflows. */
+export const AUTOMATIONS_MOVED_KEY = 'filepilot_automations_moved';
+
 export function startAutomations() {
   if (started) return;
   started = true;
@@ -227,6 +230,9 @@ export function startAutomations() {
     };
     // Workflows get the same event, with the server named.
     window.dispatchEvent(new CustomEvent('filepilot:workflow-event', { detail: withTime }));
+    // Once automations are workflows, the old rules no longer run (they are
+    // kept, so nothing is lost).
+    if (localStorage.getItem(AUTOMATIONS_MOVED_KEY) === 'true') return;
     for (const rule of useAutomationStore.getState().rules) {
       if (ruleMatches(rule, withTime)) {
         runRule(rule, withTime).catch((err) => console.warn(`Automation "${rule.name}" failed:`, err));

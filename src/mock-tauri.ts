@@ -189,6 +189,18 @@ FilePilotAPI.registerPanel("vault-stats", {
           },
         ];
       }
+      if (cmd === 'connect_to_server') {
+        const r = args?.request ?? {};
+        return { connection_id: `mock-${r.profile_id ?? r.host}`, host: r.host ?? 'mock.example.com', protocol: r.protocol ?? 'sftp', connected: true };
+      }
+      if (cmd === 'list_directory') {
+        return { resolved_path: args?.path ?? '/', entries: [{ name: 'site', path: `${String(args?.path ?? '').replace(/\/$/, '')}/site`, entry_type: 'directory' }] };
+      }
+      if (cmd === 'run_sync_once') {
+        const jobId = `workflow:${Date.now()}`;
+        setTimeout(() => (window as any).__mockEmit('sync-job-finished', { job_id: jobId, name: args.sync.name, transfer_id: 't', status: 'success', message: '12 files copied (3.1 MB), 140 unchanged', conflicts: 0 }), 600);
+        return { job_id: jobId, transfer_id: 't' };
+      }
       if (cmd === 'running_sync_jobs') {
         return {};
       }

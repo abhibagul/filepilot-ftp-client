@@ -13,7 +13,7 @@ import {
   ShieldAlert,
   ArrowLeft,
   ArrowRight,
-  XSquare,
+  XSquare, Workflow
 } from 'lucide-react';
 import { useFileSystemStore, type FileSystemTab } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -48,6 +48,8 @@ export const TabBar: React.FC = () => {
   const [drag, setDrag] = useState<Drag | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<(HTMLDivElement | null)[]>([]);
+  /** The focusable tab inside each (its close button sits beside it). */
+  const tabFocusRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   const profileOf = (tab: FileSystemTab) => {
     const id = tab.connectionId ? sessions[tab.connectionId]?.profileId : null;
@@ -198,6 +200,8 @@ export const TabBar: React.FC = () => {
         return <BookOpen {...props} />;
       case 'ssh-macro-editor':
         return <SquareTerminal {...props} />;
+      case 'workflow-editor':
+        return <Workflow {...props} />;
       default:
         return tab.connectionId ? <Server {...props} /> : <HardDrive {...props} />;
     }
@@ -240,10 +244,7 @@ export const TabBar: React.FC = () => {
               ref={(el) => {
                 tabRefs.current[index] = el;
               }}
-              role="tab"
-              aria-selected={isActive}
-              tabIndex={isActive ? 0 : -1}
-              data-region-focus={isActive ? true : undefined}
+              role="presentation"
               title={tooltip}
               onPointerDown={(e) => onPointerDown(e, index, tab)}
               onPointerMove={onPointerMove}
@@ -256,7 +257,30 @@ export const TabBar: React.FC = () => {
                 }
               }}
               onContextMenu={(e) => openMenu(e, tab, index)}
-              onKeyDown={(e) => {
+              style={{
+                transform: shift ? `translateX(${shift}px)` : undefined,
+                transition: dragging ? 'none' : 'transform 150ms ease',
+                zIndex: dragging ? 20 : isActive ? 10 : undefined,
+              }}
+              className={`group relative flex items-center gap-1 h-[30px] pl-3 pr-1 rounded-t-md text-xs cursor-default shrink min-w-[96px] max-w-[220px] w-[200px] border border-b-0 ${
+                isActive
+                  ? 'bg-surface-0 border-border text-text-primary font-semibold -mb-px h-[31px]'
+                  : 'bg-transparent border-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary'
+              } ${dragging ? 'shadow-lg ring-1 ring-brand-500/40 bg-surface-0' : ''}`}
+            >
+              {accent && <span aria-hidden className="absolute left-2 right-2 top-0 h-[2px] rounded-b" style={{ background: accent }} />}
+              {!accent && isActive && <span aria-hidden className="absolute left-2 right-2 top-0 h-[2px] rounded-b bg-brand-500" />}
+              <div
+                ref={(el) => {
+                  tabFocusRefs.current[index] = el;
+                }}
+                role="tab"
+                aria-selected={isActive}
+                aria-keyshortcuts="Delete Control+W"
+                aria-description={tabs.length > 1 ? 'Delete closes the tab' : undefined}
+                tabIndex={isActive ? 0 : -1}
+                data-region-focus={isActive ? true : undefined}
+                onKeyDown={(e) => {
                 let to = -1;
                 if (e.key === 'ArrowRight') to = (index + 1) % tabs.length;
                 else if (e.key === 'ArrowLeft') to = (index - 1 + tabs.length) % tabs.length;
@@ -270,34 +294,28 @@ export const TabBar: React.FC = () => {
                 if (to < 0) return;
                 e.preventDefault();
                 setActiveTabId(tabs[to].id);
-                tabRefs.current[to]?.focus();
+                tabFocusRefs.current[to]?.focus();
               }}
-              style={{
-                transform: shift ? `translateX(${shift}px)` : undefined,
-                transition: dragging ? 'none' : 'transform 150ms ease',
-                zIndex: dragging ? 20 : isActive ? 10 : undefined,
-              }}
-              className={`group relative flex items-center gap-1.5 h-[30px] pl-3 pr-1.5 rounded-t-md text-xs cursor-default shrink min-w-[96px] max-w-[220px] w-[200px] border border-b-0 ${
-                isActive
-                  ? 'bg-surface-0 border-border text-text-primary font-semibold -mb-px h-[31px]'
-                  : 'bg-transparent border-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-              } ${dragging ? 'shadow-lg ring-1 ring-brand-500/40 bg-surface-0' : ''}`}
-            >
-              {accent && <span aria-hidden className="absolute left-2 right-2 top-0 h-[2px] rounded-b" style={{ background: accent }} />}
-              {!accent && isActive && <span aria-hidden className="absolute left-2 right-2 top-0 h-[2px] rounded-b bg-brand-500" />}
-              <span className={isActive ? 'text-brand-500' : 'text-text-muted'}>{iconOf(tab, accent)}</span>
-              <span className="flex-1 truncate text-left leading-none">{title}</span>
-              {prod && <ShieldAlert size={11} className="shrink-0 text-accent-red" aria-label="Production server" />}
+                className="flex-1 min-w-0 h-full flex items-center gap-1.5 rounded-sm"
+              >
+                <span className={isActive ? 'text-brand-500' : 'text-text-muted'}>{iconOf(tab, accent)}</span>
+                <span className="flex-1 truncate text-left leading-none">{title}</span>
+                {prod && <ShieldAlert size={11} className="shrink-0 text-accent-red" aria-label="Production server" />}
+              </div>
               {tabs.length > 1 && (
                 <button
                   type="button"
+                  // For the mouse; the keyboard closes a tab with Delete or
+                  // Ctrl+W (a tab list may only hold tabs).
+                  tabIndex={-1}
+                  aria-hidden
                   aria-label={`Close ${title}`}
                   title="Close tab (Ctrl+W)"
                   onClick={(e) => {
                     e.stopPropagation();
                     closeTab(tab.id);
                   }}
-                  className={`shrink-0 p-0.5 rounded hover:bg-surface-hover hover:text-accent-red text-text-muted border-none bg-transparent cursor-pointer ${
+                  className={`shrink-0 w-6 h-6 flex items-center justify-center rounded hover:bg-surface-hover hover:text-accent-red text-text-muted border-none bg-transparent cursor-pointer ${
                     isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
                   }`}
                 >

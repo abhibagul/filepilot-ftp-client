@@ -55,6 +55,8 @@ export function migrateToWorkflows(old: OldThings, existing: Workflow[], now = n
     id: newId('wf'),
     name,
     enabled: true,
+    // They could change production servers before: keep working as they did.
+    allowProduction: true,
     migratedFrom,
     createdAt: at,
     updatedAt: at,
