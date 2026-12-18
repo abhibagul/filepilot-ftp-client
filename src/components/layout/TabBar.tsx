@@ -213,7 +213,7 @@ export const TabBar: React.FC = () => {
   return (
     <div
       data-region="Tabs"
-      className="flex items-end bg-surface-2 border-b border-border h-9 select-none w-full shrink-0 px-2 gap-1"
+      className="flex items-end bg-tabbar border-b border-border h-9 select-none w-full shrink-0 px-2 gap-1"
       onDoubleClick={(e) => {
         if (e.target === e.currentTarget || e.target === scrollRef.current) addTab();
       }}
@@ -235,6 +235,8 @@ export const TabBar: React.FC = () => {
           const accent = prod ? '#ef4444' : labelColor(profile);
           const shift = shiftFor(index);
           const dragging = drag?.active && drag.index === index;
+          // A divider after each tab, but not next to the front one.
+          const divider = !isActive && tabs[index + 1]?.id !== activeTabId && index < tabs.length - 1;
           const title = titleOf(tab);
           const tooltip = profile
             ? `${profile.name} — ${tab.remotePath || '/'}${prod ? ' (production)' : ''}`
@@ -265,14 +267,18 @@ export const TabBar: React.FC = () => {
                 transition: dragging ? 'none' : 'transform 150ms ease',
                 zIndex: dragging ? 20 : isActive ? 10 : undefined,
               }}
-              className={`group relative flex items-center gap-1 h-[30px] pl-3 pr-1 rounded-t-md text-xs cursor-default shrink min-w-[96px] max-w-[220px] w-[200px] border border-b-0 ${
+              className={`group relative flex items-center gap-1 pl-3 pr-1 rounded-t-lg text-xs cursor-default shrink min-w-[110px] max-w-[220px] border border-b-0 ${
                 isActive
-                  ? 'bg-surface-0 border-border text-text-primary font-semibold -mb-px h-[31px]'
-                  : 'bg-transparent border-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary'
-              } ${dragging ? 'shadow-lg ring-1 ring-brand-500/40 bg-surface-0' : ''}`}
+                  ? 'bg-surface-1 border-border text-text-primary font-semibold h-[33px] -mb-px'
+                  : 'h-[31px] mb-[1px] bg-transparent border-transparent text-text-secondary hover:bg-surface-1/50 hover:text-text-primary'
+              } ${dragging ? 'shadow-lg ring-1 ring-brand-500/40 !bg-surface-1' : ''}`}
             >
-              {accent && <span aria-hidden className="absolute left-2 right-2 top-0 h-[2px] rounded-b" style={{ background: accent }} />}
-              {!accent && isActive && <span aria-hidden className="absolute left-2 right-2 top-0 h-[2px] rounded-b bg-brand-500" />}
+              {/* The front tab: a line along its top, in the connection's colour or green */}
+              {isActive && (
+                <span aria-hidden className="absolute -left-px -right-px -top-px h-[2px] rounded-t-lg" style={{ background: accent || 'var(--color-brand-500)' }} />
+              )}
+              {!isActive && accent && <span aria-hidden className="absolute left-2.5 right-2.5 top-0.5 h-[2px] rounded-full opacity-70" style={{ background: accent }} />}
+              {divider && <span aria-hidden className="absolute right-[-3px] top-2 bottom-2 w-px bg-border group-hover:opacity-0" />}
               <div
                 ref={(el) => {
                   tabFocusRefs.current[index] = el;
@@ -302,7 +308,7 @@ export const TabBar: React.FC = () => {
                 className="flex-1 min-w-0 h-full flex items-center gap-1.5 rounded-sm"
               >
                 <span className={isActive ? 'text-brand-500' : 'text-text-muted'}>{iconOf(tab, accent)}</span>
-                <span className="flex-1 truncate text-left leading-none">{title}</span>
+                <span className="flex-1 truncate text-left leading-none pr-1">{title}</span>
                 {prod && <ShieldAlert size={11} className="shrink-0 text-accent-red" aria-label="Production server" />}
               </div>
               {tabs.length > 1 && (

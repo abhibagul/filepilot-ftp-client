@@ -23,6 +23,7 @@
   --color-surface-3: #ffffff; /* Pure white cards */
   --color-surface-4: #e1f3ea; /* Selected row green-tint background */
   --color-surface-hover: #f4f6f6; /* Subtle list item hover state */
+  --color-tabbar: #e6edeb; /* The tab strip: a step below the toolbar and the panes */
 
   /* Text (Dark Slate and Slate-grey contrast colors) */
   --color-text-primary: #1c2d38; /* Deep charcoal dark slate primary text */
@@ -65,6 +66,7 @@
   --color-surface-3: #ffffff;
   --color-surface-4: #e1f3ea;
   --color-surface-hover: #f4f6f6;
+  --color-tabbar: #e6edeb;
 
   /* Muted text still reads at 4.5:1 (WCAG AA) on every surface. */
   --color-text-primary: #1c2d38;
@@ -85,6 +87,8 @@
   --color-surface-3: #0f2a39 !important;
   --color-surface-4: #0d3b33 !important;
   --color-surface-hover: #12303f !important;
+  /* Darker than the toolbar and the panes, so the front tab stands out. */
+  --color-tabbar: #03121a !important;
 
   --color-text-primary: #e8f0f2 !important;
   --color-text-secondary: #a7b9c3 !important;
