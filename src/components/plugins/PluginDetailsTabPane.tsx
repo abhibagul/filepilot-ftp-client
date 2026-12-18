@@ -20,6 +20,17 @@ import { PluginSettingsForm, PluginTile, pluginIconName } from './PluginParts';
 import { FeatureGroups, PermissionList, featureCount, listCls } from './PluginFeatures';
 import { Markdown } from './Markdown';
 
+/** "abhibagul/filepilot-plugins" for a GitHub address, else the host and path. */
+function sourceName(url: string): string {
+  const gh = url.match(/^https:\/\/github\.com\/([^/]+\/[^/#?]+)/);
+  return gh ? gh[1] : url.replace(/^https:\/\/(www\.)?/, '').replace(/\/$/, '');
+}
+
+/** The README without its first heading: the page already shows the name. */
+function withoutTitle(md: string): string {
+  return md.replace(/^\s*#\s+[^\n]*\n+/, '');
+}
+
 const showPanel = (pluginId: string, panelId: string) =>
   window.dispatchEvent(new CustomEvent('show-sidebar-section', { detail: `panel:${pluginId}:${panelId}` }));
 
@@ -98,9 +109,9 @@ function CopyText({ text }: { text: string }) {
           })
           .catch(() => {})
       }
-      className="inline-flex items-center gap-1.5 font-mono text-[11px] text-text-primary bg-transparent border-none p-0 cursor-pointer hover:text-brand-400"
+      className="inline-flex items-center gap-1.5 max-w-full font-mono text-[11px] text-text-primary bg-transparent border-none p-0 cursor-pointer hover:text-brand-400"
     >
-      {text} {done ? <Check size={11} className="text-accent-green" /> : <Copy size={11} className="text-text-muted" />}
+      <span className="truncate">{text}</span> {done ? <Check size={11} className="text-accent-green" /> : <Copy size={11} className="text-text-muted" />}
     </button>
   );
 }
@@ -194,13 +205,26 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
   const busy = busyId !== null;
 
   const details: [string, ReactNode][] = [
-    ['Identifier', <CopyText key="id" text={pluginId} />],
-    ...(plugin ? [[plugin.dev ? 'Version (folder)' : 'Installed', `v${plugin.manifest.version}`] as [string, ReactNode]] : []),
-    ...(entry ? [['In the catalogue', `v${entry.version}`] as [string, ReactNode]] : []),
+    ['ID', <CopyText key="id" text={pluginId} />],
+    ...(plugin ? [[plugin.dev ? 'Folder' : 'Installed', `v${plugin.manifest.version}`] as [string, ReactNode]] : []),
+    ...(entry ? [['Catalogue', `v${entry.version}`] as [string, ReactNode]] : []),
     ...(manifest.author ? [['Author', manifest.author] as [string, ReactNode]] : []),
-    ...(minApp ? [['Needs', `FilePilot ${minApp} or newer`] as [string, ReactNode]] : []),
-    ...(manifest.tags?.length ? [['Categories', manifest.tags.join(', ')] as [string, ReactNode]] : []),
-    ...(plugin?.dev ? [['Loaded from', <span key="dev" className="font-mono text-[11px] break-all">{plugin.dev}</span>] as [string, ReactNode]] : []),
+    ...(minApp ? [['Needs', `FilePilot ${minApp}+`] as [string, ReactNode]] : []),
+    ...(manifest.tags?.length
+      ? [
+          [
+            'Categories',
+            <span key="tags" className="flex flex-wrap gap-1">
+              {manifest.tags.map((t) => (
+                <span key={t} className="px-1.5 rounded bg-surface-2 text-[11px] text-text-secondary">
+                  {t}
+                </span>
+              ))}
+            </span>,
+          ] as [string, ReactNode],
+        ]
+      : []),
+    ...(plugin?.dev ? [['Path', <span key="dev" className="font-mono text-[11px] break-all">{plugin.dev}</span>] as [string, ReactNode]] : []),
     ...(homepage
       ? [
           [
@@ -209,9 +233,10 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
               key="src"
               type="button"
               onClick={() => openUrl(homepage).catch(() => {})}
-              className="text-left break-all text-xs text-brand-400 hover:underline bg-transparent border-none p-0 cursor-pointer"
+              title={homepage}
+              className="inline-flex items-center gap-1 max-w-full text-left text-xs text-brand-400 hover:underline bg-transparent border-none p-0 cursor-pointer"
             >
-              {homepage.replace(/^https:\/\/(www\.)?/, '')}
+              <span className="truncate">{sourceName(homepage)}</span> <ExternalLink size={11} className="shrink-0" />
             </button>,
           ] as [string, ReactNode],
         ]
@@ -305,11 +330,11 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
       )}
 
       <Section title="Details">
-        <dl className="m-0 space-y-2">
+        <dl className="m-0 grid grid-cols-[68px_minmax(0,1fr)] gap-x-3 gap-y-2 items-baseline">
           {details.map(([label, value]) => (
-            <div key={label} className="min-w-0">
+            <div key={label} className="contents">
               <dt className="text-[11px] text-text-muted">{label}</dt>
-              <dd className="m-0 text-xs text-text-primary break-words">{value}</dd>
+              <dd className="m-0 min-w-0 text-xs text-text-primary break-words">{value}</dd>
             </div>
           ))}
         </dl>
@@ -322,7 +347,7 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
       <div className="flex flex-col @3xl:flex-row @3xl:h-full">
         <aside className="@3xl:w-[300px] @3xl:shrink-0 @3xl:overflow-y-auto border-b @3xl:border-b-0 @3xl:border-r border-border bg-surface-1 px-5 py-5 space-y-6">{rail}</aside>
         <main className="min-w-0 flex-1 @3xl:overflow-y-auto">
-          <div className="max-w-4xl px-6 py-5 space-y-6">
+          <div className="max-w-4xl mx-auto px-6 py-5 space-y-6">
             <Section title={knowsContents ? `What it adds (${featureCount(manifest, panels)})` : 'What it adds'}>
               {knowsContents ? (
                 <FeatureGroups manifest={manifest} panels={panels} onShowPanel={(id: string) => showPanel(pluginId, id)} />
@@ -344,7 +369,7 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
                 <div className="rounded-lg border border-border bg-surface-1 px-4 py-3">
                   {page?.readme ? (
                     <Folding height={520}>
-                      <Markdown text={page.readme} />
+                      <Markdown text={withoutTitle(page.readme)} />
                     </Folding>
                   ) : (
                     <Loading />

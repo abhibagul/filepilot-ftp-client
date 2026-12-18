@@ -15,7 +15,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (cmd: string) => {
     if (cmd === 'fetch_plugin_registry') return catalogue;
     if (cmd === 'plugin_page')
-      return { readme: '# Example tools\n\nDoes **useful** things. [Website](https://example.com)\n\n![tracker](https://evil.example/x.png)', changelog: '## 2.0.0\n- Faster pings' };
+      return { readme: '# Example tools\n\nDoes **useful** things.\n\n## Setup\n\nFill in the token. [Website](https://example.com)\n\n![tracker](https://evil.example/x.png)', changelog: '## 2.0.0\n- Faster pings' };
     if (cmd === 'preview_catalog_plugin')
       return {
         manifest: {
@@ -130,7 +130,9 @@ describe('plugins in the sidebar', () => {
     expect(text()).toContain('Reviewed');
     expect(host.querySelector('[aria-label="Remove"]')).toBeTruthy();
     // Its README, as HTML, without anything loaded from the internet.
-    expect(host.querySelector('.fp-markdown h1')?.textContent).toBe('Example tools');
+    // Its first heading is the name the page already shows.
+    expect(host.querySelector('.fp-markdown h1')).toBeNull();
+    expect(host.querySelector('.fp-markdown h2')?.textContent).toBe('Setup');
     expect(host.querySelector('.fp-markdown strong')?.textContent).toBe('useful');
     expect(host.querySelector('.fp-markdown img')).toBeNull();
     expect(text()).toContain('What it adds');
@@ -138,7 +140,8 @@ describe('plugins in the sidebar', () => {
     expect(text()).toContain('Toolbar');
     expect(text()).toContain('*.html');
     expect(text()).toContain('Connect to the internet');
-    expect(text()).toContain('can never see your passwords');
+    expect(text()).toContain('It can never');
+    expect(text()).toContain('See your passwords or saved connections');
     expect(text()).toContain('API token');
     expect(text()).toContain('pinged');
     expect(text()).toContain('What’s new');
@@ -162,7 +165,7 @@ describe('plugins in the sidebar', () => {
     await act(async () => row.click());
     expect(text()).toContain('Asks for: Who');
     expect(text()).toContain('Runs in test runs too');
-    expect(text()).toContain('It needs no extra permission');
+    expect(text()).toContain('Needs no extra permission');
   });
 
   it('gives each plugin panel a button in the activity bar, opening in the side panel', async () => {

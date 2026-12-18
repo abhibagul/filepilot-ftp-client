@@ -113,9 +113,16 @@ export const listCls = 'm-0 p-0 list-none rounded-lg border border-border overfl
 const rowCls = 'flex items-start gap-2.5 px-3 py-2 bg-surface-1';
 
 const GROUP_TITLE = { step: 'Workflow steps', command: 'Commands', preview: 'File previews', panel: 'Panels', protocol: 'Connection type' } as const;
-const tagCls = { warn: 'text-amber-400 bg-amber-500/10', ok: 'text-accent-green bg-accent-green/10', plain: 'font-mono text-text-secondary bg-surface-2' };
+// Most steps change things: that stays quiet; the exception stands out.
+const tagCls = { warn: 'text-text-muted', ok: 'text-accent-green bg-accent-green/10', plain: 'font-mono text-text-secondary bg-surface-2' };
 
-function FeatureRow({ f, showContext }: { f: Feature; showContext: boolean }) {
+/** "WordPress: " when every row of a group starts with it. */
+function sharedPrefix(titles: string[]): string {
+  const m = titles[0]?.match(/^[^:]{2,30}:\s/);
+  return m && titles.length > 1 && titles.every((t) => t.startsWith(m[0])) ? m[0] : '';
+}
+
+function FeatureRow({ f, showContext, prefix }: { f: Feature; showContext: boolean; prefix: string }) {
   const [open, setOpen] = useState(false);
   const extra = [...(f.description ? [f.description] : []), ...(showContext && f.context ? [f.context] : []), ...f.more];
   const canOpen = extra.length > 0;
@@ -137,7 +144,10 @@ function FeatureRow({ f, showContext }: { f: Feature; showContext: boolean }) {
         <span className="text-text-muted shrink-0" aria-hidden>
           <PanelIcon name={f.icon} size={14} fallback={KIND_ICON[f.kind]} />
         </span>
-        <span className="shrink-0 text-xs font-medium text-text-primary">{f.title}</span>
+        <span className="shrink-0 text-xs font-medium text-text-primary">
+          {prefix && <span className="text-text-muted font-normal">{prefix}</span>}
+          {f.title.slice(prefix.length)}
+        </span>
         <span className="min-w-0 flex-1 truncate text-[11px] text-text-muted">{!open && (f.description ?? (showContext ? f.context : ''))}</span>
         {f.tag && <span className={`shrink-0 px-1.5 py-px rounded text-[10.5px] font-medium ${tagCls[f.tag.tone]}`}>{f.tag.text}</span>}
         {f.action && (
@@ -187,6 +197,7 @@ export function FeatureGroups({
         // Commands offered in the same places for the same files say it once.
         const contexts = new Set(rows.map((r) => r.context).filter(Boolean));
         const shared = contexts.size === 1 && rows.every((r) => r.context) ? [...contexts][0] : undefined;
+        const prefix = sharedPrefix(rows.map((r) => r.title));
         return (
           <div key={kind} className="space-y-1.5">
             <div className="flex items-baseline gap-2 px-1">
@@ -196,7 +207,7 @@ export function FeatureGroups({
             </div>
             <ul className={listCls}>
               {rows.map((f) => (
-                <FeatureRow key={f.key} f={f} showContext={!shared} />
+                <FeatureRow key={f.key} f={f} showContext={!shared} prefix={prefix} />
               ))}
             </ul>
           </div>
@@ -214,24 +225,60 @@ const PERMISSION_MORE: Record<Permission, string> = {
   ssh: 'Only on the server it is given; FilePilot asks you once per server.',
 };
 
-/** What it may do, then what it never can. */
+/** What it may do, then what it never can. `bare`: for the page's rail. */
 export function PermissionList({ permissions, bare = false }: { permissions: string[]; bare?: boolean }) {
   const perms = declaredPermissions({ permissions });
   const never = [
-    'see your passwords or saved connections',
-    'touch files it was not given',
-    'reach your local network',
-    ...(perms.includes('network') ? [] : ['use the internet']),
-    ...(perms.includes('ssh') ? [] : ['run commands on your servers']),
+    'See your passwords or saved connections',
+    'Touch files it was not given',
+    'Reach your local network',
+    ...(perms.includes('network') ? [] : ['Use the internet']),
+    ...(perms.includes('ssh') ? [] : ['Run commands on your servers']),
   ];
+  if (bare) {
+    return (
+      <div className="space-y-3">
+        {perms.length === 0 ? (
+          <p className="m-0 text-xs text-text-secondary">Needs no extra permission.</p>
+        ) : (
+          <ul className="m-0 p-0 list-none space-y-2.5">
+            {perms.map((p) => {
+              const Icon = PERMISSION_ICON[p];
+              return (
+                <li key={p} className="flex items-start gap-2.5">
+                  <span className="shrink-0 w-6 h-6 rounded-md flex items-center justify-center bg-amber-500/10 text-amber-400" aria-hidden>
+                    <Icon size={13} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-text-primary leading-snug">{PERMISSION_TEXT[p].title}</div>
+                    <div className="text-[11px] leading-snug text-text-muted">{PERMISSION_MORE[p]}</div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div>
+          <div className="text-[11px] text-text-muted pb-1">It can never</div>
+          <ul className="m-0 p-0 list-none space-y-1">
+            {never.map((n) => (
+              <li key={n} className="flex items-center gap-2 text-[11px] text-text-secondary">
+                <ShieldCheck size={12} className="text-accent-green shrink-0" aria-hidden /> {n}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="space-y-2">
       {perms.length > 0 && (
-        <ul className={bare ? 'm-0 p-0 list-none space-y-2' : listCls}>
+        <ul className={listCls}>
           {perms.map((p) => {
             const Icon = PERMISSION_ICON[p];
             return (
-              <li key={p} className={bare ? 'flex items-start gap-2.5' : rowCls}>
+              <li key={p} className={rowCls}>
                 <Icon size={14} className="mt-0.5 text-amber-400 shrink-0" aria-hidden />
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-text-primary">{PERMISSION_TEXT[p].title}</div>
@@ -245,7 +292,7 @@ export function PermissionList({ permissions, bare = false }: { permissions: str
       <p className="m-0 flex items-start gap-1.5 text-[11px] leading-snug text-text-muted">
         <ShieldCheck size={13} className="text-accent-green shrink-0" aria-hidden />
         <span>
-          {perms.length === 0 ? 'It needs no extra permission. ' : ''}It runs in its own sandbox and can never {never.join(', ')}.
+          {perms.length === 0 ? 'It needs no extra permission. ' : ''}It runs in its own sandbox and can never {never.map((n) => n.toLowerCase()).join(', ')}.
         </span>
       </p>
     </div>
