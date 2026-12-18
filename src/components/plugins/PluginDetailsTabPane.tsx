@@ -1,7 +1,8 @@
 /**
- * A plugin's page in a tab, in FilePilot's own quiet style: a header with
- * its icon, name and actions, then one column of sections (What it adds,
- * Settings, Permissions, Readme, Activity, What's new, Details).
+ * A plugin's page in a tab, in FilePilot's own quiet style: a rail on the
+ * left that always shows what it is, its actions, permissions, settings and
+ * details; and beside it what it adds (grouped, one line each), its Readme,
+ * What's new and Activity.
  *
  * Plugins of the catalogue not installed yet get the same page: their README
  * and manifest come from their release zip, checked against the catalogue
@@ -16,7 +17,7 @@ import { removePlugin } from '../../lib/pluginActions';
 import { declaredPermissions } from '../../lib/pluginContributions';
 import { Switch } from '../layout/settings/PreferencesCards';
 import { PluginSettingsForm, PluginTile, pluginIconName } from './PluginParts';
-import { FeatureList, PermissionList, featureCount, listCls } from './PluginFeatures';
+import { FeatureGroups, PermissionList, featureCount, listCls } from './PluginFeatures';
 import { Markdown } from './Markdown';
 
 const showPanel = (pluginId: string, panelId: string) =>
@@ -217,142 +218,154 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
       : []),
   ];
 
-  return (
-    <div className="flex-1 overflow-y-auto bg-surface-0 text-left">
-      <div className="max-w-3xl mx-auto px-6 py-6 space-y-6">
-        {/* Header */}
-        <header className="space-y-3">
-          <div className="flex items-start gap-3">
-            <PluginTile icon={pluginIconName(manifest)} size={44} muted={!!plugin && !plugin.enabled} />
-            <div className="min-w-0 flex-1">
-              <h1 className="m-0 text-sm font-semibold text-text-primary">{manifest.name ?? pluginId}</h1>
-              <p className="m-0 mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-text-muted">
-                {manifest.author && <span>{manifest.author}</span>}
-                {manifest.version && <span>· v{manifest.version}</span>}
-                {entry &&
-                  (entry.verified ? (
-                    <span className="inline-flex items-center gap-1 text-brand-400" title="The FilePilot maintainers read the code of this version">
-                      · <BadgeCheck size={11} /> Reviewed
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-amber-400">
-                      · <ShieldAlert size={11} /> Not reviewed
-                    </span>
-                  ))}
-                {plugin?.dev && <span className="text-teal-400">· Developing</span>}
-                {plugin && !plugin.dev && !plugin.enabled && <span>· Off</span>}
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {!plugin && entry && (
-                <button type="button" className={primary} disabled={busy || tooNew} onClick={() => void usePluginCatalogStore.getState().install(entry)}>
-                  {busyId === entry.id ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />} Install
-                </button>
-              )}
-              {update && (
-                <button type="button" className={primary} disabled={busy || tooNew} onClick={() => void usePluginCatalogStore.getState().install(entry!)}>
-                  {busyId === entry!.id ? <Loader2 size={13} className="animate-spin" /> : <CircleArrowUp size={13} />} Update to {entry!.version}
-                </button>
-              )}
-              {plugin && !plugin.dev && (
-                <Switch checked={plugin.enabled} onChange={(on) => void usePluginStore.getState().togglePlugin(pluginId, on)} label={`${manifest.name} on`} />
-              )}
-              {plugin?.dev && (
-                <button type="button" className={btn} onClick={() => void usePluginStore.getState().initializePlugins()}>
-                  <RefreshCw size={13} /> Reload
-                </button>
-              )}
-              {homepage && (
-                <button type="button" className={btn} onClick={() => openUrl(homepage).catch(() => {})} title={homepage}>
-                  <ExternalLink size={13} /> Source
-                </button>
-              )}
-              {plugin && (
-                <button
-                  type="button"
-                  className={`${btn} !px-2 hover:!text-accent-red`}
-                  onClick={() => void removePlugin(plugin.manifest, plugin.dev)}
-                  title={plugin.dev ? 'Stop loading this folder' : 'Remove'}
-                  aria-label={plugin.dev ? 'Stop loading this folder' : 'Remove'}
-                >
-                  <Trash2 size={13} />
-                </button>
-              )}
-            </div>
-          </div>
-          {manifest.description && <p className="m-0 text-xs leading-relaxed text-text-secondary">{manifest.description}</p>}
-          {(error || tooNew) && (
-            <p role="alert" className="m-0 flex items-start gap-2 rounded-md border border-accent-red/30 bg-accent-red/10 px-3 py-2 text-xs text-text-primary">
-              <AlertTriangle size={13} className="text-accent-red shrink-0 mt-0.5" />
-              {error ? `Not running: ${error}` : `Needs FilePilot ${entry!.min_app_version} or newer; you have ${appVersion}.`}
+  const rail = (
+    <>
+      {/* What it is */}
+      <div className="space-y-2.5">
+        <div className="flex items-start gap-3">
+          <PluginTile icon={pluginIconName(manifest)} size={40} muted={!!plugin && !plugin.enabled} />
+          <div className="min-w-0 flex-1">
+            <h1 className="m-0 text-sm font-semibold text-text-primary leading-snug">{manifest.name ?? pluginId}</h1>
+            <p className="m-0 mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-text-muted">
+              {manifest.author && <span>{manifest.author}</span>}
+              {manifest.version && <span>· v{manifest.version}</span>}
+              {plugin?.dev && <span className="text-teal-400">· Developing</span>}
+              {plugin && !plugin.dev && !plugin.enabled && <span>· Off</span>}
             </p>
-          )}
-        </header>
-
-        <Section title={knowsContents ? `What it adds (${featureCount(manifest, panels)})` : 'What it adds'}>
-          {knowsContents ? (
-            <FeatureList manifest={manifest} panels={panels} onShowPanel={(id) => showPanel(pluginId, id)} />
-          ) : !page || page.loading ? (
-            <Loading />
-          ) : (
-            <ul className={listCls}>
-              {(entry?.adds ?? []).map((a) => (
-                <li key={a} className="px-3 py-2 bg-surface-1 text-xs text-text-primary">
-                  {a}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
-
-        {plugin && hasSettings && (
-          <Section title="Settings">
-            <div className="rounded-lg border border-border bg-surface-1 p-3">
-              {plugin.enabled ? <PluginSettingsForm pluginId={pluginId} /> : <p className="m-0 text-xs text-text-muted">Turn the plugin on to change its settings.</p>}
-            </div>
-          </Section>
-        )}
-
-        <Section title="Permissions">
-          <PermissionList permissions={permissions} />
-        </Section>
-
-        {(page?.readme || !page || page.loading) && (
-          <Section title="Readme">
-            <div className="rounded-lg border border-border bg-surface-1 px-4 py-3">
-              {page?.readme ? (
-                <Folding>
-                  <Markdown text={page.readme} />
-                </Folding>
+            {entry &&
+              (entry.verified ? (
+                <p className="m-0 mt-0.5 inline-flex items-center gap-1 text-[11px] text-brand-400" title="The FilePilot maintainers read the code of this version">
+                  <BadgeCheck size={11} /> Reviewed by FilePilot
+                </p>
               ) : (
-                <Loading />
-              )}
-            </div>
-          </Section>
+                <p className="m-0 mt-0.5 inline-flex items-center gap-1 text-[11px] text-amber-400">
+                  <ShieldAlert size={11} /> Not reviewed
+                </p>
+              ))}
+          </div>
+        </div>
+        {manifest.description && <p className="m-0 text-xs leading-relaxed text-text-secondary">{manifest.description}</p>}
+
+        {/* Actions */}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {!plugin && entry && (
+            <button type="button" className={`${primary} flex-1 justify-center`} disabled={busy || tooNew} onClick={() => void usePluginCatalogStore.getState().install(entry)}>
+              {busyId === entry.id ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />} Install
+            </button>
+          )}
+          {update && (
+            <button type="button" className={`${primary} flex-1 justify-center`} disabled={busy || tooNew} onClick={() => void usePluginCatalogStore.getState().install(entry!)}>
+              {busyId === entry!.id ? <Loader2 size={13} className="animate-spin" /> : <CircleArrowUp size={13} />} Update to {entry!.version}
+            </button>
+          )}
+          {plugin && !plugin.dev && (
+            <label className={`${btn} cursor-pointer`}>
+              <Switch checked={plugin.enabled} onChange={(on) => void usePluginStore.getState().togglePlugin(pluginId, on)} label={`${manifest.name} on`} />
+              {plugin.enabled ? 'On' : 'Off'}
+            </label>
+          )}
+          {plugin?.dev && (
+            <button type="button" className={btn} onClick={() => void usePluginStore.getState().initializePlugins()}>
+              <RefreshCw size={13} /> Reload
+            </button>
+          )}
+          {homepage && (
+            <button type="button" className={`${btn} !px-2`} onClick={() => openUrl(homepage).catch(() => {})} title={`Source: ${homepage}`} aria-label="Source">
+              <ExternalLink size={13} />
+            </button>
+          )}
+          {plugin && (
+            <button
+              type="button"
+              className={`${btn} !px-2 hover:!text-accent-red`}
+              onClick={() => void removePlugin(plugin.manifest, plugin.dev)}
+              title={plugin.dev ? 'Stop loading this folder' : 'Remove'}
+              aria-label={plugin.dev ? 'Stop loading this folder' : 'Remove'}
+            >
+              <Trash2 size={13} />
+            </button>
+          )}
+        </div>
+        {(error || tooNew) && (
+          <p role="alert" className="m-0 flex items-start gap-2 rounded-md border border-accent-red/30 bg-accent-red/10 px-2.5 py-2 text-[11px] text-text-primary">
+            <AlertTriangle size={12} className="text-accent-red shrink-0 mt-0.5" />
+            {error ? `Not running: ${error}` : `Needs FilePilot ${entry!.min_app_version} or newer; you have ${appVersion}.`}
+          </p>
         )}
+      </div>
 
-        {plugin && <ActivityLog pluginId={pluginId} />}
+      <Section title="Permissions">
+        <PermissionList permissions={permissions} bare />
+      </Section>
 
-        {page?.changelog && (
-          <Section title="What’s new">
-            <div className="rounded-lg border border-border bg-surface-1 px-4 py-3">
-              <Folding height={180}>
-                <Markdown text={page.changelog} />
-              </Folding>
-            </div>
-          </Section>
-        )}
-
-        <Section title="Details">
-          <dl className={`${listCls} !m-0`}>
-            {details.map(([label, value]) => (
-              <div key={label} className="flex items-start gap-3 px-3 py-2 bg-surface-1">
-                <dt className="w-32 shrink-0 text-[11px] text-text-muted">{label}</dt>
-                <dd className="m-0 min-w-0 flex-1 text-xs text-text-primary">{value}</dd>
-              </div>
-            ))}
-          </dl>
+      {plugin && hasSettings && (
+        <Section title="Settings">
+          {plugin.enabled ? <PluginSettingsForm pluginId={pluginId} stacked /> : <p className="m-0 text-xs text-text-muted">Turn the plugin on to change its settings.</p>}
         </Section>
+      )}
+
+      <Section title="Details">
+        <dl className="m-0 space-y-2">
+          {details.map(([label, value]) => (
+            <div key={label} className="min-w-0">
+              <dt className="text-[11px] text-text-muted">{label}</dt>
+              <dd className="m-0 text-xs text-text-primary break-words">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </Section>
+    </>
+  );
+
+  return (
+    <div className="@container flex-1 min-h-0 overflow-y-auto @3xl:overflow-hidden bg-surface-0 text-left">
+      <div className="flex flex-col @3xl:flex-row @3xl:h-full">
+        <aside className="@3xl:w-[300px] @3xl:shrink-0 @3xl:overflow-y-auto border-b @3xl:border-b-0 @3xl:border-r border-border bg-surface-1 px-5 py-5 space-y-6">{rail}</aside>
+        <main className="min-w-0 flex-1 @3xl:overflow-y-auto">
+          <div className="max-w-4xl px-6 py-5 space-y-6">
+            <Section title={knowsContents ? `What it adds (${featureCount(manifest, panels)})` : 'What it adds'}>
+              {knowsContents ? (
+                <FeatureGroups manifest={manifest} panels={panels} onShowPanel={(id: string) => showPanel(pluginId, id)} />
+              ) : !page || page.loading ? (
+                <Loading />
+              ) : (
+                <ul className={listCls}>
+                  {(entry?.adds ?? []).map((a) => (
+                    <li key={a} className="px-3 h-9 flex items-center bg-surface-1 text-xs text-text-primary">
+                      {a}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
+
+            {(page?.readme || !page || page.loading) && (
+              <Section title="Readme">
+                <div className="rounded-lg border border-border bg-surface-1 px-4 py-3">
+                  {page?.readme ? (
+                    <Folding height={520}>
+                      <Markdown text={page.readme} />
+                    </Folding>
+                  ) : (
+                    <Loading />
+                  )}
+                </div>
+              </Section>
+            )}
+
+            {page?.changelog && (
+              <Section title="What’s new">
+                <div className="rounded-lg border border-border bg-surface-1 px-4 py-3">
+                  <Folding height={180}>
+                    <Markdown text={page.changelog} />
+                  </Folding>
+                </div>
+              </Section>
+            )}
+
+            {plugin && <ActivityLog pluginId={pluginId} />}
+          </div>
+        </main>
       </div>
     </div>
   );

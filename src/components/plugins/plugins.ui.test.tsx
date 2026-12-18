@@ -156,7 +156,12 @@ describe('plugins in the sidebar', () => {
     // What it adds, from the manifest in its zip.
     expect(text()).toContain('Say hello');
     expect(text()).toContain('Only looks');
-    expect(text()).toContain('asks for Who');
+    // One line each; opened, a step says what it asks for.
+    expect(text()).not.toContain('Asks for: Who');
+    const row = Array.from(host.querySelectorAll('[role="button"]')).find((el) => el.textContent?.includes('Say hello')) as HTMLElement;
+    await act(async () => row.click());
+    expect(text()).toContain('Asks for: Who');
+    expect(text()).toContain('Runs in test runs too');
     expect(text()).toContain('It needs no extra permission');
   });
 
