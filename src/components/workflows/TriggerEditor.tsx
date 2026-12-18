@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Hand, CalendarClock, Zap, Keyboard, X } from 'lucide-react';
+import { Hand, CalendarClock, Zap, Keyboard, X, FolderInput } from 'lucide-react';
 import { Select } from '../ui/Select';
 import { Switch } from '../layout/settings/PreferencesCards';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -19,12 +19,14 @@ import {
 } from '../../lib/schedule';
 import { parseCron } from '../../lib/workflows/cron';
 import type { Trigger } from '../../lib/workflows/types';
-import { FieldLabel, inputCls } from './fields';
+import { FieldLabel, inputCls, LocationField } from './fields';
+import { DEFAULT_SERVER_MINUTES } from '../../lib/workflows/folderWatch';
 
 const KINDS: { type: Trigger['type']; label: string; hint: string; icon: typeof Hand }[] = [
   { type: 'manual', label: 'By hand', hint: 'A button, a shortcut or the right-click menu', icon: Hand },
   { type: 'schedule', label: 'On a schedule', hint: 'Every day at 02:00, every Monday…', icon: CalendarClock },
   { type: 'event', label: 'When something happens', hint: 'An upload finishes, a server connects…', icon: Zap },
+  { type: 'folder', label: 'When files appear in a folder', hint: 'An inbox here or on a server: each new file starts a run', icon: FolderInput },
 ];
 
 const TRANSFER_EVENTS: AutomationEventType[] = ['upload_completed', 'download_completed', 'transfer_failed'];
@@ -44,6 +46,7 @@ export function TriggerEditor({ trigger, onChange }: { trigger: Trigger; onChang
     if (type === trigger.type) return;
     if (type === 'manual') onChange({ type: 'manual' });
     else if (type === 'schedule') onChange({ type: 'schedule', cron: DEFAULT_SPEC.cron, runMissed: true });
+    else if (type === 'folder') onChange({ type: 'folder', folder: { connection: 'local', path: '' } });
     else onChange({ type: 'event', event: 'upload_completed' });
   };
   return (
@@ -90,6 +93,7 @@ export function TriggerEditor({ trigger, onChange }: { trigger: Trigger; onChang
       {trigger.type === 'manual' && <ManualOptions trigger={trigger} onChange={onChange} />}
       {trigger.type === 'schedule' && <ScheduleOptions trigger={trigger} onChange={onChange} />}
       {trigger.type === 'event' && <EventOptions trigger={trigger} onChange={onChange} />}
+      {trigger.type === 'folder' && <FolderOptions trigger={trigger} onChange={onChange} />}
     </div>
   );
 }
@@ -324,6 +328,53 @@ function EventOptions({ trigger, onChange }: { trigger: Extract<Trigger, { type:
           />
         </FieldLabel>
       )}
+    </div>
+  );
+}
+
+const SERVER_MINUTES = [1, 2, 5, 10, 15, 30, 60];
+
+function FolderOptions({ trigger, onChange }: { trigger: Extract<Trigger, { type: 'folder' }>; onChange: (t: Trigger) => void }) {
+  const server = trigger.folder.connection !== 'local';
+  return (
+    <div className="space-y-3 pt-3 border-t border-border">
+      <LocationField
+        label="The folder"
+        help="Files already there when you turn the workflow on don't count. A file starts a run once it has finished arriving."
+        pick="folder"
+        value={trigger.folder}
+        onChange={(folder) => onChange({ ...trigger, folder })}
+        noActive
+        place={{ hasTriggerConnection: false, inLoop: false }}
+        ctx={{ trigger, inLoop: false, inputs: [] }}
+      />
+      <FieldLabel label="Only files like" help="Leave empty for every file. Several with commas: *.csv, *.pdf">
+        <input
+          value={trigger.pattern ?? ''}
+          onChange={(e) => onChange({ ...trigger, pattern: e.target.value })}
+          placeholder="*.csv"
+          className={inputCls}
+          aria-label="Only files like"
+        />
+      </FieldLabel>
+      {server ? (
+        <FieldLabel label="Check the server" help="Each check lists the folder once.">
+          <Select
+            value={trigger.everyMinutes ?? DEFAULT_SERVER_MINUTES}
+            onChange={(everyMinutes) => onChange({ ...trigger, everyMinutes })}
+            options={SERVER_MINUTES.map((m) => ({ value: m, label: m === 1 ? 'Every minute' : `Every ${m} minutes` }))}
+            size="sm"
+            aria-label="How often to check the server"
+          />
+        </FieldLabel>
+      ) : (
+        <p className="text-[11px] text-text-muted">A folder on this computer is checked every 15 seconds.</p>
+      )}
+      <p className="text-[11px] text-text-muted leading-snug">
+        Each new file runs the workflow once: use {'{file}'}, {'{path}'} and {'{folder}'}
+        {server ? <>, with “The trigger's server” as the place</> : null}. Moving the file away and putting a new one with the same name there
+        counts again.
+      </p>
     </div>
   );
 }

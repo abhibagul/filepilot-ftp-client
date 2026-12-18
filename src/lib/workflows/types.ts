@@ -46,6 +46,15 @@ export type Trigger =
       /** Only this scheduled job (job events). */
       jobId?: string | null;
       jobStatus?: 'any' | 'success' | 'problem';
+    }
+  | {
+      type: 'folder';
+      /** The folder to watch: on this computer or a saved connection (profile id). */
+      folder: Location;
+      /** Only files like these, e.g. "*.csv, *.pdf" (default: every file). */
+      pattern?: string;
+      /** How often a server folder is checked, in minutes (this computer: every 15 s). */
+      everyMinutes?: number;
     };
 
 export interface Step {

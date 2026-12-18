@@ -5,6 +5,7 @@
 // window.__filepilotTest.call(name, args), which resolves with JSON.
 import { useConnectionStore } from '../stores/connectionStore';
 import { usePluginStore } from '../stores/pluginStore';
+import { useWorkflowStore } from '../stores/workflowStore';
 import { createApi, resolveConnection } from '../lib/macroSandbox';
 import { runPluginCommand, type CommandFile } from '../lib/pluginBridge';
 import { stepDef } from '../lib/workflows/catalog';
@@ -87,6 +88,21 @@ const calls: Record<string, Call> = {
     const id = await resolveConnection(connection);
     return (await runPluginCommand(pluginId, commandId, files, id === 'local' ? null : id)) ?? null;
   },
+
+  /** Save a workflow, as the editor does (its trigger then works). */
+  saveWorkflow: (wf: Workflow) => {
+    useWorkflowStore.getState().save(wf);
+    return true;
+  },
+
+  /** Delete a saved workflow. */
+  removeWorkflow: (id: string) => {
+    useWorkflowStore.getState().remove(id);
+    return true;
+  },
+
+  /** The finished runs of a saved workflow, newest first. */
+  runs: (id: string): WorkflowRun[] => useWorkflowStore.getState().runs[id] ?? [],
 
   /** What the fp calls logged since the last time. */
   takeLog: () => log.splice(0, log.length),

@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { BookOpen, Sparkles, Hand, CalendarClock, Zap, FlaskConical, ShieldAlert, Braces, HelpCircle, Play, Code2, Workflow as WorkflowIcon } from 'lucide-react';
+import { BookOpen, Sparkles, Hand, CalendarClock, Zap, FlaskConical, ShieldAlert, Braces, HelpCircle, Play, Code2, Workflow as WorkflowIcon, FolderInput } from 'lucide-react';
 import { RECIPES } from '../../lib/workflows/recipes';
 import { STEP_GROUPS, allSteps } from '../../lib/workflows/catalog';
 import { ITEM_TOKENS, TIME_TOKENS } from '../../lib/workflows/tokens';
@@ -59,6 +59,11 @@ const TRIGGERS: [typeof Hand, string, string][] = [
     Zap,
     'When something happens',
     'An upload or download finishes, a transfer fails, a server connects or disconnects, FilePilot starts. You can limit it to one server, or to files like *.csv. What happened is available as values: {file}, {server}, {error}…',
+  ],
+  [
+    FolderInput,
+    'When files appear in a folder',
+    'An inbox on this computer (checked every 15 seconds) or on a server (every few minutes, as you choose). Each new file starts one run once it has finished arriving: {file}, {path} and {folder} are the file, and on a server “The trigger’s server” is where it is. Files already there when you turn it on don’t count; a file moved away and replaced by a new one with the same name counts again.',
   ],
 ];
 

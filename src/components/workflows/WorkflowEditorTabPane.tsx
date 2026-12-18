@@ -6,7 +6,7 @@ import {
   MoreHorizontal,
   LayoutGrid,
   Hand,
-  CalendarClock,
+  CalendarClock, FolderInput,
   Zap,
   Settings2,
   ChevronDown,
@@ -270,7 +270,8 @@ export function WorkflowEditorTabPane({ tab }: { tab: { id: string; workflowId?:
   }
 
   const isRunning = !!live;
-  const TriggerIcon = wf.trigger.type === 'schedule' ? CalendarClock : wf.trigger.type === 'event' ? Zap : Hand;
+  const TriggerIcon =
+    wf.trigger.type === 'schedule' ? CalendarClock : wf.trigger.type === 'event' ? Zap : wf.trigger.type === 'folder' ? FolderInput : Hand;
 
   const moreMenu = (x: number, y: number) =>
     setMenu({

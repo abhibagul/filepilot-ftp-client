@@ -93,6 +93,17 @@ export function tokenGroups(ctx: TokenContext): { title: string; tokens: { token
       title: 'What happened',
       tokens: EVENT_FIELDS[ctx.trigger.event].filter((f) => f !== 'connectionId').map((f) => ({ token: `{${f}}`, label: FIELD_LABELS[f] ?? f })),
     });
+  } else if (ctx.trigger.type === 'folder') {
+    groups.push({
+      title: 'The file that appeared',
+      tokens: [
+        { token: '{file}', label: 'File name' },
+        { token: '{path}', label: 'Path of the file' },
+        { token: '{folder}', label: 'The folder it is in' },
+        { token: '{size}', label: 'Size in bytes' },
+        ...(ctx.trigger.folder.connection !== 'local' ? [{ token: '{server}', label: 'Server name' }] : []),
+      ],
+    });
   } else if (ctx.trigger.type === 'manual' && ctx.trigger.inFileMenu) {
     groups.push({
       title: 'The file it runs on',
@@ -205,19 +216,20 @@ export interface PlaceContext {
 }
 
 export function triggerHasConnection(trigger: Trigger): boolean {
+  if (trigger.type === 'folder') return trigger.folder.connection !== 'local';
   return trigger.type === 'event'
     ? ['connected', 'disconnected', 'upload_completed', 'download_completed', 'transfer_failed'].includes(trigger.event)
     : trigger.type === 'manual' && !!trigger.inFileMenu;
 }
 
-function connectionOptions(place: PlaceContext, sshOnly = false, local = true): SelectOption<string>[] {
+function connectionOptions(place: PlaceContext, sshOnly = false, local = true, active = true): SelectOption<string>[] {
   const profiles = useConnectionStore.getState().profiles;
   const ssh = (p: { protocol: string }) => ['sftp', 'ssh', 'scp'].includes(String(p.protocol).toLowerCase());
   const opts: SelectOption<string>[] = [];
   if (local) opts.push({ value: 'local', label: 'This computer' });
   if (place.inLoop) opts.push({ value: 'item', label: 'Where the file is (For each)' });
   if (place.hasTriggerConnection) opts.push({ value: 'trigger', label: "The trigger's server" });
-  opts.push({ value: 'active', label: 'The server in the tab in front' });
+  if (active) opts.push({ value: 'active', label: 'The server in the tab in front' });
   for (const p of profiles) {
     if (sshOnly && !ssh(p)) continue;
     opts.push({ value: p.id, label: p.name, description: `${String(p.protocol).toUpperCase()} · ${p.host}`, group: 'Saved connections' });
@@ -233,6 +245,7 @@ export function LocationField({
   pick,
   place,
   ctx,
+  noActive,
 }: {
   value: Location | undefined;
   onChange: (v: Location) => void;
@@ -241,6 +254,8 @@ export function LocationField({
   pick: 'file' | 'folder' | 'any';
   place: PlaceContext;
   ctx: TokenContext;
+  /** Leave out "The server in the tab in front" (e.g. for a trigger). */
+  noActive?: boolean;
 }) {
   const id = useId();
   const loc: Location = value ?? { connection: 'local', path: '' };
@@ -262,7 +277,7 @@ export function LocationField({
           onChange={(connection) =>
             onChange({ connection, path: connection === 'item' && !loc.path ? '{item.path}' : loc.path })
           }
-          options={connectionOptions(place)}
+          options={connectionOptions(place, false, true, !noActive)}
           size="sm"
           aria-label={`${label}: where`}
         />

@@ -36,6 +36,12 @@ export function describeTrigger(trigger: Trigger, names: Names): string {
       } catch {
         return `On a schedule (${trigger.cron})`;
       }
+    case 'folder': {
+      const where = trigger.folder.connection === 'local' ? '' : `${names.connection(trigger.folder.connection)}:`;
+      const pattern = trigger.pattern?.trim() ? ` (${trigger.pattern.trim()})` : '';
+      const every = trigger.folder.connection === 'local' ? '' : `, checked every ${trigger.everyMinutes ?? 5} min`;
+      return `When files appear in ${where}${trigger.folder.path || '…'}${pattern}${every}`;
+    }
     case 'event': {
       const what = EVENT_LABELS[trigger.event] ?? trigger.event;
       const only = [

@@ -21,6 +21,7 @@ export const DURABLE_KEYS = [
   'filepilot_workflow_runs',
   'filepilot_workflow_seen',
   'filepilot_workflow_schedule',
+  'filepilot_workflow_folders',
   'filepilot_workflows_moved',
   'filepilot_automations_moved',
   'filepilot_dev_plugins',

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Play, Search, Hand, CalendarClock, Zap, BookOpen, Square } from 'lucide-react';
+import { Play, Search, Hand, CalendarClock, Zap, BookOpen, Square, FolderInput } from 'lucide-react';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useModalStore } from '../../stores/modalStore';
@@ -43,6 +43,7 @@ const GROUPS: { type: Workflow['trigger']['type']; label: string; icon: typeof H
   { type: 'manual', label: 'Run by hand', icon: Hand },
   { type: 'schedule', label: 'On a schedule', icon: CalendarClock },
   { type: 'event', label: 'When something happens', icon: Zap },
+  { type: 'folder', label: 'When files appear', icon: FolderInput },
 ];
 
 /** Sidebar → Workflows. */

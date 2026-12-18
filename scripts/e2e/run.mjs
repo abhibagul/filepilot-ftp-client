@@ -174,6 +174,16 @@ async function run(wf, expected = 'success', options = {}) {
   assert(r.status === expected, `“${wf.name}” ended “${r.status}: ${r.message}”, expected ${expected}. Steps: ${steps}\nLog:\n  ${r.log.join('\n  ')}`);
   return r;
 }
+/** Wait until a saved workflow has `count` finished runs (newest first). */
+async function waitForRuns(id, count, seconds) {
+  const deadline = Date.now() + seconds * 1000;
+  for (;;) {
+    const runs = await app('runs', id);
+    if (runs.length >= count) return runs;
+    if (Date.now() > deadline) throw new Error(`Only ${runs.length} run(s) of ${count} after ${seconds} s`);
+    await sleep(2000);
+  }
+}
 const names = async (conn, folder) => ((await app('fp', 'list', [conn, folder])) ?? []).map((e) => e.name).sort();
 const exists = (conn, path) => app('fp', 'exists', [conn, path]);
 const sameList = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
@@ -293,6 +303,30 @@ async function serverTests(key) {
   });
 
   if (key === 'sftp') {
+    await test(`${label}: a file appearing in a server folder starts a run`, async () => {
+      const inbox = `${base}/inbox`;
+      await app('fp', 'mkdir', [id, inbox]);
+      await app('fp', 'writeText', [id, `${inbox}/there-before.csv`, 'old']);
+      const wf = workflow(
+        `${label} inbox`,
+        [step('write-text', { file: at('trigger', `${base}/{file}.done`), text: '{path} on {server}' })],
+        { trigger: { type: 'folder', folder: { connection: id, path: inbox }, pattern: '*.csv', everyMinutes: 1 } }
+      );
+      await app('saveWorkflow', wf);
+      try {
+        await sleep(8000); // the first check notes what is there
+        await app('fp', 'writeText', [id, `${inbox}/new.csv`, 'new']);
+        const runs = await waitForRuns(wf.id, 1, 200);
+        assert(runs[0].status === 'success', `The run ended “${runs[0].status}: ${runs[0].message}”`);
+        assert(runs[0].trigger === 'A file appeared: new.csv', `Started by “${runs[0].trigger}”`);
+        const done = await app('fp', 'readText', [id, `${base}/new.csv.done`]);
+        assert(done === `${inbox}/new.csv on E2E SFTP`, `new.csv.done says “${done}”`);
+        assert(!(await exists(id, `${base}/there-before.csv.done`)), 'The file that was there before started a run');
+      } finally {
+        await app('removeWorkflow', wf.id);
+      }
+    });
+
     await test(`${label}: production servers need the workflow's consent`, async () => {
       const prodId = await app('saveProfile', { ...s.profile, name: 'E2E production', options: { ...s.profile.options, ui_production: 'true' } }, s.password);
       const write = (allow) =>
@@ -314,6 +348,33 @@ async function serverTests(key) {
 }
 
 async function localTests() {
+  await test('This computer: a file appearing in a folder starts one run', async () => {
+    const inbox = join(local, 'inbox');
+    const out = join(local, 'processed');
+    mkdirSync(inbox);
+    mkdirSync(out);
+    writeFileSync(join(inbox, 'there-before.csv'), 'old');
+    const wf = workflow('Local inbox', [step('write-text', { file: at('local', join(out, '{file}.done')), text: '{path}' })], {
+      trigger: { type: 'folder', folder: { connection: 'local', path: inbox }, pattern: '*.csv' },
+    });
+    await app('saveWorkflow', wf);
+    try {
+      await sleep(8000); // the first check notes what is there
+      writeFileSync(join(inbox, 'new.csv'), 'new');
+      writeFileSync(join(inbox, 'notes.txt'), 'not a csv');
+      const runs = await waitForRuns(wf.id, 1, 90);
+      await sleep(20_000); // no second run for the same file
+      const all = await app('runs', wf.id);
+      assert(all.length === 1, `${all.length} runs: ${all.map((r) => r.trigger).join(', ')}`);
+      assert(runs[0].status === 'success' && runs[0].trigger === 'A file appeared: new.csv', `Run: ${runs[0].trigger}, ${runs[0].status}: ${runs[0].message}`);
+      assert(readFileSync(join(out, 'new.csv.done'), 'utf8') === join(inbox, 'new.csv'), 'new.csv.done has the wrong path');
+      assert(readdirSync(out).length === 1, `Processed: ${readdirSync(out).join(', ')}`);
+    } finally {
+      await app('removeWorkflow', wf.id);
+    }
+  });
+
+
   await test('This computer: copy, zip, unzip, keep newest', async () => {
     const out = join(local, 'out');
     await run(

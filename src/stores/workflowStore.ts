@@ -13,11 +13,28 @@ import type { AutomationContext } from '../lib/macroSandbox';
 import { useAlertStore } from './alertStore';
 import { useModalStore } from './modalStore';
 import { notifyDesktop } from '../lib/notifications';
+import * as api from '../lib/tauri-api';
+import { resolveConnection } from '../lib/macroSandbox';
+import { itemVars } from '../lib/workflows/tokens';
+import {
+  checkEveryMs,
+  checkFolder,
+  markStarted,
+  putBack,
+  watchSignature,
+  LOCAL_CHECK_MS,
+  type FolderTrigger,
+  type Listed,
+  type WatchMemory,
+  type WatchPending,
+} from '../lib/workflows/folderWatch';
+import { useConnectionStore } from './connectionStore';
 
 const WORKFLOWS_KEY = 'filepilot_workflows';
 const RUNS_KEY = 'filepilot_workflow_runs';
 const SEEN_KEY = 'filepilot_workflow_seen';
 const SCHEDULE_KEY = 'filepilot_workflow_schedule';
+const FOLDERS_KEY = 'filepilot_workflow_folders';
 
 /** Runs kept per workflow, and log lines kept per run. */
 const KEEP_RUNS = 30;
@@ -275,6 +292,79 @@ export function startWorkflows() {
       start(wf, { triggerLabel: describeTrigger(wf.trigger, names()) });
     }
   }, 20_000);
+
+  // "When files appear in a folder": list each folder as often as it asks.
+  const pending = new Map<string, WatchPending>();
+  const lastCheck = new Map<string, number>();
+  const checking = new Set<string>();
+  const failures = new Map<string, number>();
+  const checkOne = async (wf: Workflow & { trigger: FolderTrigger }) => {
+    const t = wf.trigger;
+    if (!t.folder.path.trim()) return;
+    checking.add(wf.id);
+    lastCheck.set(wf.id, Date.now());
+    try {
+      const local = t.folder.connection === 'local';
+      const connId = local ? 'local' : await resolveConnection(t.folder.connection);
+      const listing = local ? await api.listLocalDirectory(t.folder.path) : await api.listDirectory(connId, t.folder.path);
+      failures.delete(wf.id);
+      const entries: Listed[] = listing.entries.map((e) => ({
+        name: e.name,
+        path: e.path,
+        size: e.size ?? undefined,
+        modified: e.modified ?? null,
+        isDir: e.entry_type === 'directory',
+      }));
+      const memories = read<Record<string, WatchMemory>>(FOLDERS_KEY, {});
+      const result = checkFolder(memories[wf.id], watchSignature(t), pending.get(wf.id) ?? {}, entries, t.pattern);
+      let memory = result.memory;
+      let waiting = result.pending;
+      const server = local ? null : (useConnectionStore.getState().profiles.find((p) => p.id === t.folder.connection)?.name ?? null);
+      for (const f of result.ready) {
+        const current = useWorkflowStore.getState().workflows.find((w) => w.id === wf.id);
+        if (!current?.enabled || useWorkflowStore.getState().live[wf.id]) {
+          waiting = putBack(waiting, f);
+          continue;
+        }
+        memory = markStarted(memory, f.path);
+        const event: AutomationContext = {
+          type: 'file_appeared',
+          file: f.name,
+          path: f.path,
+          folder: t.folder.path,
+          size: f.size ?? 0,
+          server,
+          connectionId: local ? undefined : connId,
+          item: { ...itemVars(f), connection: connId },
+        };
+        await useWorkflowStore
+          .getState()
+          .run(wf.id, { event, triggerLabel: `A file appeared: ${f.name}` })
+          .catch((err) => console.warn(`Workflow “${wf.name}” could not start:`, err));
+      }
+      saveDurable(FOLDERS_KEY, JSON.stringify({ ...read<Record<string, WatchMemory>>(FOLDERS_KEY, {}), [wf.id]: memory }));
+      pending.set(wf.id, waiting);
+    } catch (err) {
+      // Say so once when a folder can't be checked (deleted, server offline…).
+      const n = (failures.get(wf.id) ?? 0) + 1;
+      failures.set(wf.id, n);
+      if (n === 3) {
+        useAlertStore
+          .getState()
+          .addAlert(`Workflow “${wf.name}” cannot check ${t.folder.path}: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      }
+    } finally {
+      checking.delete(wf.id);
+    }
+  };
+  setInterval(() => {
+    const now = Date.now();
+    for (const wf of useWorkflowStore.getState().workflows) {
+      if (!wf.enabled || wf.trigger.type !== 'folder' || checking.has(wf.id)) continue;
+      if (now - (lastCheck.get(wf.id) ?? 0) < checkEveryMs(wf.trigger) - 1000) continue;
+      void checkOne(wf as Workflow & { trigger: FolderTrigger });
+    }
+  }, LOCAL_CHECK_MS / 3);
 
   // Events (with the server named), from the automation bus.
   window.addEventListener('filepilot:workflow-event', (e) => {
