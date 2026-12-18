@@ -1,89 +1,200 @@
 /**
- * A plugin's page in a tab, like an editor's extension page: a header with
- * its tile, state and actions; Overview (its README), Features, Permissions,
- * Changelog, Settings and Log; and a column of details. Works for plugins of
- * the catalogue not installed yet: their README and manifest come from their
- * release zip, checked against the catalogue before it is read.
+ * A plugin's page in a tab: a banner in the plugin's colour with what it is
+ * and what you can do with it, then everything about it on one page, in
+ * cards: About (its README), What it adds, Activity (its log); and beside
+ * them Install, Settings, Permissions, Details and What's new.
+ *
+ * Plugins of the catalogue not installed yet get the same page: their README
+ * and manifest come from their release zip, checked against the catalogue
+ * (SHA-256) and read in memory.
  */
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import {
+  Activity,
   AlertTriangle,
   BadgeCheck,
+  BookOpen,
   Check,
+  ChevronDown,
   CircleArrowUp,
   Copy,
   Download,
   ExternalLink,
-  FileCode2,
+  Info,
+  Layers,
   Loader2,
   RefreshCw,
+  Settings2,
   ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   Trash2,
+  type LucideIcon,
 } from 'lucide-react';
 import { usePluginStore, type PluginManifest } from '../../stores/pluginStore';
 import { usePluginCatalogStore, hasUpdate, needsNewerApp, pageKey } from '../../stores/pluginCatalogStore';
 import { removePlugin } from '../../lib/pluginActions';
-import { contributionAbilities, declaredPermissions, PERMISSION_TEXT } from '../../lib/pluginContributions';
+import { declaredPermissions } from '../../lib/pluginContributions';
 import { Switch } from '../layout/settings/PreferencesCards';
-import { PluginLog, PluginSettingsForm, PluginTile, pluginIconName } from './PluginParts';
-import { PluginFeatures, PluginPermissionsDetail } from './PluginFeatures';
+import { PluginSettingsForm, PluginTile, hueOf, pluginIconName } from './PluginParts';
+import { FeatureGrid, PermissionList, featureCount } from './PluginFeatures';
 import { Markdown } from './Markdown';
-
-type Section = 'overview' | 'features' | 'permissions' | 'changelog' | 'settings' | 'log';
-
-const btn =
-  'h-8 px-3.5 rounded-lg border border-border bg-surface-1 hover:bg-surface-hover text-xs font-semibold text-text-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50';
-const primaryBtn =
-  'h-8 px-4 rounded-lg border-none bg-brand-500 hover:bg-brand-400 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-sm shadow-brand-500/30';
-const pill = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold';
 
 const showPanel = (pluginId: string, panelId: string) =>
   window.dispatchEvent(new CustomEvent('show-sidebar-section', { detail: `panel:${pluginId}:${panelId}` }));
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+// ── Pieces ────────────────────────────────────────────────────────────────
+
+function Card({
+  icon: Icon,
+  title,
+  badge,
+  action,
+  children,
+  className = '',
+}: {
+  icon: LucideIcon;
+  title: string;
+  badge?: ReactNode;
+  action?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
   return (
-    <div className="py-2 border-b border-border last:border-b-0">
-      <dt className="text-[10px] font-bold uppercase tracking-wider text-text-muted">{label}</dt>
-      <dd className="m-0 mt-0.5 text-[12px] text-text-primary break-words">{children}</dd>
+    <section className={`rounded-2xl border border-border bg-surface-1 shadow-sm ${className}`}>
+      <header className="flex items-center gap-2 px-4 pt-3.5 pb-2.5">
+        <Icon size={14} className="text-text-muted shrink-0" aria-hidden />
+        <h2 className="m-0 flex-1 text-[12px] font-bold text-text-primary">{title}</h2>
+        {badge}
+        {action}
+      </header>
+      <div className="px-4 pb-4">{children}</div>
+    </section>
+  );
+}
+
+const countBadge = (n: number, tone: 'plain' | 'alert' = 'plain') =>
+  n > 0 ? (
+    <span className={`px-1.5 rounded-full text-[10px] font-bold ${tone === 'alert' ? 'bg-accent-red/15 text-accent-red' : 'bg-surface-2 text-text-secondary'}`}>{n}</span>
+  ) : null;
+
+/** Long text folds after a while, with "Show all". */
+function Folding({ children, height = 380 }: { children: ReactNode; height?: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el) setLong(el.scrollHeight > height + 40);
+  }, [children, height]);
+  return (
+    <div className="relative">
+      <div ref={ref} style={!open && long ? { maxHeight: height, overflow: 'hidden' } : undefined}>
+        {children}
+      </div>
+      {long && !open && <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-surface-1 to-transparent pointer-events-none" />}
+      {long && (
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          className="relative mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-brand-400 hover:underline bg-transparent border-none p-0 cursor-pointer"
+        >
+          <ChevronDown size={13} className={open ? 'rotate-180' : ''} /> {open ? 'Show less' : 'Show all'}
+        </button>
+      )}
     </div>
   );
 }
 
-function CopyId({ id }: { id: string }) {
-  const [done, setDone] = useState(false);
+function Skeleton() {
   return (
-    <button
-      type="button"
-      title="Copy"
-      onClick={() => {
-        navigator.clipboard
-          .writeText(id)
-          .then(() => {
-            setDone(true);
-            window.setTimeout(() => setDone(false), 1200);
-          })
-          .catch(() => {});
-      }}
-      className="inline-flex items-center gap-1 font-mono text-[11px] text-text-primary bg-transparent border-none p-0 cursor-pointer hover:text-brand-500 text-left break-all"
-    >
-      {id} {done ? <Check size={11} className="text-accent-green shrink-0" /> : <Copy size={11} className="text-text-muted shrink-0" />}
-    </button>
-  );
-}
-
-function Loading({ what }: { what: string }) {
-  return (
-    <div className="space-y-3" aria-busy="true">
-      <p className="flex items-center gap-2 text-[12px] text-text-muted m-0">
-        <Loader2 size={13} className="animate-spin" /> Loading {what}…
-      </p>
-      {[90, 75, 82, 60].map((w, i) => (
+    <div className="space-y-2.5" aria-busy="true" aria-label="Loading">
+      {[92, 78, 85, 60, 70].map((w, i) => (
         <div key={i} className="h-3 rounded bg-surface-2 animate-pulse" style={{ width: `${w}%` }} />
       ))}
     </div>
   );
 }
+
+function CopyText({ text }: { text: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      title="Copy"
+      onClick={() =>
+        navigator.clipboard
+          .writeText(text)
+          .then(() => {
+            setDone(true);
+            window.setTimeout(() => setDone(false), 1200);
+          })
+          .catch(() => {})
+      }
+      className="inline-flex items-center gap-1.5 max-w-full font-mono text-[11px] text-text-primary bg-transparent border-none p-0 cursor-pointer hover:text-brand-400 text-left"
+    >
+      <span className="truncate">{text}</span>
+      {done ? <Check size={11} className="text-accent-green shrink-0" /> : <Copy size={11} className="text-text-muted shrink-0" />}
+    </button>
+  );
+}
+
+/** What the plugin logged, newest last. */
+function ActivityCard({ pluginId }: { pluginId: string }) {
+  const lines = usePluginStore((s) => s.logs[pluginId]) ?? [];
+  const errors = lines.filter((l) => l.level === 'error').length;
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    box.current?.scrollTo({ top: box.current.scrollHeight });
+  }, [lines.length]);
+  return (
+    <Card
+      icon={Activity}
+      title="Activity"
+      badge={errors ? countBadge(errors, 'alert') : countBadge(lines.length)}
+      action={
+        lines.length > 0 && (
+          <button
+            type="button"
+            onClick={() => usePluginStore.getState().clearLog(pluginId)}
+            className="text-[11px] font-semibold text-text-muted hover:text-text-primary bg-transparent border-none p-0 cursor-pointer"
+          >
+            Clear
+          </button>
+        )
+      }
+    >
+      {lines.length === 0 ? (
+        <p className="m-0 text-[12px] text-text-muted">Nothing yet. What the plugin does, and why something failed, shows here.</p>
+      ) : (
+        <div ref={box} className="max-h-56 overflow-y-auto rounded-lg bg-surface-0 border border-border py-1.5 font-mono text-[11px]">
+          {lines.slice(-200).map((l, i) => (
+            <div key={i} className="flex gap-2.5 px-3 py-0.5 hover:bg-surface-hover">
+              <span className="text-text-muted shrink-0">{new Date(l.at).toLocaleTimeString()}</span>
+              <span
+                className={`shrink-0 w-1.5 h-1.5 mt-[5px] rounded-full ${l.level === 'error' ? 'bg-accent-red' : l.level === 'warn' ? 'bg-amber-500' : 'bg-text-muted/50'}`}
+                aria-label={l.level}
+              />
+              <span className={`min-w-0 break-words ${l.level === 'error' ? 'text-accent-red' : 'text-text-secondary'}`}>{l.message}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function Fact({ label, children, wide = false }: { label: string; children: ReactNode; wide?: boolean }) {
+  return (
+    <div className={`min-w-0 ${wide ? 'col-span-2' : ''}`}>
+      <dt className="text-[10px] font-bold uppercase tracking-wider text-text-muted">{label}</dt>
+      <dd className="m-0 mt-0.5 text-[12px] text-text-primary truncate">{children}</dd>
+    </div>
+  );
+}
+
+// ── The page ──────────────────────────────────────────────────────────────
 
 export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
   const plugin = usePluginStore((s) => s.plugins.find((p) => p.manifest.id === pluginId));
@@ -91,13 +202,11 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
   // Lists are selected whole and filtered here: a new array from a selector re-renders forever.
   const allPanels = usePluginStore((s) => s.registeredPanels);
   const allSettings = usePluginStore((s) => s.registeredSettings);
-  const logs = usePluginStore((s) => s.logs[pluginId]);
   const catalog = usePluginCatalogStore((s) => s.catalog);
   const entry = catalog?.find((c) => c.id === pluginId);
   const busyId = usePluginCatalogStore((s) => s.busyId);
   const appVersion = usePluginCatalogStore((s) => s.appVersion);
   const pages = usePluginCatalogStore((s) => s.pages);
-  const [section, setSection] = useState<Section>('overview');
 
   const key = pageKey(pluginId);
   const page = pages[key];
@@ -123,247 +232,286 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
     ? { name: entry.name, version: entry.version, author: entry.author, description: entry.description, permissions: entry.permissions, homepage: entry.homepage, tags: entry.tags }
     : {};
   const own = plugin?.manifest ?? page?.manifest ?? {};
-  const manifest = { ...fromCatalog, ...Object.fromEntries(Object.entries(own).filter(([, v]) => v !== undefined && v !== null && v !== '')), id: pluginId } as Partial<PluginManifest> & { id: string };
+  const manifest = {
+    ...fromCatalog,
+    ...Object.fromEntries(Object.entries(own).filter(([, v]) => v !== undefined && v !== null && v !== '')),
+    id: pluginId,
+  } as Partial<PluginManifest> & { id: string };
+  const knowsContents = !!(plugin || page?.manifest);
+
   const panels = allPanels.filter((p) => p.pluginId === pluginId);
   const settingsCount = allSettings.filter((s) => s.pluginId === pluginId).length;
-  const errors = (logs ?? []).filter((l) => l.level === 'error').length;
   const update = !!(entry && plugin && hasUpdate(entry));
   const tooNew = entry ? needsNewerApp(entry, appVersion) : false;
   const permissions: string[] = plugin ? declaredPermissions(plugin.manifest) : (entry?.permissions ?? manifest.permissions ?? []);
-  const tags = entry?.tags ?? manifest.tags ?? [];
-  const homepage = entry?.homepage ?? manifest.homepage;
+  const tags = manifest.tags ?? [];
+  const homepage = manifest.homepage?.startsWith('https://') ? manifest.homepage : undefined;
   const minApp = entry?.min_app_version ?? manifest.min_app_version;
-  const featureCount = manifest.contributes || manifest.panels || manifest.protocol
-    ? contributionAbilities(manifest as PluginManifest).length + (manifest.settings?.length ?? 0)
-    : (entry?.adds?.length ?? 0);
+  const hue = hueOf(pluginId);
+  const busy = busyId !== null;
 
   const state = !plugin
-    ? null
+    ? { label: 'Not installed', dot: 'bg-text-muted' }
     : plugin.dev
-      ? { label: 'Developing', cls: 'bg-teal-500/15 text-teal-500' }
+      ? { label: 'Developing', dot: 'bg-teal-400' }
       : error
-        ? { label: 'Not running', cls: 'bg-accent-red/15 text-accent-red' }
+        ? { label: 'Not running', dot: 'bg-accent-red' }
         : plugin.enabled
-          ? { label: 'Installed', cls: 'bg-accent-green/15 text-accent-green' }
-          : { label: 'Off', cls: 'bg-surface-2 text-text-muted' };
+          ? { label: 'On', dot: 'bg-accent-green' }
+          : { label: 'Off', dot: 'bg-text-muted' };
 
-  const sections: { id: Section; label: string; count?: number; alert?: boolean }[] = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'features', label: 'Features', count: featureCount },
-    { id: 'permissions', label: 'Permissions', count: permissions.length },
-    ...(page?.changelog ? [{ id: 'changelog' as const, label: 'Changelog' }] : []),
-    ...(plugin ? [{ id: 'settings' as const, label: 'Settings', count: settingsCount }] : []),
-    ...(plugin ? [{ id: 'log' as const, label: 'Log', count: logs?.length ?? 0, alert: errors > 0 }] : []),
-  ];
-  const current = sections.some((s) => s.id === section) ? section : 'overview';
+  const ghost =
+    'h-9 px-3 rounded-xl border border-border bg-surface-1/70 backdrop-blur hover:bg-surface-hover text-[12px] font-semibold text-text-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50';
+  const primary =
+    'h-9 px-4 rounded-xl border-none bg-brand-500 hover:bg-brand-400 text-white text-[12px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-md shadow-brand-500/25';
 
   return (
     <div className="flex-1 overflow-y-auto bg-surface-0 text-left">
-      {/* Header */}
-      <header className="border-b border-border bg-gradient-to-b from-surface-2/70 to-surface-0">
-        <div className="max-w-6xl mx-auto px-8 pt-8">
-          <div className="flex items-start gap-6">
-            <PluginTile id={pluginId} icon={pluginIconName(manifest)} size={96} />
-            <div className="min-w-0 flex-1 space-y-2">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <h1 className="m-0 text-2xl font-extrabold tracking-tight text-text-primary">{manifest.name ?? pluginId}</h1>
-                {state && <span className={`${pill} ${state.cls}`}>{state.label}</span>}
-                {update && (
-                  <span className={`${pill} bg-brand-500/15 text-brand-400`}>
-                    <CircleArrowUp size={11} /> {entry!.version} available
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-[12px] text-text-secondary">
-                {manifest.author && <span className="font-semibold text-text-primary">{manifest.author}</span>}
-                {manifest.version && <span className="font-mono text-text-muted">v{manifest.version}</span>}
-                {entry &&
-                  (entry.verified ? (
-                    <span className="inline-flex items-center gap-1 text-brand-400 font-semibold" title="The FilePilot maintainers read the code of this version">
-                      <BadgeCheck size={13} /> Reviewed by FilePilot
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-amber-500 font-semibold" title="Only install plugins you trust">
-                      <ShieldAlert size={13} /> Not reviewed
-                    </span>
-                  ))}
-                <span className="text-text-muted">
-                  {permissions.length === 0
-                    ? 'No extra permissions'
-                    : `May ${permissions.map((p) => PERMISSION_TEXT[p as keyof typeof PERMISSION_TEXT]?.title.toLowerCase() ?? p).join(' · ')}`}
+      {/* Banner, in the plugin's colour */}
+      <section className="relative overflow-hidden border-b border-border">
+        <div
+          aria-hidden
+          className="absolute inset-0"
+          style={{
+            background: `radial-gradient(900px 320px at 8% -20%, hsl(${hue} 70% 50% / 0.26), transparent 70%), radial-gradient(700px 280px at 95% -10%, hsl(${(hue + 50) % 360} 70% 45% / 0.14), transparent 70%)`,
+          }}
+        />
+        <div
+          aria-hidden
+          className="absolute inset-0 text-text-primary opacity-[0.06]"
+          style={{ backgroundImage: 'radial-gradient(currentColor 1px, transparent 1px)', backgroundSize: '18px 18px' }}
+        />
+        <div className="relative max-w-[1320px] mx-auto px-6 pt-8 pb-14 flex flex-wrap items-start gap-x-6 gap-y-5">
+          <div style={{ filter: `drop-shadow(0 10px 24px hsl(${hue} 70% 40% / 0.35))` }}>
+            <PluginTile id={pluginId} icon={pluginIconName(manifest)} size={84} />
+          </div>
+          <div className="min-w-[260px] flex-1 space-y-2">
+            <div className="flex items-center gap-2 text-[11px] font-semibold text-text-secondary">
+              <span className={`w-2 h-2 rounded-full ${state.dot}`} aria-hidden />
+              {state.label}
+              {update && (
+                <span className="inline-flex items-center gap-1 ml-1 px-2 py-0.5 rounded-full bg-brand-500/15 text-brand-400">
+                  <CircleArrowUp size={11} /> Version {entry!.version} is out
                 </span>
-              </div>
-              {manifest.description && <p className="m-0 text-[14px] leading-relaxed text-text-secondary max-w-3xl">{manifest.description}</p>}
-
-              <div className="flex items-center gap-2 flex-wrap pt-2">
-                {!plugin && entry && (
-                  <button type="button" className={primaryBtn} disabled={busyId !== null || tooNew} onClick={() => void usePluginCatalogStore.getState().install(entry)}>
-                    {busyId === entry.id ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />} Install
-                  </button>
-                )}
-                {update && (
-                  <button type="button" className={primaryBtn} disabled={busyId !== null || tooNew} onClick={() => void usePluginCatalogStore.getState().install(entry!)}>
-                    {busyId === entry!.id ? <Loader2 size={13} className="animate-spin" /> : <CircleArrowUp size={13} />} Update to {entry!.version}
-                  </button>
-                )}
-                {plugin && !plugin.dev && (
-                  <label className="h-8 px-3 rounded-lg border border-border bg-surface-1 inline-flex items-center gap-2 text-xs font-semibold text-text-primary cursor-pointer">
-                    <Switch checked={plugin.enabled} onChange={(on) => void usePluginStore.getState().togglePlugin(pluginId, on)} label={`${manifest.name} on`} />
-                    {plugin.enabled ? 'On' : 'Off'}
-                  </label>
-                )}
-                {plugin?.dev && (
-                  <button type="button" className={btn} onClick={() => void usePluginStore.getState().initializePlugins()}>
-                    <RefreshCw size={13} /> Reload
-                  </button>
-                )}
-                {plugin && (
-                  <button type="button" className={`${btn} hover:!text-accent-red hover:!border-accent-red/40`} onClick={() => void removePlugin(plugin.manifest, plugin.dev)}>
-                    <Trash2 size={13} /> {plugin.dev ? 'Stop loading' : 'Remove'}
-                  </button>
-                )}
-                {homepage?.startsWith('https://') && (
-                  <button type="button" className={btn} onClick={() => openUrl(homepage).catch(() => {})}>
-                    <ExternalLink size={13} /> Source
-                  </button>
-                )}
-              </div>
-              {tooNew && entry && (
-                <p className="flex items-center gap-1.5 text-[12px] text-amber-500 m-0">
-                  <AlertTriangle size={13} /> Needs FilePilot {entry.min_app_version} or newer (you have {appVersion}).
-                </p>
               )}
-              {error && (
-                <p role="alert" className="flex items-start gap-2 text-[12px] text-text-primary bg-accent-red/10 border border-accent-red/25 rounded-lg px-3 py-2 m-0 max-w-3xl">
-                  <AlertTriangle size={13} className="text-accent-red shrink-0 mt-0.5" /> Not running: {error}
-                </p>
+            </div>
+            <h1 className="m-0 text-[28px] leading-tight font-extrabold tracking-tight text-text-primary">{manifest.name ?? pluginId}</h1>
+            {manifest.description && <p className="m-0 text-[14px] leading-relaxed text-text-secondary max-w-2xl">{manifest.description}</p>}
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              {manifest.author && (
+                <span className="inline-flex items-center gap-1.5 h-6 pl-0.5 pr-2.5 rounded-full bg-surface-1/80 border border-border text-[11px] font-semibold text-text-primary">
+                  <span
+                    className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white"
+                    style={{ background: `hsl(${hue} 55% 45%)` }}
+                    aria-hidden
+                  >
+                    {manifest.author.trim().charAt(0).toUpperCase()}
+                  </span>
+                  {manifest.author}
+                </span>
               )}
+              {manifest.version && (
+                <span className="inline-flex items-center h-6 px-2.5 rounded-full bg-surface-1/80 border border-border font-mono text-[11px] text-text-secondary">
+                  v{manifest.version}
+                </span>
+              )}
+              {entry &&
+                (entry.verified ? (
+                  <span
+                    title="The FilePilot maintainers read the code of this version"
+                    className="inline-flex items-center gap-1 h-6 px-2.5 rounded-full bg-brand-500/12 border border-brand-500/30 text-[11px] font-semibold text-brand-400"
+                  >
+                    <BadgeCheck size={12} /> Reviewed
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 h-6 px-2.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-[11px] font-semibold text-amber-400">
+                    <ShieldAlert size={12} /> Not reviewed
+                  </span>
+                ))}
+              {tags.map((t) => (
+                <span key={t} className="inline-flex items-center h-6 px-2.5 rounded-full border border-border text-[11px] text-text-muted">
+                  #{t}
+                </span>
+              ))}
             </div>
           </div>
 
-          <nav role="tablist" aria-label={manifest.name ?? pluginId} className="flex gap-1 mt-6 -mb-px overflow-x-auto">
-            {sections.map((s) => (
-              <button
-                key={s.id}
-                role="tab"
-                type="button"
-                aria-selected={current === s.id}
-                onClick={() => setSection(s.id)}
-                className={`shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 text-[12px] font-semibold border-0 border-b-2 bg-transparent cursor-pointer ${
-                  current === s.id ? 'border-brand-500 text-text-primary' : 'border-transparent text-text-muted hover:text-text-primary'
-                }`}
-              >
-                {s.label}
-                {s.count !== undefined && s.count > 0 && (
-                  <span className={`px-1.5 rounded-full text-[10px] ${s.alert ? 'bg-accent-red/15 text-accent-red' : 'bg-surface-2 text-text-secondary'}`}>{s.count}</span>
-                )}
+          {/* Actions */}
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
+            {!plugin && entry && (
+              <button type="button" className={primary} disabled={busy || tooNew} onClick={() => void usePluginCatalogStore.getState().install(entry)}>
+                {busyId === entry.id ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} Install
               </button>
-            ))}
-          </nav>
+            )}
+            {update && (
+              <button type="button" className={primary} disabled={busy || tooNew} onClick={() => void usePluginCatalogStore.getState().install(entry!)}>
+                {busyId === entry!.id ? <Loader2 size={14} className="animate-spin" /> : <CircleArrowUp size={14} />} Update
+              </button>
+            )}
+            {plugin && !plugin.dev && (
+              <label className={`${ghost} !gap-2`} title={plugin.enabled ? 'Turn off' : 'Turn on'}>
+                <Switch checked={plugin.enabled} onChange={(on) => void usePluginStore.getState().togglePlugin(pluginId, on)} label={`${manifest.name} on`} />
+                {plugin.enabled ? 'On' : 'Off'}
+              </label>
+            )}
+            {plugin?.dev && (
+              <button type="button" className={ghost} onClick={() => void usePluginStore.getState().initializePlugins()}>
+                <RefreshCw size={13} /> Reload
+              </button>
+            )}
+            {homepage && (
+              <button type="button" className={ghost} onClick={() => openUrl(homepage).catch(() => {})} title={homepage}>
+                <ExternalLink size={13} /> Source
+              </button>
+            )}
+            {plugin && (
+              <button
+                type="button"
+                className={`${ghost} hover:!text-accent-red hover:!border-accent-red/40`}
+                onClick={() => void removePlugin(plugin.manifest, plugin.dev)}
+                title={plugin.dev ? 'Stop loading this folder' : 'Remove'}
+                aria-label={plugin.dev ? 'Stop loading this folder' : 'Remove'}
+              >
+                <Trash2 size={13} />
+              </button>
+            )}
+          </div>
         </div>
-      </header>
+      </section>
 
-      <div className="max-w-6xl mx-auto px-8 py-7 grid gap-8 lg:grid-cols-[minmax(0,1fr)_260px]">
-        <main className="min-w-0" role="tabpanel">
-          {current === 'overview' &&
-            (page?.readme ? (
-              <Markdown text={page.readme} />
+      {/* Cards */}
+      <div className="relative -mt-7 max-w-[1320px] mx-auto px-6 pb-10 grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px] items-start">
+        <div className="space-y-5 min-w-0">
+          {(error || tooNew) && (
+            <div role="alert" className="flex items-start gap-2.5 rounded-2xl border border-accent-red/30 bg-surface-1 px-4 py-3 shadow-sm">
+              <AlertTriangle size={15} className="text-accent-red shrink-0 mt-0.5" />
+              <p className="m-0 text-[12.5px] text-text-primary">
+                {error ? `Not running: ${error}` : `Needs FilePilot ${entry!.min_app_version} or newer; you have ${appVersion}.`}
+              </p>
+            </div>
+          )}
+
+          <Card icon={BookOpen} title="About">
+            {page?.readme ? (
+              <Folding>
+                <Markdown text={page.readme} />
+              </Folding>
             ) : !page || page.loading ? (
-              <Loading what="the README" />
+              <Skeleton />
             ) : (
-              <div className="space-y-4">
+              <div className="space-y-2">
+                <p className="m-0 text-[13px] text-text-secondary">{manifest.description || 'This plugin has no description.'}</p>
                 {page.error && (
-                  <p className="flex items-start gap-2 text-[12px] text-text-muted m-0">
-                    <AlertTriangle size={13} className="text-amber-500 shrink-0 mt-0.5" /> Could not load its README: {page.error}
+                  <p className="m-0 flex items-center gap-1.5 text-[11px] text-text-muted">
+                    <AlertTriangle size={11} className="text-amber-400" /> Its README could not be loaded: {page.error}
                   </p>
                 )}
-                <p className="text-[14px] text-text-secondary m-0">{manifest.description || 'This plugin has no README.'}</p>
-                {(entry?.adds ?? []).length > 0 && (
-                  <ul className="m-0 pl-5 list-disc text-[13px] text-text-secondary space-y-1">
-                    {entry!.adds!.map((a) => (
-                      <li key={a}>{a}</li>
-                    ))}
-                  </ul>
-                )}
               </div>
-            ))}
+            )}
+          </Card>
 
-          {current === 'features' &&
-            (manifest.contributes || manifest.protocol || manifest.panels || manifest.settings ? (
-              <PluginFeatures manifest={manifest} panels={panels} onShowPanel={(id) => showPanel(pluginId, id)} />
-            ) : page?.loading ? (
-              <Loading what="what it adds" />
+          <Card icon={Layers} title="What it adds" badge={knowsContents ? countBadge(featureCount(manifest, panels)) : undefined}>
+            {knowsContents ? (
+              <FeatureGrid manifest={manifest} panels={panels} onShowPanel={(id) => showPanel(pluginId, id)} />
+            ) : page?.loading || !page ? (
+              <Skeleton />
             ) : (
-              <ul className="m-0 pl-5 list-disc text-[13px] text-text-secondary space-y-1">
+              <ul className="m-0 pl-5 list-disc text-[12.5px] text-text-secondary space-y-1">
                 {(entry?.adds ?? []).map((a) => (
                   <li key={a}>{a}</li>
                 ))}
               </ul>
-            ))}
+            )}
+          </Card>
 
-          {current === 'permissions' && <PluginPermissionsDetail permissions={permissions} />}
+          {plugin && <ActivityCard pluginId={pluginId} />}
+        </div>
 
-          {current === 'changelog' && page?.changelog && <Markdown text={page.changelog} />}
-
-          {current === 'settings' &&
-            plugin &&
-            (plugin.enabled ? (
-              <div className="rounded-xl border border-border bg-surface-1 p-5">
-                <PluginSettingsForm pluginId={pluginId} />
-              </div>
-            ) : (
-              <p className="text-[13px] text-text-muted m-0">Turn the plugin on to change its settings.</p>
-            ))}
-
-          {current === 'log' && plugin && <PluginLog pluginId={pluginId} startOpen />}
-        </main>
-
-        <aside className="space-y-4">
-          <section className="rounded-xl border border-border bg-surface-1 px-4 py-2">
-            <h2 className="m-0 pt-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-text-secondary">Details</h2>
-            <dl className="m-0">
-              <Row label="Identifier">
-                <CopyId id={pluginId} />
-              </Row>
-              {plugin && <Row label={plugin.dev ? 'Version (folder)' : 'Installed'}>v{plugin.manifest.version}</Row>}
-              {entry && <Row label="In the catalogue">v{entry.version}</Row>}
-              {manifest.author && <Row label="Author">{manifest.author}</Row>}
-              {minApp && <Row label="Needs">FilePilot {minApp} or newer</Row>}
-              {plugin?.dev && (
-                <Row label="Loaded from">
-                  <span className="font-mono text-[11px]">{plugin.dev}</span>
-                </Row>
-              )}
-              {entry && <Row label="Review">{entry.verified ? 'Code of this version read by FilePilot’s maintainers' : 'Not reviewed'}</Row>}
-              {homepage?.startsWith('https://') && (
-                <Row label="Source">
-                  <button
-                    type="button"
-                    onClick={() => openUrl(homepage).catch(() => {})}
-                    className="inline-flex items-start gap-1 text-brand-400 hover:underline bg-transparent border-none p-0 cursor-pointer text-[12px] text-left break-all"
-                  >
-                    <FileCode2 size={12} className="shrink-0 mt-0.5" /> {homepage.replace(/^https:\/\/(www\.)?/, '')}
-                  </button>
-                </Row>
-              )}
-            </dl>
-          </section>
-          {tags.length > 0 && (
-            <section className="rounded-xl border border-border bg-surface-1 px-4 py-3 space-y-2">
-              <h2 className="m-0 text-[11px] font-bold uppercase tracking-wider text-text-secondary">Categories</h2>
-              <div className="flex flex-wrap gap-1.5">
-                {tags.map((t) => (
-                  <span key={t} className="px-2 py-0.5 rounded-full border border-border text-[11px] text-text-secondary">
-                    {t}
-                  </span>
-                ))}
+        <div className="space-y-5">
+          {!plugin && entry && (
+            <section
+              className="rounded-2xl p-[1px] shadow-sm"
+              style={{ background: `linear-gradient(135deg, hsl(${hue} 70% 50% / 0.6), hsl(${(hue + 50) % 360} 70% 45% / 0.25))` }}
+            >
+              <div className="rounded-[15px] bg-surface-1 p-4 space-y-3">
+                <div className="flex items-center gap-2 text-[12px] font-bold text-text-primary">
+                  <Sparkles size={14} className="text-brand-400" /> Get {manifest.name}
+                </div>
+                <button
+                  type="button"
+                  className={`${primary} w-full justify-center`}
+                  disabled={busy || tooNew}
+                  onClick={() => void usePluginCatalogStore.getState().install(entry)}
+                >
+                  {busyId === entry.id ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} Install
+                </button>
+                <p className="m-0 text-[11.5px] leading-relaxed text-text-muted">
+                  {entry.verified
+                    ? 'Reviewed: FilePilot’s maintainers read the code of this version.'
+                    : 'Not reviewed by FilePilot’s maintainers: install it only if you trust its author.'}{' '}
+                  You see what it may do before it is installed.
+                </p>
               </div>
             </section>
           )}
-          <p className="text-[11px] leading-relaxed text-text-muted m-0 px-1">
-            Plugins run in their own sandbox and never see your saved connections or passwords.
-          </p>
-        </aside>
+
+          {plugin && (
+            <Card icon={Settings2} title="Settings" badge={countBadge(settingsCount)}>
+              {plugin.enabled ? (
+                <PluginSettingsForm pluginId={pluginId} stacked />
+              ) : (
+                <p className="m-0 text-[12px] text-text-muted">Turn the plugin on to change its settings.</p>
+              )}
+            </Card>
+          )}
+
+          <Card icon={ShieldCheck} title="Permissions" badge={countBadge(permissions.length)}>
+            <PermissionList permissions={permissions} />
+          </Card>
+
+          <Card icon={Info} title="Details">
+            <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-3">
+              <Fact label="Identifier" wide>
+                <CopyText text={pluginId} />
+              </Fact>
+              {plugin ? (
+                <Fact label={plugin.dev ? 'Version (folder)' : 'Installed'}>v{plugin.manifest.version}</Fact>
+              ) : (
+                manifest.version && <Fact label="Version">v{manifest.version}</Fact>
+              )}
+              {entry && plugin && <Fact label="Latest">v{entry.version}</Fact>}
+              {minApp && <Fact label="Needs">FilePilot {minApp}+</Fact>}
+              {manifest.author && <Fact label="Author">{manifest.author}</Fact>}
+              {plugin?.dev && (
+                <Fact label="Loaded from" wide>
+                  <span className="font-mono text-[11px]" title={plugin.dev}>
+                    {plugin.dev}
+                  </span>
+                </Fact>
+              )}
+              {homepage && (
+                <Fact label="Source" wide>
+                  <button
+                    type="button"
+                    onClick={() => openUrl(homepage).catch(() => {})}
+                    title={homepage}
+                    className="max-w-full truncate text-left text-[12px] text-brand-400 hover:underline bg-transparent border-none p-0 cursor-pointer"
+                  >
+                    {homepage.replace(/^https:\/\/(www\.)?/, '')}
+                  </button>
+                </Fact>
+              )}
+            </dl>
+          </Card>
+
+          {page?.changelog && (
+            <Card icon={Sparkles} title="What’s new">
+              <Folding height={220}>
+                <Markdown text={page.changelog} className="!text-[12px]" />
+              </Folding>
+            </Card>
+          )}
+        </div>
       </div>
     </div>
   );

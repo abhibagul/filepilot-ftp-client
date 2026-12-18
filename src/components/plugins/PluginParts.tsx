@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import {
-  Puzzle, ShieldCheck, Globe, FileText, FileOutput, SquareTerminal, ChevronDown, ChevronRight, LayoutPanelLeft,
+  Puzzle, ShieldCheck, Globe, FileText, FileOutput, SquareTerminal, LayoutPanelLeft,
   Activity, Archive, BarChart3, Bell, Bookmark, Bot, Box, Bug, Calendar, Cloud, Code2, Cpu, Database, FileCode, Folder,
   GitBranch, Image, KeyRound, Link, List, Lock, Mail, Map as MapIcon, MessageSquare, Monitor, Package, Rocket, Search,
   Server, Settings, Shield, Star, Table, Tag, Terminal, Timer, Upload, Users, Wrench, Zap,
@@ -45,8 +45,8 @@ export function pluginIconName(m?: Partial<PluginManifest> | null): string | und
   return known(m.icon) ?? known(m.panels?.[0]?.icon) ?? known(m.contributes?.steps?.[0]?.icon);
 }
 
-/** A steady colour per plugin, from its id. */
-function hueOf(id: string): number {
+/** A steady colour per plugin, from its id (a hue, 0–359). */
+export function hueOf(id: string): number {
   let h = 0;
   for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) % 360;
   return h;
@@ -184,7 +184,7 @@ export function InstallReviewHost() {
 // ── Settings and log ──────────────────────────────────────────────────────
 
 /** The settings a plugin registered, saved as the user types. */
-export function PluginSettingsForm({ pluginId }: { pluginId: string }) {
+export function PluginSettingsForm({ pluginId, stacked = false }: { pluginId: string; stacked?: boolean }) {
   const all = usePluginStore((s) => s.registeredSettings);
   const settings = all.filter((s) => s.pluginId === pluginId);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -210,9 +210,9 @@ export function PluginSettingsForm({ pluginId }: { pluginId: string }) {
     api.saveSetting(`plugin:${pluginId}:${key}`, value).catch((err) => console.error('Failed to save plugin setting:', err));
   };
 
-  if (settings.length === 0) return <p className="text-[12px] text-text-muted">This plugin has no settings.</p>;
+  if (settings.length === 0) return <p className="text-[12px] text-text-muted m-0">This plugin has no settings.</p>;
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
+    <div className={`grid gap-3 ${stacked ? '' : 'sm:grid-cols-2'}`}>
       {settings.map((s) => {
         const value = values[s.key] ?? '';
         const id = `ps-${s.pluginId}-${s.key}`;
@@ -236,35 +236,6 @@ export function PluginSettingsForm({ pluginId }: { pluginId: string }) {
           </div>
         );
       })}
-    </div>
-  );
-}
-
-export function PluginLog({ pluginId, startOpen = false }: { pluginId: string; startOpen?: boolean }) {
-  const lines = usePluginStore((s) => s.logs[pluginId]) ?? [];
-  const [open, setOpen] = useState(startOpen);
-  const errors = lines.filter((l) => l.level === 'error').length;
-  return (
-    <div className="pt-3 border-t border-border">
-      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex items-center gap-1.5 text-[11px] font-semibold text-text-secondary hover:text-text-primary bg-transparent border-none p-0 cursor-pointer">
-        {open ? <ChevronDown size={12} aria-hidden /> : <ChevronRight size={12} aria-hidden />}
-        Log ({lines.length}
-        {errors ? `, ${errors} error${errors === 1 ? '' : 's'}` : ''})
-      </button>
-      {open && (
-        <div className="mt-2 space-y-1.5">
-          <pre className="m-0 max-h-48 overflow-auto p-2.5 rounded-lg bg-surface-1 border border-border text-[11px] font-mono text-text-secondary whitespace-pre-wrap">
-            {lines.length
-              ? lines.map((l) => `${new Date(l.at).toLocaleTimeString()} ${l.level === 'error' ? 'ERROR ' : l.level === 'warn' ? 'WARN ' : ''}${l.message}`).join('\n')
-              : 'Nothing logged yet. Plugins log with FilePilotAPI.log() and ctx.log().'}
-          </pre>
-          {lines.length > 0 && (
-            <button type="button" onClick={() => usePluginStore.getState().clearLog(pluginId)} className="text-[11px] text-text-muted hover:text-text-primary bg-transparent border-none p-0 cursor-pointer">
-              Clear the log
-            </button>
-          )}
-        </div>
-      )}
     </div>
   );
 }
