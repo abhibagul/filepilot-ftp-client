@@ -1,0 +1,160 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/abhibagul/filepilot-ftp-client/main/packages/plugin-types/manifest.schema.json",
+  "title": "FilePilot plugin manifest (manifest.json)",
+  "type": "object",
+  "required": ["id", "name", "version"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": {
+      "description": "Unique id, e.g. com.example.my-plugin. Letters, digits, . _ - only.",
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][\\w.-]{0,63}$"
+    },
+    "name": { "description": "Shown in FilePilot.", "type": "string", "minLength": 1 },
+    "version": {
+      "description": "Raise it for every release; FilePilot offers an update when it is higher.",
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "description": { "type": "string" },
+    "author": { "type": "string" },
+    "homepage": { "type": "string", "format": "uri" },
+    "tags": { "type": "array", "items": { "type": "string" } },
+    "min_app_version": { "description": "Oldest FilePilot it works with.", "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "entry": { "description": "The code file, inside the plugin folder. Default index.js.", "type": "string" },
+    "permissions": {
+      "description": "What it may do beyond its own settings, shown before installing. Unknown ones are refused.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": ["network", "files:read", "files:write", "ssh"],
+        "enumDescriptions": [
+          "Web requests with FilePilotAPI.http (internet addresses only)",
+          "Read the files a step or command is given",
+          "Save files next to the files it is given",
+          "Run commands over SSH on the server it is given (the user allows it once per server)"
+        ]
+      }
+    },
+    "settings": {
+      "description": "Settings the user fills in under Settings → Plugins (or call FilePilotAPI.registerSetting).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "label"],
+        "properties": {
+          "key": { "type": "string" },
+          "label": { "type": "string" },
+          "type": { "enum": ["text", "password", "number", "boolean"] },
+          "default": {}
+        }
+      }
+    },
+    "panels": {
+      "description": "Sidebar panels; draw them with FilePilotAPI.registerPanel.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "icon": { "description": "A lucide icon name, e.g. Cloud.", "type": "string" }
+        }
+      }
+    },
+    "protocol": {
+      "description": "A connection type; implement it with FilePilotAPI.registerProtocol.",
+      "type": "object",
+      "required": ["scheme", "name"],
+      "properties": {
+        "scheme": { "type": "string" },
+        "name": { "type": "string" },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "can_resume": { "type": "boolean" },
+            "can_rename": { "type": "boolean" },
+            "can_chmod": { "type": "boolean" },
+            "can_symlink": { "type": "boolean" },
+            "can_set_modified": { "type": "boolean" },
+            "can_server_side_copy": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "contributes": {
+      "type": "object",
+      "properties": {
+        "steps": { "type": "array", "items": { "$ref": "#/definitions/step" } },
+        "commands": { "type": "array", "items": { "$ref": "#/definitions/command" } },
+        "previews": { "type": "array", "items": { "$ref": "#/definitions/preview" } }
+      }
+    }
+  },
+  "definitions": {
+    "id": { "type": "string", "pattern": "^[a-zA-Z0-9][\\w.-]{0,63}$" },
+    "step": {
+      "description": "A workflow step; its code is FilePilotAPI.registerStep(id, …).",
+      "type": "object",
+      "required": ["id", "title"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "group": { "description": "Where it is listed (default Plugins).", "enum": ["Files", "Find", "Logic", "Server", "Messages", "Advanced", "Plugins"] },
+        "icon": { "description": "A lucide icon name.", "type": "string" },
+        "summary": { "description": "How it reads in a workflow, with {field} for values, e.g. \"Clear the cache of {zone}\".", "type": "string" },
+        "changes": { "description": "Whether it changes something (default true). Test runs only say what such steps would do.", "type": "boolean" },
+        "fields": { "type": "array", "items": { "$ref": "#/definitions/field" } }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": ["key", "label", "type"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "type": { "enum": ["text", "textarea", "number", "select", "toggle", "secret", "location", "connection"] },
+        "help": { "type": "string" },
+        "placeholder": { "type": "string" },
+        "default": {},
+        "required": { "type": "boolean" },
+        "options": {
+          "description": "For select.",
+          "type": "array",
+          "items": { "type": "object", "required": ["value", "label"], "properties": { "value": { "type": "string" }, "label": { "type": "string" } } }
+        },
+        "pick": { "description": "For location: what to pick (default any).", "enum": ["file", "folder", "any"] },
+        "sshOnly": { "description": "For connection: only SFTP (SSH) servers.", "type": "boolean" }
+      }
+    },
+    "command": {
+      "description": "A command on files; its code is FilePilotAPI.registerCommand(id, …).",
+      "type": "object",
+      "required": ["id", "title"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "title": { "type": "string", "minLength": 1 },
+        "where": {
+          "description": "Where it is offered (default: the right-click menu).",
+          "type": "array",
+          "items": { "enum": ["file-menu", "palette", "toolbar"] }
+        },
+        "files": { "description": "Only for files like these, e.g. \"*.jpg, *.png\" (default: any file).", "type": "string" },
+        "folders": { "description": "Also for folders.", "type": "boolean" }
+      }
+    },
+    "preview": {
+      "description": "A file preview; its code is FilePilotAPI.registerPreview(id, …). Needs \"files:read\".",
+      "type": "object",
+      "required": ["id", "extensions"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "title": { "type": "string" },
+        "extensions": { "description": "e.g. [\"csv\", \"tsv\"]", "type": "array", "minItems": 1, "items": { "type": "string" } }
+      }
+    }
+  }
+}

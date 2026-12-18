@@ -1,0 +1,25 @@
+{
+  "$schema": "https://raw.githubusercontent.com/abhibagul/filepilot-ftp-client/main/packages/plugin-types/manifest.schema.json",
+  "id": "com.example.my-plugin",
+  "name": "My plugin",
+  "version": "0.1.0",
+  "description": "What this plugin does, in one line.",
+  "author": "",
+  "entry": "index.js",
+  "permissions": ["files:read"],
+  "contributes": {
+    "steps": [
+      {
+        "id": "count-lines",
+        "title": "Count lines",
+        "description": "Counts the lines of a text file and writes the number to the run log.",
+        "group": "Files",
+        "summary": "Count the lines of {file}",
+        "changes": false,
+        "fields": [{ "key": "file", "label": "File", "type": "location", "pick": "file" }]
+      }
+    ],
+    "commands": [{ "id": "word-count", "title": "Count words", "where": ["file-menu", "palette", "toolbar"], "files": "*.txt, *.md" }],
+    "previews": [{ "id": "csv-table", "title": "Table", "extensions": ["csv"] }]
+  }
+}

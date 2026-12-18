@@ -59,11 +59,28 @@ SmartScreen still warns about a new certificate until enough people have install
 2. Add the secrets `APPLE_CERTIFICATE` (the .p12, base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, and for notarization `APPLE_ID`, `APPLE_PASSWORD` (an app-specific password) and `APPLE_TEAM_ID`.
 3. Uncomment those lines in `.github/workflows/release.yml`.
 
+## Plugin author kit
+
+Two things for plugin authors live in `packages/` and are published apart from the app:
+
+- `packages/plugin-types`: the npm package `filepilot-plugin-types` (the `FilePilotAPI` types and the `manifest.json` schema). The app shows the same types in its guide and writes them into "New plugin…" folders. When the plugin API changes, set its `version` to the app's and publish:
+
+  ```sh
+  cd packages/plugin-types
+  npm publish
+  ```
+
+  The schema's `$id` is its raw GitHub address on `main`, so editors find it once it is pushed.
+
+- `packages/plugin-starter`: the contents of the template repository `abhibagul/filepilot-plugin-starter`. "New plugin…" makes the same plugin. After changing it, copy the folder over the template repository's files and push. The first time: create the repository from this folder, then turn on *Template repository* in its settings.
+
+CI type-checks the starter against the types and runs its tests (`packages/tsconfig.starter.json`, `node --test packages/plugin-starter/test/*.test.mjs`).
+
 ## Checks
 
 The `ci` workflow runs on every push and pull request:
 
-- type check, unit tests and a production build of the frontend;
+- type check, unit tests and a production build of the frontend, and the plugin starter's type check and tests;
 - Rust tests on Windows, macOS and Linux;
 - upload, download, resume, rename and delete round trips against real SFTP, FTP, FTPS and S3 servers (`tests/servers/docker-compose.yml`).
 

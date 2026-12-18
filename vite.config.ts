@@ -13,6 +13,7 @@ const projectRoot = normalize(
 // The only files and folders the dev server reloads on.
 const WATCHED = [
   "src",
+  "packages",
   "public",
   "index.html",
   "package.json",
@@ -65,6 +66,8 @@ export default defineConfig(async () => ({
   // Unit tests (vitest). Node 25 and newer have their own localStorage, which
   // hides the test window's and fails without a storage file: turn it off.
   test: {
+    // packages/plugin-starter has its own tests (node --test).
+    include: ["src/**/*.test.{ts,tsx}"],
     poolOptions: {
       forks: { execArgv: nodeStorageOff },
       threads: { execArgv: nodeStorageOff },

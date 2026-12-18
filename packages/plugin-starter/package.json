@@ -1,0 +1,14 @@
+{
+  "name": "my-filepilot-plugin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc -p jsconfig.json",
+    "test": "node --test test/*.test.mjs",
+    "package": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "filepilot-plugin-types": "^0.5.0",
+    "typescript": "^5.8.3"
+  }
+}

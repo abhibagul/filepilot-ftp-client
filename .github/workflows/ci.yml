@@ -28,6 +28,12 @@ jobs:
         run: npx tsc --noEmit
       - name: Unit tests
         run: npm test
+      # The plugin author kit (packages/): the starter against the published
+      # types, and the starter's own tests.
+      - name: Plugin starter
+        run: |
+          npx tsc -p packages/tsconfig.starter.json
+          node --test packages/plugin-starter/test/*.test.mjs
       - name: Build
         run: npx vite build
         env:

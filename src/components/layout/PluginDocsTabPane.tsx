@@ -219,6 +219,12 @@ export function PluginDocsTabPane() {
               <li>Try it: right-click a .txt file → Count words, or add the “Count lines” step to a workflow.</li>
             </ol>
             <P>Already have a plugin folder? <b>Load a plugin folder…</b> runs it from where it is, with the same reloading.</P>
+            <P>
+              For a plugin you will publish, start from the <b>plugin starter</b> repository instead
+              (github.com/abhibagul/filepilot-plugin-starter, “Use this template”): the same plugin with tests that run it as FilePilot
+              does, a type check, and a workflow that publishes each release with its zip and SHA-256. Its types come from the npm package{' '}
+              <code className={c}>filepilot-plugin-types</code>, which also checks <code className={c}>manifest.json</code> in your editor.
+            </P>
           </Section>
 
           <Section id="manifest" title="manifest.json">
@@ -365,6 +371,10 @@ if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
               <li>A step’s log lines also appear in the workflow’s run log.</li>
               <li>Test workflow steps with Test run: steps with “changes”: false run; others say they would.</li>
               <li>
+                Without FilePilot: the plugin starter’s <code className={c}>npm test</code> runs your steps, commands and previews against
+                files in memory, with the same permissions and file rules.
+              </li>
+              <li>
                 A call your plugin may not make fails with a clear message (“may only read the files it was given”), so you see at once
                 what permission or place is missing.
               </li>
@@ -384,7 +394,10 @@ if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
           </Section>
 
           <Section id="api" title="The whole API">
-            <P>This is also the file filepilot-plugin.d.ts that “New plugin…” puts in your folder.</P>
+            <P>
+              This is also the file filepilot-plugin.d.ts that “New plugin…” puts in your folder, and the npm package
+              filepilot-plugin-types.
+            </P>
             <Code copy>{PLUGIN_TYPES}</Code>
           </Section>
         </div>

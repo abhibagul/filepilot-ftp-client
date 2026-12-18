@@ -1,0 +1,40 @@
+# Push a tag v<version> (the version in manifest.json) to publish a release
+# with the plugin's zip, its SHA-256 and its catalogue entry.
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install
+      - run: npm run check
+      - run: npm test
+      - name: Tag and manifest agree
+        run: |
+          version=$(node -p "require('./manifest.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "The tag is $GITHUB_REF_NAME but manifest.json says $version"; exit 1
+          fi
+      - name: Package
+        run: |
+          id=$(node -p "require('./manifest.json').id")
+          version=$(node -p "require('./manifest.json').version")
+          node scripts/package.mjs "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$id-$version.zip"
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(node -p "require('./dist/registry-entry.json').sha256")
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/registry-entry.json \
+            --title "$GITHUB_REF_NAME" \
+            --notes "SHA-256 of the zip: \`$sha\`. To list it in FilePilot's plugin store, add registry-entry.json to registry.json in abhibagul/filepilot-plugins."
