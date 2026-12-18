@@ -131,7 +131,7 @@ export function FileBrowser({
         isFocused ? 'bg-surface-2 border-brand-500/30' : 'bg-surface-2 border-border'
       }`}>
         {/* Glow top indicator stripe for focused pane */}
-        {isFocused && <div className="absolute top-0 left-0 right-0 h-0.5 bg-[#00b857] shadow-[0_1px_4px_rgba(0,184,87,0.4)]" />}
+        {isFocused && <div className="absolute top-0 left-0 right-0 h-0.5 bg-brand-500/70" />}
         <div className="flex items-center gap-1.5 shrink-0 relative">
           <button
             onClick={() => {

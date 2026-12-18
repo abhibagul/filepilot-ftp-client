@@ -266,18 +266,18 @@ export const TabBar: React.FC = () => {
                 transform: shift ? `translateX(${shift}px)` : undefined,
                 transition: dragging ? 'none' : 'transform 150ms ease',
                 zIndex: dragging ? 20 : isActive ? 10 : undefined,
+                // The front tab's top edge is its colour: the connection's, or green.
+                borderTopColor: isActive ? accent || 'var(--color-brand-500)' : undefined,
               }}
-              className={`group relative flex items-center gap-1 pl-3 pr-1 rounded-t-lg text-xs cursor-default shrink min-w-[110px] max-w-[220px] border border-b-0 ${
+              // Same height and top edge for every tab, so their titles line up;
+              // the front one reaches 1 px further down, over the strip's line.
+              className={`group relative flex items-center gap-1 pl-3 pr-1 rounded-t-lg text-xs cursor-default shrink min-w-[110px] max-w-[220px] border border-t-2 border-b-0 ${
                 isActive
-                  ? 'bg-surface-1 border-border text-text-primary font-semibold h-[33px] -mb-px'
-                  : 'h-[31px] mb-[1px] bg-transparent border-transparent text-text-secondary hover:bg-surface-1/50 hover:text-text-primary'
+                  ? 'bg-surface-1 border-border text-text-primary font-semibold h-[34px] -mb-px pb-px'
+                  : 'h-[33px] bg-transparent border-transparent text-text-secondary hover:bg-surface-1/50 hover:text-text-primary'
               } ${dragging ? 'shadow-lg ring-1 ring-brand-500/40 !bg-surface-1' : ''}`}
             >
-              {/* The front tab: a line along its top, in the connection's colour or green */}
-              {isActive && (
-                <span aria-hidden className="absolute -left-px -right-px -top-px h-[2px] rounded-t-lg" style={{ background: accent || 'var(--color-brand-500)' }} />
-              )}
-              {!isActive && accent && <span aria-hidden className="absolute left-2.5 right-2.5 top-0.5 h-[2px] rounded-full opacity-70" style={{ background: accent }} />}
+              {!isActive && accent && <span aria-hidden className="absolute left-2.5 right-2.5 top-0 h-[2px] rounded-full opacity-70" style={{ background: accent }} />}
               {divider && <span aria-hidden className="absolute right-[-3px] top-2 bottom-2 w-px bg-border group-hover:opacity-0" />}
               <div
                 ref={(el) => {
