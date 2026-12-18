@@ -519,7 +519,8 @@ async function agentTests() {
     });
     const asks = workflow('Agent asks', [step('write-text', { file: at('local', join(out, 'asked.txt')), text: 'allowed' })]);
     const hidden = workflow('Agent hidden', [step('write-text', { file: at('local', join(out, 'hidden.txt')), text: 'x' })]);
-    const all = [note, asks, hidden];
+    const later = workflow('Agent later', [step('write-text', { file: at('local', join(out, 'later.txt')), text: 'x' })]);
+    const all = [note, asks, hidden, later];
     for (const wf of all) await app('saveWorkflow', wf);
     await app('setSetting', 'mcp_enabled', 'true');
     await app('setSetting', 'mcp_workflows', JSON.stringify({ [note.id]: 'run', [hidden.id]: 'none' }));
@@ -544,7 +545,7 @@ async function agentTests() {
       assert(!last.failed && JSON.parse(last.text).run_id === JSON.parse(ran.text).run_id, last.text);
 
       // "Ask me": the user says no, then yes once.
-      const denied = mcp.call('run_workflow', { workflow: 'Agent asks', wait_seconds: 60 });
+      const denied = mcp.call('run_workflow', { workflow: 'Agent asks', wait_seconds: 40 });
       const q = await nextAgentQuestion();
       assert(q.kind === 'workflow' && q.connection === 'Agent asks' && String(q.client).startsWith('e2e-agent'), JSON.stringify(q));
       await app('answerAgent', q.id, 'deny');
@@ -552,11 +553,31 @@ async function agentTests() {
       assert(no.failed && /did not allow/.test(no.text), no.text);
       assert(!existsSync(join(out, 'asked.txt')), 'The workflow ran although the user said no');
 
-      const allowed = mcp.call('run_workflow', { workflow: 'Agent asks', wait_seconds: 60 });
+      const allowed = mcp.call('run_workflow', { workflow: 'Agent asks', wait_seconds: 40 });
       await app('answerAgent', (await nextAgentQuestion()).id, 'once');
       const yes = await allowed;
       assert(!yes.failed, yes.text);
       assert(existsSync(join(out, 'asked.txt')), 'The allowed run did not write asked.txt');
+
+      // The user answers after the agent's call returned: it follows the run by its id.
+      const early = await mcp.call('run_workflow', { workflow: 'Agent later', wait_seconds: 1 });
+      const pending = JSON.parse(early.text);
+      assert(!early.failed && pending.status === 'waiting' && pending.run_id, early.text);
+      await app('answerAgent', (await nextAgentQuestion()).id, 'once');
+      const followed = await mcp.call('get_workflow_run', { run_id: pending.run_id, wait_seconds: 30 });
+      assert(!followed.failed && JSON.parse(followed.text).status === 'success', followed.text);
+      assert(existsSync(join(out, 'later.txt')), 'The run allowed later did not write later.txt');
+
+      // The agent withdraws a run before the user answers: it never starts.
+      rmSync(join(out, 'later.txt'));
+      const second = JSON.parse((await mcp.call('run_workflow', { workflow: 'Agent later', wait_seconds: 1 })).text);
+      await nextAgentQuestion();
+      const withdrawn = await mcp.call('stop_workflow_run', { run_id: second.run_id });
+      assert(!withdrawn.failed && JSON.parse(withdrawn.text).status === 'stopped', withdrawn.text);
+      const after = await mcp.call('get_workflow_run', { run_id: second.run_id });
+      assert(after.failed && /Withdrawn/.test(after.text), after.text);
+      await sleep(1000);
+      assert(!existsSync(join(out, 'later.txt')), 'The withdrawn run ran');
 
       // Hidden: as if it did not exist.
       const refused = await mcp.call('run_workflow', { workflow: 'Agent hidden' });

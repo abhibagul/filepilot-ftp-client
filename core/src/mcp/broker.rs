@@ -48,11 +48,14 @@ pub enum Request {
     },
     /// The saved secret with this keychain id, decrypted.
     Secret { client: String, session: String, credential_id: String },
-    /// Run a workflow; the reply's value is the run (JSON), when it ended or
-    /// after `wait_seconds`, whichever is first.
+    /// Run a workflow, as run `run_id`, asking the user first when needed.
+    /// The reply's value is the run (JSON) when it ended or after
+    /// `wait_seconds`, whichever is first: then still waiting for the user,
+    /// or running. Either way it carries on in the app.
     RunWorkflow {
         client: String,
         session: String,
+        run_id: String,
         workflow_id: String,
         workflow: String,
         inputs: std::collections::HashMap<String, String>,
@@ -68,6 +71,8 @@ pub enum Request {
         workflow_id: Option<String>,
         wait_seconds: u64,
     },
+    /// Stop a run this agent session started (or stop waiting for the user).
+    StopWorkflowRun { client: String, session: String, run_id: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -246,9 +246,10 @@ inputs it takes, whether runs need the user's approval, and how its last run wen
         name: "run_workflow",
         title: "Run a workflow",
         description: "Run one of the user's workflows in the FilePilot app (it must be open). Unless the user lets agents \
-run this workflow without asking, each run waits until the user allows it in FilePilot. Use test_run: true to see \
-what it would do without changing anything. Waits up to wait_seconds for the run to finish, then returns how it \
-went; a run still going on can be followed with get_workflow_run.",
+run this workflow without asking, the run starts only once the user allows it in FilePilot. Use test_run: true to \
+see what it would do without changing anything. Waits up to wait_seconds (at most 45) for the run to finish, then \
+returns its run_id and how it went so far: \"waiting\" (for the user), \"running\", or its result. Follow an \
+unfinished run with get_workflow_run; never start the same workflow again to wait for it.",
         writes: true,
         destructive: true,
         schema: || {
@@ -262,9 +263,25 @@ went; a run still going on can be followed with get_workflow_run.",
                         "additionalProperties": { "type": "string" }
                     },
                     "test_run": { "type": "boolean", "description": "Say what it would do, change nothing. Default false." },
-                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": super::workflows::WAIT_MAX, "description": "Default 60" }
+                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": super::workflows::WAIT_MAX, "description": "Default 30" }
                 },
                 "required": ["workflow"],
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
+        name: "stop_workflow_run",
+        title: "Stop a workflow run",
+        description: "Stop a workflow run you started with run_workflow, or withdraw it while it waits for the user's \
+approval. Steps already done are not undone.",
+        writes: true,
+        destructive: false,
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": { "run_id": { "type": "string" } },
+                "required": ["run_id"],
                 "additionalProperties": false
             })
         },
@@ -492,6 +509,7 @@ impl Server {
             "list_workflows" => return self.list_workflows(policy).await,
             "run_workflow" => return self.run_workflow(args, policy, log).await,
             "get_workflow_run" => return self.get_workflow_run(args, policy, log).await,
+            "stop_workflow_run" => return self.stop_workflow_run(args, log).await,
             _ => {}
         }
         let tool = TOOLS.iter().find(|t| t.name == name).ok_or("Unknown tool")?;
@@ -602,17 +620,19 @@ impl Server {
         log.target = Some(format!("{}{}", wf.name, if test_run { " (test run)" } else { "" }));
         let inputs = workflows::answers(wf, args.get("inputs"))?;
         let wait = opt_u64(args, "wait_seconds").unwrap_or(workflows::WAIT_DEFAULT).min(workflows::WAIT_MAX);
+        let run_id = workflows::new_run_id();
         let request = broker::Request::RunWorkflow {
             client: self.client_name(),
             session: self.session.clone(),
+            run_id,
             workflow_id: wf.id.clone(),
             workflow: wf.name.clone(),
             inputs,
             test_run,
             wait_seconds: wait,
         };
-        // The user may take a while to allow it, then the run its time.
-        let within = broker::ANSWER_TIMEOUT + std::time::Duration::from_secs(wait + 30);
+        // The app answers after `wait` even when the user has not.
+        let within = std::time::Duration::from_secs(wait + 30);
         let reply = broker::ask_within(&self.data_dir, request, within)
             .await
             .map_err(|e| format!("Workflows run in the FilePilot app. {}", e))?;
@@ -651,7 +671,8 @@ impl Server {
             workflow_id: workflow_id.clone(),
             wait_seconds: wait,
         };
-        match broker::ask_within(&self.data_dir, request, std::time::Duration::from_secs(wait + 30)).await {
+        // The app may wait for the user, then for the window: a little more.
+        match broker::ask_within(&self.data_dir, request, std::time::Duration::from_secs(wait + 45)).await {
             Ok(reply) => reply_text(reply),
             // FilePilot is closed: finished runs are in its database.
             Err(e) if e == broker::NOT_RUNNING => {
@@ -667,6 +688,24 @@ impl Server {
             }
             Err(e) => Err(e),
         }
+    }
+
+    async fn stop_workflow_run(&self, args: &Value, log: &mut Activity) -> Result<String, String> {
+        let run_id = arg(args, "run_id")?.to_string();
+        log.target = Some(run_id.clone());
+        let request = broker::Request::StopWorkflowRun {
+            client: self.client_name(),
+            session: self.session.clone(),
+            run_id,
+        };
+        let reply = broker::ask_within(&self.data_dir, request, std::time::Duration::from_secs(60))
+            .await
+            .map_err(|e| format!("Workflows run in the FilePilot app. {}", e))?;
+        let text = reply_text(reply)?;
+        if let Ok(run) = serde_json::from_str::<Value>(&text) {
+            log.detail = run.get("message").and_then(Value::as_str).map(str::to_string);
+        }
+        Ok(text)
     }
 
     /// An open connection to `profile`, reconnecting when it dropped.

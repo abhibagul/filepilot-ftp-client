@@ -18,9 +18,27 @@ pub const KEY_RUNS: &str = "ui:filepilot_workflow_runs";
 
 /// Log lines an agent gets with a run.
 pub const LOG_LINES: usize = 40;
-/// Longest wait for a run to finish, in seconds.
-pub const WAIT_MAX: u64 = 600;
-pub const WAIT_DEFAULT: u64 = 60;
+/// Longest wait in one call, in seconds. Many agent apps give up on a call
+/// after 60 s; a call that outlives them leaves the agent without the run's
+/// id, and it may start the workflow again. Longer runs are followed with
+/// get_workflow_run.
+pub const WAIT_MAX: u64 = 45;
+pub const WAIT_DEFAULT: u64 = 30;
+
+/// A new run's id, given to the app so the agent has it before the run starts.
+pub fn new_run_id() -> String {
+    format!("run-{}-{}", chrono::Utc::now().timestamp_millis(), &uuid::Uuid::new_v4().simple().to_string()[..6])
+}
+
+/// A run the user has not allowed yet, as agents read it.
+pub fn waiting_run(run_id: &str, workflow: &str) -> Value {
+    json!({
+        "id": run_id,
+        "workflowName": workflow,
+        "status": "waiting",
+        "message": "Waiting for the user to allow it in FilePilot",
+    })
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -300,11 +318,22 @@ pub fn describe_run(run: &Value) -> Value {
     if let Some(f) = run.get("finishedAt").filter(|f| !f.is_null()) {
         out["finished"] = f.clone();
     }
-    if status == "running" {
-        out["note"] = json!(format!(
-            "Still running. Call get_workflow_run with run_id \"{}\" and wait_seconds to wait for it to finish.",
-            run.get("id").and_then(Value::as_str).unwrap_or_default()
-        ));
+    let id = run.get("id").and_then(Value::as_str).unwrap_or_default();
+    match status {
+        "running" => {
+            out["note"] = json!(format!(
+                "Still running. Call get_workflow_run with run_id \"{}\" and wait_seconds to wait for it to finish.",
+                id
+            ))
+        }
+        "waiting" => {
+            out["note"] = json!(format!(
+                "The user has not answered yet; it starts when they allow it. Call get_workflow_run with run_id \"{}\" \
+                 and wait_seconds to follow it. Do not run it again meanwhile.",
+                id
+            ))
+        }
+        _ => {}
     }
     out
 }

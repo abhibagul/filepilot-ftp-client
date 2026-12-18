@@ -943,3 +943,30 @@ export function changedPlaces(step: Step): (Location | string)[] {
   if (['copy', 'sync'].includes(step.kind)) return places.slice(1);
   return places;
 }
+
+/**
+ * Every connection a workflow works on, in order: "local", saved connection
+ * ids, or "trigger", "item" and "active" (decided when it runs). Null for a
+ * workflow written in code, which may use any.
+ */
+export function workflowConnections(wf: Workflow): string[] | null {
+  if (wf.mode === 'code') return null;
+  const out = new Set<string>();
+  if (wf.trigger.type === 'folder') out.add(wf.trigger.folder.connection || 'local');
+  const walk = (steps: Step[] | undefined) => {
+    for (const step of steps ?? []) {
+      if (!step.enabled) continue;
+      // "Run JavaScript" may use any connection, like a code workflow.
+      if (step.kind === 'script') return void out.add('*');
+      for (const f of stepDef(step.kind)?.fields ?? []) {
+        const v = step.params[f.key];
+        if (f.type === 'location' && v) out.add((v as Location).connection || 'local');
+        if (f.type === 'connection' && v) out.add(String(v));
+      }
+      walk(step.children);
+      walk(step.elseChildren);
+    }
+  };
+  walk(wf.steps);
+  return out.has('*') ? null : [...out];
+}

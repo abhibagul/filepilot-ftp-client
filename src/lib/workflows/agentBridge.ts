@@ -13,7 +13,7 @@ import type { StepResult, WorkflowRun } from './types';
 
 export interface AgentRequest {
   id: string;
-  action: 'run' | 'get';
+  action: 'run' | 'get' | 'stop';
   workflowId?: string | null;
   runId?: string | null;
   inputs?: Record<string, string>;
@@ -63,20 +63,27 @@ function findRun(runId?: string | null, workflowId?: string | null): WorkflowRun
 
 const ended = (runId: string) => Object.values(useWorkflowStore.getState().runs).some((list) => list.some((r) => r.id === runId));
 
-/** Until the run is in the history (it ended), at most `ms`. */
-function waitForEnd(runId: string, ms: number): Promise<void> {
-  return new Promise((resolve) => {
+/** Until the run is in the history (it ended), at most `ms`; `cancel` stops waiting. */
+function waitForEnd(runId: string, ms: number): { done: Promise<void>; cancel: () => void } {
+  let cancel = () => {};
+  const done = new Promise<void>((resolve) => {
     if (ms <= 0 || ended(runId)) return resolve();
-    const done = () => {
+    const finish = () => {
       clearTimeout(timer);
       unsubscribe();
       resolve();
     };
-    const timer = setTimeout(done, ms);
+    const timer = setTimeout(finish, ms);
     const unsubscribe = useWorkflowStore.subscribe(() => {
-      if (ended(runId)) done();
+      if (ended(runId)) finish();
     });
+    cancel = finish;
   });
+  return { done, cancel };
+}
+
+async function waitUpTo(runId: string, ms: number) {
+  await waitForEnd(runId, ms).done;
 }
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -89,7 +96,8 @@ export async function handleAgentRequest(req: AgentRequest): Promise<AgentReply>
     const wf = store.workflows.find((w) => w.id === req.workflowId);
     if (!wf) return { ok: false, error: 'This workflow no longer exists' };
     if (store.live[wf.id]) return { ok: false, error: `“${wf.name}” is already running; try again when it has finished` };
-    const runId = newRunId();
+    // The agent already has the run's id (it may have been waiting for the user).
+    const runId = req.runId || newRunId();
     let failed: string | null = null;
     // Not interactive: "Ask me" steps cannot ask, and failures are reported in the app too.
     const running = store
@@ -102,7 +110,9 @@ export async function handleAgentRequest(req: AgentRequest): Promise<AgentReply>
       .catch((err) => {
         failed = message(err);
       });
-    await Promise.race([running, waitForEnd(runId, waitMs)]);
+    const wait = waitForEnd(runId, waitMs);
+    await Promise.race([running, wait.done]);
+    wait.cancel();
     if (failed) return { ok: false, error: failed };
     const run = findRun(runId);
     return run ? { ok: true, run: { ...trimForAgent(run), workflowId: wf.id } } : { ok: false, error: 'The run could not be found' };
@@ -111,7 +121,19 @@ export async function handleAgentRequest(req: AgentRequest): Promise<AgentReply>
   if (req.action === 'get') {
     const run = findRun(req.runId, req.workflowId);
     if (!run) return { ok: false, error: req.runId ? 'No run with this id (only the last 30 runs of each workflow are kept)' : 'This workflow has not run yet' };
-    if (run.status === 'running') await waitForEnd(run.id, waitMs);
+    if (run.status === 'running') await waitUpTo(run.id, waitMs);
+    const now = findRun(run.id) ?? run;
+    return { ok: true, run: { ...trimForAgent(now), workflowId: now.workflowId } };
+  }
+
+  if (req.action === 'stop') {
+    const run = findRun(req.runId);
+    if (!run) return { ok: false, error: 'No run with this id' };
+    if (run.status === 'running' && store.live[run.workflowId]?.id === run.id) {
+      store.stop(run.workflowId);
+      // Steps stop at their next check; a long copy may take a moment.
+      await waitUpTo(run.id, 10_000);
+    }
     const now = findRun(run.id) ?? run;
     return { ok: true, run: { ...trimForAgent(now), workflowId: now.workflowId } };
   }

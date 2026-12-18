@@ -16,7 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, watch, Mutex};
+use tokio::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -66,6 +67,8 @@ pub struct Broker {
     allowed_workflows: Mutex<HashSet<(String, String)>>,
     /// Requests the window is working on, by id.
     window_waits: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    /// Runs agents asked for, by run id, from the question to the window.
+    agent_runs: Mutex<HashMap<String, AgentRunEntry>>,
 }
 
 impl Broker {
@@ -109,9 +112,12 @@ impl Broker {
         }
     }
 
+    /// Ask the user; `question.id` is kept when set (to withdraw it later).
     async fn ask_user(&self, app: &AppHandle, mut question: Question) -> Answer {
-        let id = uuid::Uuid::new_v4().to_string();
-        question.id = id.clone();
+        if question.id.is_empty() {
+            question.id = uuid::Uuid::new_v4().to_string();
+        }
+        let id = question.id.clone();
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id.clone(), tx);
         let _ = app.emit("mcp-approval", &question);
@@ -213,7 +219,7 @@ fn write_info(info: &BrokerInfo) -> Result<(), String> {
     Ok(())
 }
 
-async fn handle(app: &AppHandle, broker: &Broker, request: Request) -> Reply {
+async fn handle(app: &AppHandle, broker: &Arc<Broker>, request: Request) -> Reply {
     let state = app.state::<AppState>();
     let Some(pool) = state.db.read().await.clone() else {
         return Reply::deny("FilePilot is still starting; try again in a moment");
@@ -291,64 +297,76 @@ async fn handle(app: &AppHandle, broker: &Broker, request: Request) -> Reply {
                 Err(e) => Reply::deny(e),
             }
         }
-        Request::RunWorkflow { client, session, workflow_id, workflow: _, inputs, test_run, wait_seconds } => {
+        Request::RunWorkflow { client, session, run_id, workflow_id, workflow: _, inputs, test_run, wait_seconds } => {
             // The agent's process checked this too; the app has the final say.
             let all = workflows::load(&pool).await;
-            let Some(wf) = all.iter().find(|w| w.id == workflow_id) else {
+            let Some(wf) = all.into_iter().find(|w| w.id == workflow_id) else {
                 return Reply::deny("This workflow no longer exists");
             };
             let access = wf.access(&policy);
             if access == RunAccess::None {
                 return Reply::deny(format!("Agents may not run '{}'", wf.name));
             }
-            let key = (session, wf.id.clone());
-            let allowed = access == RunAccess::Run || (!wf.allow_production && broker.allowed_workflows.lock().await.contains(&key));
-            if !allowed {
-                let question = Question {
-                    id: String::new(),
-                    kind: "workflow",
-                    client: client.clone(),
-                    connection: wf.name.clone(),
-                    tool: None,
-                    target: None,
-                    workflow: Some(WorkflowQuestion {
-                        id: wf.id.clone(),
-                        description: wf.description.clone(),
-                        test_run,
-                        inputs: inputs.clone(),
-                        production: wf.allow_production,
-                    }),
-                };
-                match broker.ask_user(app, question).await {
-                    Answer::Once => {}
-                    // Never for the session when it may change production servers.
-                    Answer::Session if !wf.allow_production => {
-                        broker.allowed_workflows.lock().await.insert(key);
-                    }
-                    Answer::Session => {}
-                    Answer::Deny => return Reply::deny("The user did not allow this run"),
+            let ask = access != RunAccess::Run
+                && (wf.allow_production || !broker.allowed_workflows.lock().await.contains(&(session.clone(), wf.id.clone())));
+            let deadline = Instant::now() + Duration::from_secs(wait_seconds.min(workflows::WAIT_MAX));
+            let state = Arc::new(watch::channel(AgentRun::Starting).0);
+            {
+                let mut runs = broker.agent_runs.lock().await;
+                if runs.contains_key(&run_id) {
+                    return Reply::deny("This run id was used already");
                 }
+                // Forget runs from long ago.
+                runs.retain(|_, r| r.at.elapsed() < Duration::from_secs(24 * 3600));
+                runs.insert(
+                    run_id.clone(),
+                    AgentRunEntry {
+                        session: session.clone(),
+                        workflow_id: wf.id.clone(),
+                        workflow: wf.name.clone(),
+                        at: Instant::now(),
+                        state: state.clone(),
+                    },
+                );
             }
-            let wait = wait_seconds.min(workflows::WAIT_MAX);
-            let request = json!({
-                "action": "run",
-                "workflowId": wf.id,
-                "inputs": inputs,
-                "testRun": test_run,
-                "waitMs": wait * 1000,
-                "client": client,
-            });
-            run_reply(broker.ask_window(app, request, Duration::from_secs(wait + 20)).await)
+            let name = wf.name.clone();
+            let start = StartRun { run_id: run_id.clone(), client, session, wf, inputs, test_run, ask, deadline };
+            tauri::async_runtime::spawn(start_run(app.clone(), broker.clone(), start, state.clone()));
+            // Answer by the deadline, whether the user answered or not: the
+            // run goes on in the app, and the agent follows it by its id.
+            let mut rx = state.subscribe();
+            let _ = tokio::time::timeout_at(deadline.into(), rx.wait_for(AgentRun::settled)).await;
+            if matches!(*rx.borrow(), AgentRun::Starting) {
+                let _ = tokio::time::timeout(Duration::from_secs(15), rx.wait_for(AgentRun::settled)).await;
+            }
+            let now = rx.borrow().clone();
+            state_reply(&now, &run_id, &name)
         }
         Request::WorkflowRun { client: _, session: _, run_id, workflow_id, wait_seconds } => {
-            let wait = wait_seconds.min(workflows::WAIT_MAX);
+            let deadline = Instant::now() + Duration::from_secs(wait_seconds.min(workflows::WAIT_MAX));
+            // A run an agent asked for: maybe still waiting for the user.
+            let tracked = match &run_id {
+                Some(id) => broker.agent_runs.lock().await.get(id).map(|r| (r.state.subscribe(), r.workflow.clone())),
+                None => None,
+            };
+            if let (Some((mut rx, name)), Some(id)) = (tracked, &run_id) {
+                let _ = tokio::time::timeout_at(deadline.into(), rx.wait_for(|s| !matches!(s, AgentRun::Asking(_)))).await;
+                if matches!(*rx.borrow(), AgentRun::Starting) {
+                    let _ = tokio::time::timeout(Duration::from_secs(15), rx.wait_for(AgentRun::settled)).await;
+                }
+                let now = rx.borrow().clone();
+                if !matches!(now, AgentRun::Started(_)) {
+                    return state_reply(&now, id, &name);
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
             let request = json!({
                 "action": "get",
                 "runId": run_id,
                 "workflowId": workflow_id,
-                "waitMs": wait * 1000,
+                "waitMs": left.as_millis() as u64,
             });
-            let reply = broker.ask_window(app, request, Duration::from_secs(wait + 20)).await;
+            let reply = broker.ask_window(app, request, left + Duration::from_secs(20)).await;
             // Only runs of workflows agents may see.
             if let Ok(r) = &reply {
                 let owner = r.pointer("/run/workflowId").and_then(Value::as_str).unwrap_or_default();
@@ -359,6 +377,145 @@ async fn handle(app: &AppHandle, broker: &Broker, request: Request) -> Reply {
             }
             run_reply(reply)
         }
+        Request::StopWorkflowRun { client: _, session, run_id } => {
+            let entry = broker
+                .agent_runs
+                .lock()
+                .await
+                .get(&run_id)
+                .filter(|r| r.session == session)
+                .map(|r| (r.state.clone(), r.workflow_id.clone(), r.workflow.clone()));
+            let Some((state, workflow_id, name)) = entry else {
+                return Reply::deny("You did not start a run with this id (agents may only stop their own runs)");
+            };
+            let now = state.borrow().clone();
+            match now {
+                AgentRun::Asking(question) => {
+                    // Withdrawn: the dialog closes, and the run never starts.
+                    state.send_replace(AgentRun::Refused("Withdrawn by the agent before the user answered".into()));
+                    broker.answer(&question, Answer::Deny).await;
+                    state_reply(&AgentRun::Withdrawn, &run_id, &name)
+                }
+                AgentRun::Refused(_) | AgentRun::Withdrawn => state_reply(&now, &run_id, &name),
+                AgentRun::Starting | AgentRun::Started(_) => {
+                    let mut rx = state.subscribe();
+                    let _ = tokio::time::timeout(Duration::from_secs(15), rx.wait_for(AgentRun::settled)).await;
+                    let request = json!({ "action": "stop", "runId": run_id, "workflowId": workflow_id });
+                    run_reply(broker.ask_window(app, request, Duration::from_secs(30)).await)
+                }
+            }
+        }
+    }
+}
+
+/// Where a run an agent asked for is, before the window has it.
+#[derive(Debug, Clone)]
+pub enum AgentRun {
+    /// Waiting for the user to answer this question (its id).
+    Asking(String),
+    /// Allowed; the window is starting it.
+    Starting,
+    /// Started; the window's first answer (`{ run }`).
+    Started(Value),
+    /// It will not run: why.
+    Refused(String),
+    /// The agent took it back before the user answered.
+    Withdrawn,
+}
+
+impl AgentRun {
+    fn settled(&self) -> bool {
+        matches!(self, Self::Started(_) | Self::Refused(_) | Self::Withdrawn)
+    }
+}
+
+pub struct AgentRunEntry {
+    session: String,
+    workflow_id: String,
+    workflow: String,
+    at: Instant,
+    state: Arc<watch::Sender<AgentRun>>,
+}
+
+struct StartRun {
+    run_id: String,
+    client: String,
+    session: String,
+    wf: workflows::Saved,
+    inputs: HashMap<String, String>,
+    test_run: bool,
+    ask: bool,
+    /// When the agent wants an answer; the run itself may go on after.
+    deadline: Instant,
+}
+
+/// Ask the user when needed, then have the window run it.
+async fn start_run(app: AppHandle, broker: Arc<Broker>, run: StartRun, state: Arc<watch::Sender<AgentRun>>) {
+    let wf = &run.wf;
+    if run.ask {
+        let id = uuid::Uuid::new_v4().to_string();
+        state.send_replace(AgentRun::Asking(id.clone()));
+        let question = Question {
+            id,
+            kind: "workflow",
+            client: run.client.clone(),
+            connection: wf.name.clone(),
+            tool: None,
+            target: None,
+            workflow: Some(WorkflowQuestion {
+                id: wf.id.clone(),
+                description: wf.description.clone(),
+                test_run: run.test_run,
+                inputs: run.inputs.clone(),
+                production: wf.allow_production,
+            }),
+        };
+        let answer = broker.ask_user(&app, question).await;
+        if matches!(*state.borrow(), AgentRun::Refused(_) | AgentRun::Withdrawn) {
+            return;
+        }
+        match answer {
+            Answer::Deny => {
+                state.send_replace(AgentRun::Refused("The user did not allow this run".into()));
+                return;
+            }
+            // Never for the session when it may change production servers.
+            Answer::Session if !wf.allow_production => {
+                broker.allowed_workflows.lock().await.insert((run.session.clone(), wf.id.clone()));
+            }
+            _ => {}
+        }
+    }
+    state.send_replace(AgentRun::Starting);
+    let wait = run.deadline.saturating_duration_since(Instant::now());
+    let request = json!({
+        "action": "run",
+        "runId": run.run_id,
+        "workflowId": wf.id,
+        "inputs": run.inputs,
+        "testRun": run.test_run,
+        "waitMs": wait.as_millis() as u64,
+        "client": run.client,
+    });
+    let next = match broker.ask_window(&app, request, wait + Duration::from_secs(20)).await {
+        Ok(reply) => AgentRun::Started(reply),
+        Err(e) => AgentRun::Refused(e),
+    };
+    state.send_replace(next);
+}
+
+/// An agent's run as it is now, before or after the window has it.
+fn state_reply(state: &AgentRun, run_id: &str, workflow: &str) -> Reply {
+    match state {
+        AgentRun::Asking(_) => run_reply(Ok(json!({ "run": workflows::waiting_run(run_id, workflow) }))),
+        AgentRun::Starting => run_reply(Ok(json!({ "run": {
+            "id": run_id, "workflowName": workflow, "status": "running", "message": "Starting…"
+        } }))),
+        AgentRun::Started(reply) => run_reply(Ok(reply.clone())),
+        AgentRun::Refused(why) => Reply::deny(why.clone()),
+        AgentRun::Withdrawn => run_reply(Ok(json!({ "run": {
+            "id": run_id, "workflowName": workflow, "status": "stopped", "message": "Withdrawn before it started"
+        } }))),
     }
 }
 

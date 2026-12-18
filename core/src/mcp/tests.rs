@@ -476,12 +476,37 @@ async fn workflows_for_agents() {
     assert!(!failed && text.contains("run-new"), "{}", text);
     let seen = app.await.unwrap();
     match &seen[..] {
-        [super::broker::Request::RunWorkflow { workflow_id, inputs, test_run, wait_seconds, .. }] => {
+        [super::broker::Request::RunWorkflow { run_id, workflow_id, inputs, test_run, wait_seconds, .. }] => {
+            assert!(run_id.starts_with("run-"), "{}", run_id);
             assert_eq!(workflow_id, "wf-backup");
             assert_eq!(inputs["folder"], "/www");
             assert!(*test_run);
             assert_eq!(*wait_seconds, 5);
         }
+        other => panic!("unexpected requests: {:?}", other),
+    }
+
+    // Waits are capped, so agent apps that give up after 60 s get an answer.
+    let app = fake_app(&env.base, super::broker::Reply::allow(Some(run.to_string()))).await;
+    env.call("run_workflow", json!({ "workflow": "Deploy", "wait_seconds": 600 })).await;
+    match &app.await.unwrap()[..] {
+        [super::broker::Request::RunWorkflow { wait_seconds, .. }] => assert_eq!(*wait_seconds, super::workflows::WAIT_MAX),
+        other => panic!("unexpected requests: {:?}", other),
+    }
+
+    // Not answered yet: the agent gets the run's id to follow it.
+    let waiting = super::workflows::describe_run(&super::workflows::waiting_run("run-w", "Deploy"));
+    let app = fake_app(&env.base, super::broker::Reply::allow(Some(waiting.to_string()))).await;
+    let (failed, text) = env.call("run_workflow", json!({ "workflow": "Deploy" })).await;
+    assert!(!failed && text.contains("run-w") && text.contains("Do not run it again"), "{}", text);
+    app.abort();
+
+    // Stopping goes to the app, for this agent session.
+    let app = fake_app(&env.base, super::broker::Reply::allow(Some(json!({ "run_id": "run-w", "status": "stopped" }).to_string()))).await;
+    let (failed, text) = env.call("stop_workflow_run", json!({ "run_id": "run-w" })).await;
+    assert!(!failed && text.contains("stopped"), "{}", text);
+    match &app.await.unwrap()[..] {
+        [super::broker::Request::StopWorkflowRun { run_id, .. }] => assert_eq!(run_id, "run-w"),
         other => panic!("unexpected requests: {:?}", other),
     }
 

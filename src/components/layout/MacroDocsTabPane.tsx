@@ -302,7 +302,8 @@ export function MacroDocsTabPane() {
                 AI agents connected to FilePilot (Settings → AI agents) can list your workflows and run them while FilePilot is open. By
                 default you allow each run when the agent asks, seeing the workflow and the agent’s answers to its questions; you can let
                 an agent run a workflow without asking, or hide it. Their runs work like yours, test runs included, and are listed with
-                the workflow’s other runs. A workflow allowed to change production servers always asks first.
+                the workflow’s other runs. A workflow allowed to change production servers always asks first. The question shows which
+                connections the workflow works on; an agent can withdraw a run you have not answered yet, or stop a run it started.
               </P>
             </div>
           </Section>

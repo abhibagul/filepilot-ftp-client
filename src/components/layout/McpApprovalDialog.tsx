@@ -3,6 +3,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Bot, KeyRound, ShieldAlert, ShieldQuestion, Workflow } from 'lucide-react';
 import { notifyDesktop } from '../../lib/notifications';
+import { useWorkflowStore } from '../../stores/workflowStore';
+import { useConnectionStore } from '../../stores/connectionStore';
+import { workflowConnections } from '../../lib/workflows/catalog';
+import { makeNames } from '../../lib/workflows/engine';
+import { isProduction } from '../../lib/connectionMeta';
 
 /** A question from an AI agent's FilePilot process (src-tauri/src/mcp_broker.rs). */
 interface Question {
@@ -39,6 +44,8 @@ const ACTIONS: Record<string, string> = {
  */
 export function McpApprovalDialog() {
   const [queue, setQueue] = useState<Question[]>([]);
+  const workflows = useWorkflowStore((s) => s.workflows);
+  const profiles = useConnectionStore((s) => s.profiles);
 
   useEffect(() => {
     const offs: Array<() => void> = [];
@@ -103,6 +110,13 @@ export function McpApprovalDialog() {
       : `Allow this ${action === 'delete' ? 'deletion' : 'change'}?`;
   // Not for the rest of the session: secrets are, production workflows never.
   const offerSession = !isSecrets && !wf?.production;
+  // Where the workflow works: its own connections, whatever agents may do on them.
+  const saved = wf ? workflows.find((w) => w.id === wf.id) : undefined;
+  const used = saved ? workflowConnections(saved) : undefined;
+  const names = makeNames();
+  const places = (used ?? [])
+    .filter((c) => c !== 'trigger' && c !== 'item')
+    .map((c) => ({ id: c, name: names.connection(c), production: !!profiles.find((p) => p.id === c && isProduction(p)) }));
 
   return (
     <div role="alertdialog" aria-modal="true" aria-labelledby="mcp-q-title" aria-describedby="mcp-q-body" className="fixed inset-0 z-[120] flex items-center justify-center p-4">
@@ -132,6 +146,25 @@ export function McpApprovalDialog() {
                 {wf.testRun ? ', which shows what it would do and changes nothing.' : '.'}
               </p>
               {wf.description && <p className="text-[11px] text-text-muted">{wf.description}</p>}
+              {used !== undefined && (
+                <div className="text-[11px] text-text-secondary">
+                  <span className="text-text-muted">Works on: </span>
+                  {used === null ? (
+                    <span>any connection (it runs code)</span>
+                  ) : places.length === 0 ? (
+                    <span>no connections</span>
+                  ) : (
+                    places.map((p, i) => (
+                      <span key={p.id}>
+                        {i > 0 && ', '}
+                        <span className="font-semibold text-text-primary">{p.name}</span>
+                        {p.production && <span className="ml-1 px-1 rounded text-[10px] font-bold text-accent-red bg-accent-red/10">PROD</span>}
+                      </span>
+                    ))
+                  )}
+                  <span className="block text-text-muted mt-0.5">The run uses these as the workflow is set up, whatever agents may do on them.</span>
+                </div>
+              )}
               {inputs.length > 0 && (
                 <dl className="text-[11px] bg-surface-0 border border-border rounded-md px-3 py-2 space-y-1 max-h-32 overflow-y-auto">
                   {inputs.map(([k, v]) => (

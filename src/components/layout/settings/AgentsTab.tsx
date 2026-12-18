@@ -97,6 +97,7 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   list_workflows: ['Listed workflows', 'list workflows'],
   run_workflow: ['Ran workflow', 'run workflow'],
   get_workflow_run: ['Checked a workflow run', 'check a workflow run'],
+  stop_workflow_run: ['Stopped a workflow run', 'stop a workflow run'],
 };
 
 const toolLabel = (tool: string, ok: boolean) => {

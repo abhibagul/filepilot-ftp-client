@@ -5,7 +5,7 @@ vi.mock('../durableStorage', () => ({ saveDurable: (k: string, v: string) => loc
 vi.mock('../notifications', () => ({ notifyDesktop: vi.fn(async () => {}) }));
 
 import { useWorkflowStore } from '../../stores/workflowStore';
-import { newStep } from './catalog';
+import { newStep, workflowConnections } from './catalog';
 import { handleAgentRequest, trimForAgent } from './agentBridge';
 import type { Step, Workflow, WorkflowRun } from './types';
 
@@ -66,6 +66,17 @@ describe('workflows run for AI agents', () => {
     expect(latest.run?.id).toBe(started.run!.id);
   });
 
+  it('keeps the run id the agent was given, and stops the run when asked', async () => {
+    const started = await handleAgentRequest({ id: 'r1', action: 'run', workflowId: 'slow', runId: 'run-from-agent', waitMs: 0 });
+    expect(started.run?.id).toBe('run-from-agent');
+    expect(started.run?.status).toBe('running');
+    const stopped = await handleAgentRequest({ id: 'r2', action: 'stop', runId: 'run-from-agent' });
+    expect(stopped.run?.status).toBe('stopped');
+    expect(useWorkflowStore.getState().live.slow).toBeUndefined();
+    // Stopping a run that ended says how it ended.
+    expect((await handleAgentRequest({ id: 'r3', action: 'stop', runId: 'run-from-agent' })).run?.status).toBe('stopped');
+  });
+
   it('test runs change nothing and say so', async () => {
     const reply = await handleAgentRequest({ id: 'r1', action: 'run', workflowId: 'slow', testRun: true, waitMs: 5000 });
     expect(reply.run?.testRun).toBe(true);
@@ -104,5 +115,16 @@ describe('workflows run for AI agents', () => {
     expect(small.log).toHaveLength(40);
     expect(small.steps[0].itemCount).toBe(200);
     expect(small.steps[0].items?.map((i) => i.label)).toEqual(['f0', 'f50', 'f100', 'f150']);
+  });
+
+  it('lists the connections a workflow works on, for the approval dialog', () => {
+    const copy = step('copy', { from: { connection: 'local', path: '/a' }, to: { connection: 'p-shop', path: '/b' } });
+    const off = { ...step('delete', { target: { connection: 'p-off', path: '/x' } }), enabled: false };
+    const loop = { ...step('for-each'), children: [step('ssh', { server: 'p-ssh', command: 'ls' })] };
+    const wf = workflow('w', [copy, off, loop]);
+    expect(workflowConnections(wf)).toEqual(['local', 'p-shop', 'p-ssh']);
+    // Code can use any connection.
+    expect(workflowConnections(workflow('w', [step('script', { code: 'x' })]))).toBeNull();
+    expect(workflowConnections({ ...wf, mode: 'code' })).toBeNull();
   });
 });
