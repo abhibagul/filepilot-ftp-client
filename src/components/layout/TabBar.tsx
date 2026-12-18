@@ -3,7 +3,6 @@ import {
   Plus,
   X,
   Server,
-  Copy,
   FileCode,
   HelpCircle,
   HardDrive,
@@ -20,6 +19,7 @@ import { useFileSystemStore, type FileSystemTab } from '../../stores/fileSystemS
 import { useConnectionStore } from '../../stores/connectionStore';
 import { isProduction, labelColor } from '../../lib/connectionMeta';
 import { ContextMenu, type MenuItem } from './sidebar/ContextMenu';
+import { tabActions } from './tabMenu';
 
 const GAP = 4;
 /** Pointer movement before a press becomes a drag. */
@@ -42,7 +42,7 @@ function typingTarget(t: EventTarget | null): boolean {
 }
 
 export const TabBar: React.FC = () => {
-  const { tabs, activeTabId, setActiveTabId, addTab, duplicateTab, closeTab, reorderTabs } = useFileSystemStore();
+  const { tabs, activeTabId, setActiveTabId, addTab, closeTab, reorderTabs } = useFileSystemStore();
   const sessions = useConnectionStore((s) => s.sessions);
   const profiles = useConnectionStore((s) => s.profiles);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
@@ -171,9 +171,8 @@ export const TabBar: React.FC = () => {
       x: e.clientX,
       y: e.clientY,
       items: [
-        { kind: 'item', label: 'New tab', icon: <Plus size={12} />, onSelect: () => addTab() },
-        { kind: 'item', label: 'Duplicate tab', icon: <Copy size={12} />, onSelect: () => duplicateTab(tab.id) },
-        { kind: 'separator' },
+        // What only this kind of tab can do (duplicate a folder tab, run a workflow, …).
+        ...((own) => (own.length ? [...own, { kind: 'separator' } as MenuItem] : []))(tabActions(tab, profileOf(tab))),
         { kind: 'item', label: 'Move left', icon: <ArrowLeft size={12} />, onSelect: () => move(index, index - 1) },
         { kind: 'item', label: 'Move right', icon: <ArrowRight size={12} />, onSelect: () => move(index, index + 1) },
         { kind: 'separator' },
