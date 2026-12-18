@@ -117,7 +117,7 @@ export function starterFiles(name: string): Record<string, string> {
           fields: [{ key: 'file', label: 'File', type: 'location', pick: 'file' }],
         },
       ],
-      commands: [{ id: 'word-count', title: 'Count words', where: ['file-menu', 'palette'], files: '*.txt, *.md' }],
+      commands: [{ id: 'word-count', title: 'Count words', where: ['file-menu', 'palette', 'toolbar'], files: '*.txt, *.md' }],
       previews: [{ id: 'csv-table', title: 'Table', extensions: ['csv'] }],
     },
   };

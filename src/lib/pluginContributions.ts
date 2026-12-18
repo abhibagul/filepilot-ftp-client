@@ -56,11 +56,22 @@ export interface PluginStep {
   changes?: boolean;
 }
 
+export const COMMAND_PLACES = ['file-menu', 'palette', 'toolbar'] as const;
+export type CommandPlace = (typeof COMMAND_PLACES)[number];
+const PLACE_TEXT: Record<CommandPlace, string> = {
+  'file-menu': 'the right-click menu of files',
+  palette: 'the command palette',
+  toolbar: 'the toolbar',
+};
+
+/** Where a command is offered. */
+export const commandPlaces = (cmd: PluginCommand): CommandPlace[] => (cmd.where?.length ? cmd.where : ['file-menu']);
+
 export interface PluginCommand {
   id: string;
   title: string;
-  /** Where it is offered. */
-  where?: ('file-menu' | 'palette')[];
+  /** Where it is offered (default: the right-click menu). */
+  where?: CommandPlace[];
   /** Only for files like these, e.g. "*.jpg, *.png" (default: any file). */
   files?: string;
   /** Also for folders. */
@@ -110,6 +121,11 @@ export function checkContributions(m: ContributingManifest): string[] {
       if (kind !== 'preview' && (!item?.title || typeof item.title !== 'string')) out.push(`The ${kind} “${item?.id}” has no title`);
     }
   }
+  for (const cmd of Array.isArray(c.commands) ? c.commands : []) {
+    if (cmd?.where !== undefined && (!Array.isArray(cmd.where) || cmd.where.some((w) => !(COMMAND_PLACES as readonly string[]).includes(w)))) {
+      out.push(`The command “${cmd.id}” has an unknown place in "where" (use ${COMMAND_PLACES.map((p) => `"${p}"`).join(', ')})`);
+    }
+  }
   for (const s of c.steps ?? []) {
     for (const f of s.fields ?? []) {
       if (!f?.key || !f.label) out.push(`A field of the step “${s.id}” has no key or label`);
@@ -130,7 +146,10 @@ export function contributionAbilities(m: ContributingManifest): string[] {
   if (m.protocol) out.push(`Add ${m.protocol.name || m.protocol.scheme} connections (${m.protocol.scheme}://)`);
   for (const p of m.panels ?? []) out.push(`Add the “${p.title}” panel`);
   for (const s of c.steps ?? []) out.push(`Add the workflow step “${s.title}”`);
-  for (const cmd of c.commands ?? []) out.push(`Add “${cmd.title}” to ${cmd.where?.includes('palette') && !cmd.where.includes('file-menu') ? 'the command palette' : 'the right-click menu of files'}`);
+  for (const cmd of c.commands ?? []) {
+    const places = commandPlaces(cmd).map((p) => PLACE_TEXT[p] ?? p);
+    out.push(`Add “${cmd.title}” to ${places.length > 1 ? `${places.slice(0, -1).join(', ')} and ${places[places.length - 1]}` : places[0]}`);
+  }
   for (const p of c.previews ?? []) out.push(`Show previews of ${p.extensions.map((e) => `.${e}`).join(', ')} files`);
   return out;
 }

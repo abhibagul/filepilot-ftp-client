@@ -49,7 +49,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { Workflow as WorkflowIcon, Puzzle } from 'lucide-react';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { usePluginStore } from '../../stores/pluginStore';
-import { commandApplies } from '../../lib/pluginContributions';
+import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
 import { runCommandOnFiles } from '../../lib/pluginCommands';
 import { runOnFiles } from '../workflows/WorkflowEditorTabPane';
 import type { Workflow } from '../../lib/workflows/types';
@@ -157,7 +157,7 @@ export function FileRow({
       .map((e) => ({ name: e.name, path: e.path, isDir: e.entry_type === 'directory', size: e.size ?? 0 }));
   };
   const menuPluginCommands = menuOpen
-    ? pluginCommands.filter((c) => (c.where ?? ['file-menu']).includes('file-menu') && commandApplies(c, selectedFiles()))
+    ? pluginCommands.filter((c) => commandPlaces(c).includes('file-menu') && commandApplies(c, selectedFiles()))
     : [];
   const fileMenuWorkflows = menuOpen
     ? allWorkflows.filter((w) => w.enabled && w.trigger.type === 'manual' && w.trigger.inFileMenu)

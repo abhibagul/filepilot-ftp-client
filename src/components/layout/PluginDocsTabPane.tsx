@@ -267,8 +267,9 @@ export function PluginDocsTabPane() {
 
           <Section id="commands" title="Commands">
             <P>
-              A command acts on files the user chose: in the right-click menu (<code className={c}>"file-menu"</code>) and/or the
-              command palette (<code className={c}>"palette"</code>). <code className={c}>files</code> limits it to names like{' '}
+              A command acts on files the user chose: in the right-click menu (<code className={c}>"file-menu"</code>, the default),
+              the command palette (<code className={c}>"palette"</code>) and/or the Plugins menu of the toolbar (
+              <code className={c}>"toolbar"</code>), as listed in <code className={c}>where</code>. <code className={c}>files</code> limits it to names like{' '}
               <code className={c}>*.jpg, *.png</code>; <code className={c}>folders: true</code> also offers it for folders.
             </P>
             <Code copy>{`FilePilotAPI.registerCommand('word-count', async (ctx) => {

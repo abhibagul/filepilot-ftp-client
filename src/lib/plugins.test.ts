@@ -72,6 +72,26 @@ describe('what plugins declare', () => {
     expect(problems.some((p) => p.includes('files:read'))).toBe(true);
   });
 
+  it('says where commands are offered, and refuses unknown places', () => {
+    const places: ContributingManifest = {
+      id: 'p',
+      name: 'P',
+      contributes: {
+        commands: [
+          { id: 'a', title: 'A', where: ['toolbar'] },
+          { id: 'b', title: 'B', where: ['file-menu', 'palette', 'toolbar'] },
+        ],
+      },
+    };
+    expect(checkContributions(places)).toEqual([]);
+    expect(contributionAbilities(places)).toEqual([
+      'Add “A” to the toolbar',
+      'Add “B” to the right-click menu of files, the command palette and the toolbar',
+    ]);
+    const bad: ContributingManifest = { id: 'q', name: 'Q', contributes: { commands: [{ id: 'c', title: 'C', where: ['sidebar' as never] }] } };
+    expect(checkContributions(bad).some((p) => p.includes('unknown place'))).toBe(true);
+  });
+
   it('offers commands only for the files they are for', () => {
     const cmd = manifest.contributes!.commands![0];
     expect(commandApplies(cmd, [{ name: 'a.JPG', isDir: false }, { name: 'b.png', isDir: false }])).toBe(true);

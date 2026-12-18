@@ -1,8 +1,12 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useRef, useState } from 'react';
 import {
   FolderPlus, Trash2, Search, Link2, GitCompare, Globe,
-  Terminal, RefreshCw, Upload, Download
+  Terminal, RefreshCw, Upload, Download, Puzzle
 } from 'lucide-react';
+import { usePluginStore } from '../../stores/pluginStore';
+import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
+import { activeSelection, runCommandOnFiles } from '../../lib/pluginCommands';
+import { ContextMenu, type MenuItem } from './sidebar/ContextMenu';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useToastStore } from '../../stores/toastStore';
@@ -170,6 +174,8 @@ export function Toolbar() {
         disabled={activePane === 'local' ? selectedLocalPaths.size === 0 : selectedRemotePaths.size === 0}
       />
 
+      <PluginCommandsMenu />
+
       <div className="flex-1" />
 
       {/* Connection indicator */}
@@ -204,6 +210,64 @@ export function Toolbar() {
   );
 }
 
+/** Plugin commands offered on the toolbar ("where": ["toolbar"]), for the selected files. */
+function PluginCommandsMenu() {
+  const all = usePluginStore((s) => s.registeredCommands);
+  const commands = all.filter((c) => commandPlaces(c).includes('toolbar'));
+  const anchor = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  // The menu closes on any click outside it, the button's too: that click
+  // must not open it again.
+  const closedAt = useRef(0);
+  if (commands.length === 0) return null;
+  const close = () => {
+    closedAt.current = Date.now();
+    setOpen(null);
+  };
+
+  const show = () => {
+    const { files, connectionId } = activeSelection();
+    const plugins = [...new Set(commands.map((c) => c.pluginName))];
+    const items: MenuItem[] = [];
+    for (const plugin of plugins) {
+      if (plugins.length > 1) items.push({ kind: 'header', label: plugin });
+      for (const c of commands.filter((x) => x.pluginName === plugin)) {
+        const applies = commandApplies(c, files);
+        items.push({
+          kind: 'item',
+          label: c.title,
+          disabled: !applies,
+          hint: applies
+            ? `${c.pluginName}: ${files.length} selected`
+            : files.length === 0
+              ? 'Select files first'
+              : `Not for these files${c.files ? ` (only ${c.files}${c.folders ? ' and folders' : ''})` : ''}`,
+          onSelect: () => void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId),
+        });
+      }
+    }
+    const r = anchor.current?.getBoundingClientRect();
+    setOpen({ x: r?.left ?? 0, y: (r?.bottom ?? 0) + 4, items });
+  };
+
+  return (
+    <>
+      <div className="w-px h-4 bg-border mx-1" />
+      <span ref={anchor} className="inline-flex shrink-0">
+        <ToolbarButton
+          icon={Puzzle}
+          label="Plugins"
+          secondary
+          menu
+          expanded={!!open}
+          onClick={() => (open ? close() : Date.now() - closedAt.current > 300 && show())}
+        />
+      </span>
+      {open && <ContextMenu x={open.x} y={open.y} items={open.items} onClose={close} />}
+    </>
+  );
+}
+
 function ToolbarButton({
   icon: Icon,
   label,
@@ -212,6 +276,8 @@ function ToolbarButton({
   disabled,
   active,
   secondary,
+  menu,
+  expanded,
 }: {
   icon: React.ComponentType<{ size?: number; className?: string }>;
   label: string;
@@ -221,6 +287,9 @@ function ToolbarButton({
   active?: boolean;
   /** Its label is hidden first when the toolbar is narrow (icon + tooltip). */
   secondary?: boolean;
+  /** It opens a menu. */
+  menu?: boolean;
+  expanded?: boolean;
 }) {
   // Labels show only when the toolbar has room for them; the connection chip
   // needs about 250px of that room.
@@ -237,6 +306,8 @@ function ToolbarButton({
       disabled={disabled}
       title={label}
       aria-label={label}
+      aria-haspopup={menu ? 'menu' : undefined}
+      aria-expanded={menu ? !!expanded : undefined}
       className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-transparent cursor-pointer whitespace-nowrap shrink-0
                   transition-all duration-100 active:scale-95
                   disabled:opacity-30 disabled:pointer-events-none disabled:active:scale-100
