@@ -363,8 +363,9 @@ if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
           <Section id="settings" title="Settings">
             <P>
               <code className={c}>registerSetting(key, {'{ label, type, default }'})</code> adds a field to the plugin’s Settings (its page in the Plugins view)
-              (types: text, password, number, boolean). Read it with <code className={c}>await FilePilotAPI.getSetting(key)</code>; save your
-              own values with <code className={c}>saveSetting</code>. Settings stay when the plugin is removed.
+              (types: text, password, number, boolean); listing it under <code className={c}>settings</code> in manifest.json does the
+              same. Read it with <code className={c}>await FilePilotAPI.getSetting(key)</code>: what the user saved, else its default, else
+              null. Save your own values with <code className={c}>saveSetting</code>. Settings stay when the plugin is removed.
             </P>
           </Section>
 

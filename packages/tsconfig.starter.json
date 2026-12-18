@@ -10,5 +10,5 @@
     "lib": ["ES2022", "WebWorker"],
     "types": []
   },
-  "files": ["plugin-starter/index.js", "plugin-types/index.d.ts"]
+  "files": ["plugin-starter/index.js", "plugin-starter/test/fixtures/everything/index.js", "plugin-types/index.d.ts"]
 }

@@ -1,14 +1,34 @@
 // Load the plugin the way FilePilot does (its code with a FilePilotAPI
-// object, nothing else) and run its steps, commands and previews against
-// files in memory. The same rules as in FilePilot: permissions, and only the
-// files a step or command was given.
+// object, nothing else) and run its steps, commands, previews, panels and
+// connection type against files in memory. The same rules as in FilePilot:
+// permissions, only the files a step or command was given, settings with
+// their defaults, and the shapes FilePilot expects back.
 //
 //   const plugin = await loadPlugin({ files: { '/docs/a.txt': 'hello' } });
 //   await plugin.runStep('count-lines', { file: plugin.place('/docs/a.txt') });
+//
+// test/harness.test.mjs shows each part, with the plugin in test/fixtures.
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
 
 const root = new URL('../', import.meta.url);
+
+const ENTRY_TYPES = ['file', 'directory', 'symlink', 'other'];
+
+/** A listing entry as FilePilot reads it, or an error saying what is wrong. */
+function checkEntry(e, where) {
+  const bad = (why) => new Error(`${where}: ${why} (got ${JSON.stringify(e)})`);
+  if (!e || typeof e !== 'object') throw bad('an entry must be an object');
+  if (typeof e.name !== 'string' || !e.name) throw bad('"name" must be text');
+  if (typeof e.path !== 'string' || !e.path) throw bad('"path" must be the full path');
+  if (!ENTRY_TYPES.includes(e.entry_type)) throw bad(`"entry_type" must be one of ${ENTRY_TYPES.join(', ')}`);
+  if (e.size != null && (typeof e.size !== 'number' || e.size < 0 || !Number.isInteger(e.size))) throw bad('"size" must be a whole number of bytes');
+  if (e.modified != null && Number.isNaN(Date.parse(e.modified))) throw bad('"modified" must be a date like new Date().toISOString()');
+  // A plain copy: the plugin's objects come from its sandbox (another realm),
+  // which assert.deepEqual would tell apart.
+  return { ...e };
+}
 
 const norm = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
 const parentOf = (p) => norm(p).replace(/\/[^/]*$/, '') || '/';
@@ -22,11 +42,16 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  *   ssh?: (command: string) => Promise<string> | string,
  * }} [options]
  */
-export async function loadPlugin({ files = {}, settings = {}, http, ssh } = {}) {
-  const manifest = JSON.parse(await readFile(new URL('manifest.json', root), 'utf8'));
-  const code = await readFile(new URL(manifest.entry || 'index.js', root), 'utf8');
+export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } = {}) {
+  // `dir`: another plugin folder (a URL or a path), e.g. a test fixture.
+  const base = dir ? (dir instanceof URL ? dir : pathToFileURL(String(dir))) : root;
+  const folder = base.href.endsWith('/') ? base : new URL(`${base.href}/`);
+  const manifest = JSON.parse(await readFile(new URL('manifest.json', folder), 'utf8'));
+  const code = await readFile(new URL(manifest.entry || 'index.js', folder), 'utf8');
   const permissions = new Set(manifest.permissions || []);
   const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), settings: new Map(), protocol: null };
+  // Settings listed in manifest.json come first; the code may add more.
+  for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
   const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings } };
   const store = new Map(Object.entries(files).map(([p, d]) => [norm(p), typeof d === 'string' ? new TextEncoder().encode(d) : d]));
   const need = (p, what) => {
@@ -41,7 +66,8 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh } = {}) 
     registerProtocol: (scheme, handler) => (registered.protocol = { scheme, handler }),
     registerSetting: (key, options) => registered.settings.set(key, options),
     refreshPanel: () => {},
-    getSetting: async (key) => record.settings[key] ?? null,
+    // The saved value, else the default the settings form shows, else null.
+    getSetting: async (key) => record.settings[key] ?? (registered.settings.get(key)?.default != null ? String(registered.settings.get(key).default) : null),
     saveSetting: async (key, value) => void (record.settings[key] = String(value)),
     notify: async (title, body) => void record.notifications.push({ title, body }),
     log: (level, message) => void record.logs.push(`${level}: ${message}`),
@@ -60,12 +86,23 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh } = {}) 
 
   // Everything in the manifest has code, and the code adds nothing it does not list.
   const c = manifest.contributes || {};
-  for (const [kind, map] of [['steps', registered.steps], ['commands', registered.commands], ['previews', registered.previews]]) {
-    const listed = (c[kind] || []).map((x) => x.id).sort();
+  const lists = [
+    ['contributes.steps', c.steps, registered.steps],
+    ['contributes.commands', c.commands, registered.commands],
+    ['contributes.previews', c.previews, registered.previews],
+    ['panels', manifest.panels, registered.panels],
+  ];
+  for (const [kind, list, map] of lists) {
+    const listed = (list || []).map((x) => x.id).sort();
     const coded = [...map.keys()].sort();
     if (JSON.stringify(listed) !== JSON.stringify(coded)) {
-      throw new Error(`contributes.${kind} in manifest.json (${listed.join(', ') || 'none'}) and the code (${coded.join(', ') || 'none'}) differ`);
+      throw new Error(`${kind} in manifest.json (${listed.join(', ') || 'none'}) and the code (${coded.join(', ') || 'none'}) differ`);
     }
+  }
+  if (!!manifest.protocol !== !!registered.protocol || (manifest.protocol && manifest.protocol.scheme !== registered.protocol.scheme)) {
+    throw new Error(
+      `protocol in manifest.json (${manifest.protocol?.scheme ?? 'none'}) and registerProtocol in the code (${registered.protocol?.scheme ?? 'none'}) differ`,
+    );
   }
 
   /** The context of one run: it may only touch the places it was given. */
@@ -136,6 +173,108 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh } = {}) 
       const places = list.map((f) => ({ path: f.path, kind: f.isDir ? 'folder' : 'file' }));
       const { ctx, log } = context(places, { files: list, server }, server);
       return { message: message(await registered.commands.get(id)(ctx)), log };
+    },
+
+    /** The settings the user sees (manifest.json and registerSetting). */
+    settings: () => [...registered.settings.entries()].map(([key, o]) => ({ key, label: o.label ?? key, type: o.type ?? 'text', default: o.default })),
+    /** Fill in a setting, as the user does on the plugin's page. */
+    setSetting: (key, value) => void (record.settings[key] = String(value)),
+
+    /** The HTML a panel shows now. */
+    async renderPanel(id) {
+      const panel = registered.panels.get(id);
+      if (!panel) throw new Error(`No panel ${id}`);
+      if (typeof panel.render !== 'function') throw new Error(`The panel ${id} has no render()`);
+      const html = await panel.render();
+      if (typeof html !== 'string') throw new Error('render() must return an HTML string');
+      return html;
+    },
+
+    /**
+     * Click a button with data-action="<action>" in a panel, with the
+     * panel's inputs by name. { redraw, html }: the panel as drawn after.
+     */
+    async panelAction(id, action, values = {}) {
+      const panel = registered.panels.get(id);
+      if (!panel) throw new Error(`No panel ${id}`);
+      const r = typeof panel.onAction === 'function' ? await panel.onAction(action, values) : false;
+      const redraw = typeof panel.onAction === 'function' && r !== false;
+      return { redraw, html: redraw ? await this.renderPanel(id) : undefined };
+    },
+
+    /**
+     * Open a connection of the plugin's type, as FilePilot does for a saved
+     * connection, and use it with the calls FilePilot makes.
+     */
+    async connect(config = {}) {
+      if (!registered.protocol) throw new Error('This plugin has not registered a connection type');
+      const h = registered.protocol.handler;
+      const need = (name) => {
+        if (typeof h[name] !== 'function') throw new Error(`The plugin does not support ${name}`);
+        return h[name].bind(h);
+      };
+      const r = (await need('connect')({ host: '', port: null, username: null, credential_id: null, options: {}, ...config })) || {};
+      return {
+        capabilities: { ...(r.capabilities ?? {}) },
+        async list(path) {
+          const entries = await need('listDir')(path);
+          if (!Array.isArray(entries)) throw new Error('listDir must return a list of entries');
+          return Array.from(entries, (e, i) => checkEntry(e, `listDir('${path}')[${i}]`));
+        },
+        stat: async (path) => checkEntry(await need('stat')(path), `stat('${path}')`),
+        /** The whole file (from `offset`), through onChunk and onEnd. */
+        async read(path, offset = 0) {
+          const read = need('readFile');
+          const chunks = [];
+          await new Promise((resolve, reject) => {
+            let done = false;
+            const finish = (fn, v) => {
+              if (!done) {
+                done = true;
+                fn(v);
+              }
+            };
+            // Like FilePilot: bytes (a Uint8Array, also from the plugin's realm) or a list of numbers.
+            const onChunk = async (chunk) => {
+              if (!ArrayBuffer.isView(chunk) && !Array.isArray(chunk)) throw new Error('readFile must send chunks of bytes (Uint8Array)');
+              chunks.push(Uint8Array.from(/** @type {ArrayLike<number>} */ (chunk)));
+            };
+            try {
+              const p = read(path, offset, onChunk, () => finish(resolve), (e) => finish(reject, e instanceof Error ? e : new Error(String(e))));
+              if (p && typeof p.then === 'function') p.catch((e) => finish(reject, e));
+            } catch (e) {
+              finish(reject, e);
+            }
+            // A read that never ends would hang FilePilot's transfer.
+            setTimeout(() => finish(reject, new Error(`readFile('${path}') did not call onEnd or onError within 5 s`)), 5000).unref?.();
+          });
+          const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+          let at = 0;
+          for (const c of chunks) {
+            out.set(c, at);
+            at += c.length;
+          }
+          return out;
+        },
+        readText: async function (path) {
+          return new TextDecoder().decode(await this.read(path));
+        },
+        /** Upload `data` in chunks of `chunkSize` bytes. */
+        async write(path, data, { offset = 0, chunkSize = 64 * 1024 } = {}) {
+          const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+          const session = await need('writeFileStart')(path, offset, bytes.length);
+          if (!session || typeof session.writeChunk !== 'function') throw new Error('writeFileStart must return { writeChunk, writeEnd }');
+          for (let i = 0; i < bytes.length; i += chunkSize) await session.writeChunk(bytes.slice(i, i + chunkSize));
+          if (typeof session.writeEnd === 'function') await session.writeEnd();
+        },
+        mkdir: (path, recursive = false) => need('mkdir')(path, recursive),
+        rmdir: (path, recursive = false) => need('rmdir')(path, recursive),
+        delete: (path) => need('deleteFile')(path),
+        rename: (from, to) => need('rename')(from, to),
+        disconnect: async () => {
+          if (typeof h.disconnect === 'function') await h.disconnect();
+        },
+      };
     },
 
     /** The HTML a preview shows for a file. */

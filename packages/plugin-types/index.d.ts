@@ -160,6 +160,7 @@ declare const FilePilotAPI: {
   refreshPanel(id: string): void;
   /** A setting the user fills in on the plugin's page (Plugins view → the plugin → Settings). */
   registerSetting(key: string, options: SettingOptions): void;
+  /** The value the user saved, else the setting's default, else null. */
   getSetting(key: string): Promise<string | null>;
   saveSetting(key: string, value: string): Promise<void>;
   /** A short message in FilePilot. */

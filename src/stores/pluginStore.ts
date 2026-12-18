@@ -197,7 +197,7 @@ export async function sendPluginPanelAction(
 /** Write chunks of one read stream to the backend in order. */
 const streamChains = new Map<string, Promise<unknown>>();
 
-async function handlePluginCall(pluginId: string, pluginName: string, method: string, args: unknown[]): Promise<unknown> {
+export async function handlePluginCall(pluginId: string, pluginName: string, method: string, args: unknown[]): Promise<unknown> {
   const settingKey = (key: unknown) => `plugin:${pluginId}:${String(key)}`;
   switch (method) {
     case 'ctx':
@@ -209,8 +209,13 @@ async function handlePluginCall(pluginId: string, pluginName: string, method: st
       const { webRequest } = await import('../lib/tauri-api');
       return webRequest({ url, method: options?.method, headers: options?.headers, body: options?.body, publicOnly: true });
     }
-    case 'getSetting':
-      return (await invoke<string | null>('get_setting', { key: settingKey(args[0]) })) ?? null;
+    case 'getSetting': {
+      const saved = await invoke<string | null>('get_setting', { key: settingKey(args[0]) });
+      if (saved !== null && saved !== undefined) return saved;
+      // Not saved yet: the default the settings form shows.
+      const known = usePluginStore.getState().registeredSettings.find((x) => x.pluginId === pluginId && x.key === String(args[0]));
+      return known && known.default !== undefined && known.default !== null ? String(known.default) : null;
+    }
     case 'saveSetting':
       await invoke('save_setting', { key: settingKey(args[0]), value: String(args[1] ?? '') });
       return null;
@@ -376,6 +381,22 @@ export const usePluginStore = create<PluginState>((set, get) => {
               ? dev.find((d) => d.dev === item.dev)!.script
               : await invoke('load_plugin_script', { pluginId: manifest.id });
             manifests.set(manifest.id, manifest);
+            // Settings listed in manifest.json, before the code may add more.
+            for (const st of Array.isArray(manifest.settings) ? manifest.settings : []) {
+              if (!st || typeof st.key !== 'string' || !st.key) continue;
+              set((s) => ({
+                registeredSettings: [
+                  ...s.registeredSettings.filter((x) => x.pluginId !== manifest.id || x.key !== st.key),
+                  {
+                    pluginId: manifest.id,
+                    key: st.key,
+                    label: st.label || st.key,
+                    type: (['text', 'password', 'number', 'boolean'].includes(st.type) ? st.type : 'text') as RegisteredSetting['type'],
+                    default: st.default,
+                  },
+                ],
+              }));
+            }
             const rt = await startPlugin(manifest, script, {
               onRegisterContribution: (kind, id) => {
                 const c = manifest.contributes ?? {};

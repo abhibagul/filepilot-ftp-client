@@ -20,7 +20,7 @@ npm run check      # type-checks index.js against the FilePilot API
 
 - `manifest.json` says what the plugin adds (`contributes`) and what it may do (`permissions`). Change `id` to something only yours, e.g. `com.yourname.backup-tools`, and `name`, `description` and `author`. Your editor checks the file as you type (its `$schema`).
 - `index.js` is the code. It runs in a sandbox with `FilePilotAPI` and nothing else: no `require`, no `import`, no file system; it uses only the files a step or command is given. With the `network` permission it can make web requests with `FilePilotAPI.http`.
-- `test/plugin.test.mjs` shows how to test steps, commands and previews. `test/harness.mjs` applies FilePilot's rules: a read without `files:read`, or of a file the step was not given, fails as it would in FilePilot.
+- `test/plugin.test.mjs` shows how to test steps, commands and previews; `test/harness.test.mjs` shows settings, panels (drawing them and clicking their buttons) and connection types (listing, uploading, downloading, renaming), on the small plugin in `test/fixtures/everything`. `test/harness.mjs` applies FilePilot's rules: a read without `files:read`, or of a file the step was not given, fails as it would in FilePilot, and so do listings without a full `path`, previews that do not return HTML, or a manifest that lists something the code does not register.
 
 Permissions: `network` (web requests), `files:read` (read the files it is given), `files:write` (save files next to them), `ssh` (run commands on the server it is given; the user allows it once per server). Ask only for what you use: users see them before installing.
 

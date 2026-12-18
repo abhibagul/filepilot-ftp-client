@@ -1,0 +1,13 @@
+{
+  "id": "com.example.everything",
+  "name": "Everything",
+  "version": "1.0.0",
+  "description": "Shows each part of the harness: settings, a panel and a connection type.",
+  "permissions": [],
+  "settings": [{ "key": "greeting", "label": "Greeting", "type": "text", "default": "Hello" }],
+  "panels": [{ "id": "notes", "title": "Notes", "icon": "List" }],
+  "protocol": { "scheme": "memfs", "name": "Memory" },
+  "contributes": {
+    "steps": [{ "id": "greet", "title": "Greet", "changes": false, "fields": [{ "key": "who", "label": "Who", "type": "text" }] }]
+  }
+}
