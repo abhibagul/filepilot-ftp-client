@@ -28,8 +28,8 @@ export const GROUP_COLORS: Record<StepGroup, string> = {
   Plugins: 'text-teal-500 bg-teal-500/12',
 };
 
-/** Icons the steps name (catalog.ts); plugins' steps get Puzzle. */
-const STEP_ICONS: Record<string, LucideIcon> = {
+/** Icons steps may name (catalog.ts, plugins' steps); also used for plugin icons. */
+export const STEP_ICONS: Record<string, LucideIcon> = {
   BellRing, Box, Braces, Copy, FileArchive, FileText, FolderInput, FolderPlus, GitBranch, Globe, History, Link, Lock, LockOpen, MessageCircleQuestion, MessageSquare, OctagonX, PackageOpen, PencilLine, Puzzle, RefreshCcw, Repeat, ScrollText, Send, ShieldCheck, SquareTerminal, Timer, Trash2, Webhook, Workflow: WorkflowIcon,
 };
 

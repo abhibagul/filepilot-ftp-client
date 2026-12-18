@@ -188,6 +188,8 @@ pub fn run() {
             commands::plugin::read_dev_plugin,
             commands::plugin::fetch_plugin_registry,
             commands::plugin::install_plugin_from_url,
+            commands::plugin::plugin_page,
+            commands::plugin::preview_catalog_plugin,
             window_frame::close_splashscreen,
             window_frame::get_splash_status,
             window_frame::window_frame,

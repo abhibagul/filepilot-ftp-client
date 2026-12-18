@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "description": "What this plugin does, in one line.",
   "author": "",
+  "icon": "FileText",
   "entry": "index.js",
   "permissions": ["files:read"],
   "contributes": {

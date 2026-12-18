@@ -14,6 +14,19 @@ const catalogue = {
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (cmd: string) => {
     if (cmd === 'fetch_plugin_registry') return catalogue;
+    if (cmd === 'plugin_page')
+      return { readme: '# Example tools\n\nDoes **useful** things. [Website](https://example.com)\n\n![tracker](https://evil.example/x.png)', changelog: '## 2.0.0\n- Faster pings' };
+    if (cmd === 'preview_catalog_plugin')
+      return {
+        manifest: {
+          id: 'com.example.new',
+          name: 'Brand new',
+          version: '1.0.0',
+          permissions: [],
+          contributes: { steps: [{ id: 'hello', title: 'Say hello', changes: false, fields: [{ key: 'who', label: 'Who', type: 'text', help: 'A name' }] }] },
+        },
+        readme: null,
+      };
     if (cmd === 'get_setting') return null;
     return null;
   }),
@@ -28,6 +41,7 @@ import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { PluginsView } from './PluginsView';
 import { PluginDetailsTabPane } from './PluginDetailsTabPane';
 import { Sidebar } from '../layout/Sidebar';
+import { renderMarkdown } from './Markdown';
 
 let root: Root;
 let host: HTMLDivElement;
@@ -48,7 +62,17 @@ describe('plugins in the sidebar', () => {
     root = createRoot(host);
     usePluginStore.setState({
       plugins: [
-        { manifest: { id: 'com.example.tools', name: 'Example tools', version: '1.0.0', description: 'Handy tools', permissions: ['network'] }, enabled: true },
+        {
+          manifest: {
+            id: 'com.example.tools',
+            name: 'Example tools',
+            version: '1.0.0',
+            description: 'Handy tools',
+            permissions: ['network'],
+            contributes: { commands: [{ id: 'ping', title: 'Ping these files', where: ['file-menu', 'toolbar'], files: '*.html' }] },
+          },
+          enabled: true,
+        },
         { manifest: { id: 'local.mine', name: 'My plugin', version: '0.1.0', permissions: [] }, enabled: true, dev: 'C:/dev/mine' },
       ],
       registeredPanels: [{ pluginId: 'com.example.tools', id: 'stats', title: 'Stats', icon: 'BarChart3' }],
@@ -99,23 +123,43 @@ describe('plugins in the sidebar', () => {
     expect(tab?.title).toBe('Example tools');
   });
 
-  it('shows a plugin’s page: update, panels, settings and log', async () => {
+  it('shows a plugin’s page: README, features, permissions, changelog, settings and log', async () => {
     await render(<PluginDetailsTabPane pluginId="com.example.tools" />);
     expect(text()).toContain('Update to 2.0.0');
-    expect(text()).toContain('Reviewed');
+    expect(text()).toContain('Reviewed by FilePilot');
+    expect(text()).toContain('May connect to the internet');
+    // Its README, as HTML, without anything loaded from the internet.
+    expect(host.querySelector('.fp-markdown h1')?.textContent).toBe('Example tools');
+    expect(host.querySelector('.fp-markdown strong')?.textContent).toBe('useful');
+    expect(host.querySelector('.fp-markdown img')).toBeNull();
+    await act(async () => button('Features').click());
+    expect(text()).toContain('Ping these files');
+    expect(text()).toContain('Toolbar');
+    expect(text()).toContain('*.html');
+    await act(async () => button('Permissions').click());
     expect(text()).toContain('Connect to the internet');
-    expect(text()).toContain('Stats');
+    expect(text()).toContain('It can never');
+    expect(text()).toContain('See your saved connections or passwords');
+    await act(async () => button('Changelog').click());
+    expect(text()).toContain('Faster pings');
     await act(async () => button('Settings').click());
     expect(text()).toContain('API token');
     await act(async () => button('Log').click());
     expect(text()).toContain('pinged');
   });
 
-  it('shows a catalogue plugin that is not installed, with Install', async () => {
+  it('shows a catalogue plugin that is not installed, from its release zip', async () => {
     await render(<PluginDetailsTabPane pluginId="com.example.new" />);
     expect(text()).toContain('Brand new');
     expect(button('Install')).toBeTruthy();
+    expect(text()).toContain('Not reviewed');
     expect(text()).not.toContain('Log');
+    // No README: its description instead.
+    expect(text()).toContain('Not installed yet');
+    await act(async () => button('Features').click());
+    expect(text()).toContain('Say hello');
+    expect(text()).toContain('Only looks');
+    expect(text()).toContain('A name');
   });
 
   it('gives each plugin panel a button in the activity bar, opening in the side panel', async () => {
@@ -136,5 +180,15 @@ describe('plugins in the sidebar', () => {
     const edge = host.querySelector('[aria-label="Resize the side panel"]') as HTMLElement;
     await act(async () => edge.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
     expect((host.querySelector('#sidebar-panel') as HTMLElement).style.width).toBe('316px');
+  });
+
+  it('renders READMEs safely: HTML stays text, images become their description', () => {
+    const html = renderMarkdown('<script>alert(1)</script>\n\n![A diagram](https://x/y.png)\n\n[Docs](https://example.com)\n\n| a | b |\n|---|---|\n| 1 | 2 |');
+    expect(html).not.toContain('<script');
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).not.toContain('<img');
+    expect(html).toContain('[A diagram]');
+    expect(html).toContain('href="https://example.com"');
+    expect(html).toContain('<table>');
   });
 });

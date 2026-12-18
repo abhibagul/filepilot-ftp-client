@@ -31,6 +31,7 @@ import { useModalStore } from '../../stores/modalStore';
 import { getSetting, saveSetting } from '../../lib/tauri-api';
 import { installFromFolder, loadDevFolder, newPlugin, removePlugin } from '../../lib/pluginActions';
 import { ContextMenu, type MenuItem } from '../layout/sidebar/ContextMenu';
+import { PluginTile, pluginIconName } from './PluginParts';
 
 const openDetails = (id: string, name: string) => useFileSystemStore.getState().addPluginDetailsTab(id, name);
 
@@ -122,9 +123,9 @@ function InstalledRow({ plugin, catalogEntry, onMenu }: { plugin: PluginDetails;
       onClick={() => openDetails(m.id, m.name)}
       onContextMenu={onMenu}
       title={error ? `Not running: ${error}` : m.description}
-      className={`group flex items-start gap-2 w-full px-2 py-1.5 rounded-md text-left border-none bg-transparent hover:bg-surface-hover cursor-pointer ${plugin.enabled ? '' : 'opacity-60'}`}
+      className={`group flex items-center gap-2.5 w-full px-2 py-1.5 rounded-md text-left border-none bg-transparent hover:bg-surface-hover cursor-pointer ${plugin.enabled ? '' : 'opacity-60'}`}
     >
-      <Puzzle size={15} className="mt-0.5 text-teal-500 shrink-0" aria-hidden />
+      <PluginTile id={m.id} icon={pluginIconName(m)} size={28} muted={!plugin.enabled} />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-1.5">
           <span className="truncate text-xs font-semibold text-text-primary">{m.name}</span>
@@ -132,8 +133,8 @@ function InstalledRow({ plugin, catalogEntry, onMenu }: { plugin: PluginDetails;
         </span>
         <span className="block truncate text-[11px] text-text-muted">{plugin.enabled ? m.description || `v${m.version}` : 'Off'}</span>
       </span>
-      {error && <AlertTriangle size={13} className="mt-0.5 shrink-0 text-accent-red" aria-label="Not running" />}
-      {update && <CircleArrowUp size={13} className="mt-0.5 shrink-0 text-brand-500" aria-label={`Update to ${catalogEntry!.version}`} />}
+      {error && <AlertTriangle size={13} className="shrink-0 text-accent-red" aria-label="Not running" />}
+      {update && <CircleArrowUp size={13} className="shrink-0 text-brand-500" aria-label={`Update to ${catalogEntry!.version}`} />}
     </button>
   );
 }
@@ -143,9 +144,9 @@ function AvailableRow({ p }: { p: CatalogPlugin }) {
   const appVersion = usePluginCatalogStore((s) => s.appVersion);
   const tooNew = needsNewerApp(p, appVersion);
   return (
-    <div className="group flex items-start gap-2 w-full px-2 py-1.5 rounded-md hover:bg-surface-hover">
-      <button type="button" onClick={() => openDetails(p.id, p.name)} className="flex items-start gap-2 min-w-0 flex-1 text-left border-none bg-transparent p-0 cursor-pointer">
-        <Puzzle size={15} className="mt-0.5 text-text-muted shrink-0" aria-hidden />
+    <div className="group flex items-center gap-2 w-full px-2 py-1.5 rounded-md hover:bg-surface-hover">
+      <button type="button" onClick={() => openDetails(p.id, p.name)} className="flex items-center gap-2.5 min-w-0 flex-1 text-left border-none bg-transparent p-0 cursor-pointer">
+        <PluginTile id={p.id} size={28} />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1">
             <span className="truncate text-xs font-semibold text-text-primary">{p.name}</span>
@@ -160,7 +161,7 @@ function AvailableRow({ p }: { p: CatalogPlugin }) {
         disabled={busyId !== null || tooNew}
         title={tooNew ? `Needs FilePilot ${p.min_app_version} or newer` : `Install ${p.name}`}
         aria-label={`Install ${p.name}`}
-        className="shrink-0 mt-0.5 inline-flex items-center gap-1 h-5 px-1.5 rounded bg-brand-500 hover:bg-brand-400 text-white text-[10px] font-semibold border-none cursor-pointer disabled:opacity-50"
+        className="shrink-0 inline-flex items-center gap-1 h-5 px-1.5 rounded bg-brand-500 hover:bg-brand-400 text-white text-[10px] font-semibold border-none cursor-pointer disabled:opacity-50"
       >
         {busyId === p.id ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />} Install
       </button>

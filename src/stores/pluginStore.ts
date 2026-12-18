@@ -15,6 +15,11 @@ export interface PluginManifest {
   version: string;
   description?: string;
   author?: string;
+  /** Its icon (a lucide name, like panels), shown in the Plugins view and on its page. */
+  icon?: string;
+  homepage?: string;
+  tags?: string[];
+  min_app_version?: string;
   entry?: string;
   /** Extra abilities the plugin asks for; see PERMISSION_LABELS. */
   permissions?: string[];

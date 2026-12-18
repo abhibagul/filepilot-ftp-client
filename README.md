@@ -172,7 +172,7 @@ FilePilot does not collect or send usage data, analytics or crash reports. It co
 
 * **The servers and cloud accounts you add**, and the Enterprise Vault, webhooks or plugins you set up.
 * **GitHub, to check for updates**: shortly after start and then twice a day it downloads the release information file of this repository. Nothing about you or your files is sent; like any web request, GitHub sees your IP address. Turn it off in *Settings → About → Check for updates automatically*.
-* **GitHub, for the plugin catalogue**: only when you open *Plugins* in the sidebar.
+* **GitHub, for the plugin catalogue**: only when you open *Plugins* in the sidebar, and a plugin's release file when you open the page of a plugin you have not installed (to show its README and features; checked against the catalogue, never run).
 
 AI agents you connect (*Settings → AI agents*) receive the file names and file contents they ask for, within the access you give them; what they do with it is up to the agent's provider. Access is off until you turn it on.
 

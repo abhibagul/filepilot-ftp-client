@@ -28,6 +28,7 @@
     "@tauri-apps/plugin-updater": "^2.14.1",
     "dompurify": "^3.5.1",
     "lucide-react": "^1.23.0",
+    "marked": "14.0.0",
     "monaco-editor": "^0.55.1",
     "pdfkit": "^0.19.1",
     "qrcode": "^1.5.4",

@@ -6,7 +6,7 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
-import { usePluginStore } from './pluginStore';
+import { usePluginStore, type PluginManifest } from './pluginStore';
 import { useModalStore } from './modalStore';
 import { useToastStore } from './toastStore';
 import { PERMISSION_TEXT, type Permission } from '../lib/pluginContributions';
@@ -42,6 +42,16 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+/** What a plugin's page shows besides the catalogue entry. */
+export interface PluginPageData {
+  loading: boolean;
+  error?: string;
+  /** For a plugin not installed: its manifest, from its release zip. */
+  manifest?: PluginManifest;
+  readme?: string;
+  changelog?: string;
+}
+
 const installedVersion = (id: string) => usePluginStore.getState().plugins.find((p) => p.manifest.id === id)?.manifest.version;
 
 interface CatalogState {
@@ -57,6 +67,18 @@ interface CatalogState {
   load: (force?: boolean) => Promise<void>;
   install: (p: CatalogPlugin) => Promise<void>;
   updateAll: () => Promise<void>;
+  /** README, changelog (and manifest) by plugin id and version. */
+  pages: Record<string, PluginPageData>;
+  /** Load a plugin's page once: from its folder when installed, else from its release zip. */
+  loadPage: (pluginId: string) => Promise<void>;
+}
+
+/** Where a page is kept: installed plugins by their folder, others by catalogue version. */
+export function pageKey(pluginId: string): string {
+  const installed = usePluginStore.getState().plugins.find((p) => p.manifest.id === pluginId);
+  if (installed) return `${pluginId}@installed:${installed.manifest.version}:${installed.dev ?? ''}`;
+  const entry = usePluginCatalogStore.getState().catalog?.find((c) => c.id === pluginId);
+  return `${pluginId}@${entry?.version ?? '?'}`;
 }
 
 /** The catalogue's version is newer than the installed one. */
@@ -94,6 +116,7 @@ export const usePluginCatalogStore = create<CatalogState>((set, get) => {
 
   return {
     catalog: null,
+    pages: {},
     source: '',
     error: null,
     loading: false,
@@ -136,6 +159,26 @@ export const usePluginCatalogStore = create<CatalogState>((set, get) => {
       if (await download(p)) {
         await usePluginStore.getState().initializePlugins();
         toast(current ? `${p.name} updated to ${p.version}.` : `${p.name} installed.`, 'success');
+      }
+    },
+
+    loadPage: async (pluginId) => {
+      const key = pageKey(pluginId);
+      if (get().pages[key]) return;
+      const setPage = (page: PluginPageData) => set((s) => ({ pages: { ...s.pages, [key]: page } }));
+      setPage({ loading: true });
+      const installed = usePluginStore.getState().plugins.find((p) => p.manifest.id === pluginId);
+      const entry = get().catalog?.find((c) => c.id === pluginId);
+      try {
+        type Page = { manifest?: PluginManifest | null; readme?: string | null; changelog?: string | null };
+        const page = installed
+          ? await invoke<Page>('plugin_page', { pluginId, devPath: installed.dev ?? null })
+          : entry
+            ? await invoke<Page>('preview_catalog_plugin', { url: entry.download, sha256: entry.sha256, pluginId })
+            : {};
+        setPage({ loading: false, manifest: page.manifest ?? undefined, readme: page.readme ?? undefined, changelog: page.changelog ?? undefined });
+      } catch (e) {
+        setPage({ loading: false, error: String(e) });
       }
     },
 

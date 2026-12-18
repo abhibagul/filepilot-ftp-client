@@ -239,6 +239,8 @@ export function PluginDocsTabPane() {
               rows={[
                 ['id', 'Unique, letters, digits, . _ - (e.g. com.yourname.tool). Must match the catalogue entry.'],
                 ['name, version, description, author', 'Shown in the Plugins view, on the plugin’s page and in the catalogue.'],
+                ['icon', 'Its icon in the Plugins view and on its page, a name from the list under Panels (default: its first panel’s or step’s).'],
+                ['README.md, CHANGELOG.md', 'Files next to manifest.json, shown on the plugin’s page (Overview, Changelog) in Markdown. Images and HTML are not shown.'],
                 ['entry', 'The JavaScript file (default index.js), inside the folder.'],
                 ['permissions', `Any of: ${PERMISSIONS.join(', ')}. Ask for as little as you can.`],
                 ['contributes.steps', 'Workflow steps (see below).'],

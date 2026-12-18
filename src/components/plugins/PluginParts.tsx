@@ -14,6 +14,7 @@ import { usePluginStore, type PluginManifest } from '../../stores/pluginStore';
 import * as api from '../../lib/tauri-api';
 import { contributionAbilities, declaredPermissions, PERMISSION_TEXT, type Permission } from '../../lib/pluginContributions';
 import { Switch } from '../layout/settings/PreferencesCards';
+import { STEP_ICONS } from '../workflows/fields';
 
 const PERMISSION_ICON: Record<Permission, typeof Globe> = {
   network: Globe,
@@ -22,8 +23,9 @@ const PERMISSION_ICON: Record<Permission, typeof Globe> = {
   ssh: SquareTerminal,
 };
 
-/** Icons plugin panels may name (manifest "panels[].icon", registerPanel). Others show a panel icon. */
+/** Icons plugins may name (manifest "icon", panels, steps). Others show a default icon. */
 const PANEL_ICONS: Record<string, LucideIcon> = {
+  ...STEP_ICONS,
   Activity, Archive, BarChart3, Bell, Bookmark, Bot, Box, Bug, Calendar, Cloud, Code2, Cpu, Database, FileCode, FileText,
   Folder, GitBranch, Globe, Image, KeyRound, LayoutPanelLeft, Link, List, Lock, Mail, Map: MapIcon, MessageSquare, Monitor,
   Package, Puzzle, Rocket, Search, Server, Settings, Shield, ShieldCheck, Star, Table, Tag, Terminal, Timer, Upload, Users,
@@ -31,9 +33,43 @@ const PANEL_ICONS: Record<string, LucideIcon> = {
 };
 export const PANEL_ICON_NAMES = Object.keys(PANEL_ICONS);
 
-export function PanelIcon({ name, size = 17 }: { name?: string; size?: number }) {
-  const Icon = (name && PANEL_ICONS[name]) || LayoutPanelLeft;
+export function PanelIcon({ name, size = 17, fallback = LayoutPanelLeft }: { name?: string; size?: number; fallback?: LucideIcon }) {
+  const Icon = (name && PANEL_ICONS[name]) || fallback;
   return <Icon size={size} aria-hidden />;
+}
+
+/** The icon a plugin shows: its own, else its first panel's, else its first step's. */
+export function pluginIconName(m?: Partial<PluginManifest> | null): string | undefined {
+  if (!m) return undefined;
+  const known = (n?: string) => (n && PANEL_ICONS[n] ? n : undefined);
+  return known(m.icon) ?? known(m.panels?.[0]?.icon) ?? known(m.contributes?.steps?.[0]?.icon);
+}
+
+/** A steady colour per plugin, from its id. */
+function hueOf(id: string): number {
+  let h = 0;
+  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return h;
+}
+
+/** A plugin's tile: its icon on its colour. */
+export function PluginTile({ id, icon, size = 32, muted = false }: { id: string; icon?: string; size?: number; muted?: boolean }) {
+  const hue = hueOf(id);
+  return (
+    <span
+      aria-hidden
+      className="shrink-0 inline-flex items-center justify-center rounded-[22%]"
+      style={{
+        width: size,
+        height: size,
+        background: muted ? 'var(--color-surface-2)' : `linear-gradient(135deg, hsl(${hue} 70% 50% / 0.28), hsl(${(hue + 40) % 360} 70% 45% / 0.14))`,
+        color: muted ? 'var(--color-text-muted)' : `hsl(${hue} 75% 58%)`,
+        boxShadow: muted ? undefined : `inset 0 0 0 1px hsl(${hue} 70% 55% / 0.25)`,
+      }}
+    >
+      <PanelIcon name={icon} size={Math.round(size * 0.52)} fallback={Puzzle} />
+    </span>
+  );
 }
 
 /** What a plugin adds and may do, for its card and before installing. */

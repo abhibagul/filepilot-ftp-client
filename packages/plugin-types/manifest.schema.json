@@ -19,6 +19,10 @@
     },
     "description": { "type": "string" },
     "author": { "type": "string" },
+    "icon": {
+      "description": "Its icon in the Plugins view and on its page: a lucide icon name, e.g. Cloud (the plugin guide lists those FilePilot has). Default: its first panel's or step's icon.",
+      "type": "string"
+    },
     "homepage": { "type": "string", "format": "uri" },
     "tags": { "type": "array", "items": { "type": "string" } },
     "min_app_version": { "description": "Oldest FilePilot it works with.", "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },

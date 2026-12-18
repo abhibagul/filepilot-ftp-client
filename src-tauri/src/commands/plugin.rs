@@ -685,6 +685,100 @@ pub async fn install_plugin_from_url(
     result
 }
 
+// ── A plugin's page: README, changelog, manifest ─────────────────────────
+
+/// Largest README or changelog shown.
+const MAX_PAGE_TEXT: usize = 512 * 1024;
+
+/// What a plugin's page shows besides its manifest.
+#[derive(serde::Serialize, Default)]
+pub struct PluginPage {
+    pub manifest: Option<Value>,
+    pub readme: Option<String>,
+    pub changelog: Option<String>,
+}
+
+/// README.md / CHANGELOG.md (any case) of a folder, cut to a sensible size.
+fn page_texts(dir: &Path) -> PluginPage {
+    let mut page = PluginPage::default();
+    let Ok(entries) = fs::read_dir(dir) else { return page };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        let slot = match name.as_str() {
+            "readme.md" => &mut page.readme,
+            "changelog.md" => &mut page.changelog,
+            _ => continue,
+        };
+        if let Ok(bytes) = fs::read(e.path()) {
+            *slot = Some(String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_PAGE_TEXT)]).into_owned());
+        }
+    }
+    page
+}
+
+/// The page of an installed plugin, or of one loaded from a folder.
+#[tauri::command]
+pub async fn plugin_page(app_handle: AppHandle, plugin_id: String, dev_path: Option<String>) -> Result<PluginPage, String> {
+    let dir = match dev_path {
+        // Only folders FilePilot loads plugins from.
+        Some(path) => {
+            let dir = PathBuf::from(&path);
+            if !dir.join("manifest.json").is_file() {
+                return Err("Not a plugin folder".into());
+            }
+            dir
+        }
+        None => plugin_dir_for(&get_plugins_dir(&app_handle)?, &plugin_id)?,
+    };
+    Ok(page_texts(&dir))
+}
+
+/// The manifest, README and changelog inside a plugin zip, read in memory.
+fn page_from_zip(bytes: &[u8], plugin_id: &str) -> Result<PluginPage, String> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("Not a valid zip file: {}", e))?;
+    // The folder of manifest.json: the root, or the one folder around it.
+    let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+    let manifest_name = names
+        .iter()
+        .filter(|n| n.rsplit('/').next() == Some("manifest.json") && n.matches('/').count() <= 1)
+        .min_by_key(|n| n.len())
+        .ok_or("The archive has no manifest.json")?
+        .clone();
+    let prefix = manifest_name.trim_end_matches("manifest.json").to_string();
+    let mut read = |name: &str| -> Option<String> {
+        let mut f = archive.by_name(name).ok()?;
+        let mut buf = Vec::new();
+        (&mut f).take(MAX_PAGE_TEXT as u64).read_to_end(&mut buf).ok()?;
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    };
+    let manifest: Value = serde_json::from_str(&read(&manifest_name).ok_or("Could not read manifest.json")?)
+        .map_err(|e| format!("manifest.json is not valid JSON: {}", e))?;
+    if manifest.get("id").and_then(Value::as_str) != Some(plugin_id) {
+        return Err(format!("The archive is not the plugin '{}'", plugin_id));
+    }
+    let find = |wanted: &str| names.iter().find(|n| n.strip_prefix(&prefix).map(|r| r.eq_ignore_ascii_case(wanted)).unwrap_or(false)).cloned();
+    let (readme_name, changelog_name) = (find("README.md"), find("CHANGELOG.md"));
+    Ok(PluginPage {
+        manifest: Some(manifest),
+        readme: readme_name.and_then(|n| read(&n)),
+        changelog: changelog_name.and_then(|n| read(&n)),
+    })
+}
+
+/// The page of a plugin in the catalogue, before installing it: its zip is
+/// downloaded and checked (SHA-256) as for installing, then read in memory.
+#[tauri::command]
+pub async fn preview_catalog_plugin(url: String, sha256: String, plugin_id: String) -> Result<PluginPage, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = download_limited(&url, MAX_PLUGIN_ZIP_BYTES).await?;
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    if !actual.eq_ignore_ascii_case(sha256.trim()) {
+        return Err("The plugin's file does not match the catalogue (SHA-256)".into());
+    }
+    page_from_zip(&bytes, &plugin_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,6 +820,31 @@ mod tests {
         for bad in ["..", "../x", "a/b", "C:\\x", ""] {
             assert!(plugin_dir_for(base, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn page_from_a_zip() {
+        use std::io::Write;
+        let mut buf = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, body) in [
+                ("tools-1.0/manifest.json", r#"{"id":"my.tools","name":"Tools","version":"1.0.0"}"#),
+                ("tools-1.0/Readme.md", "# Tools\n\nHello"),
+                ("tools-1.0/CHANGELOG.md", "## 1.0.0\n- First"),
+                ("tools-1.0/docs/manifest.json", r#"{"id":"other"}"#),
+            ] {
+                z.start_file(name, opts).unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let page = page_from_zip(&buf, "my.tools").unwrap();
+        assert_eq!(page.manifest.unwrap()["name"], "Tools");
+        assert_eq!(page.readme.as_deref(), Some("# Tools\n\nHello"));
+        assert!(page.changelog.unwrap().contains("First"));
+        assert!(page_from_zip(&buf, "someone.else").is_err());
     }
 
     #[test]
