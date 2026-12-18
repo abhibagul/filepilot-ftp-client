@@ -84,6 +84,9 @@ impl FtpActiveStream {
     async fn list(&mut self, pathname: Option<&str>) -> Result<Vec<String>, suppaftp::FtpError> {
         with_ftp!(self, s => s.list(pathname).await)
     }
+    async fn mlsd(&mut self, pathname: Option<&str>) -> Result<Vec<String>, suppaftp::FtpError> {
+        with_ftp!(self, s => s.mlsd(pathname).await)
+    }
     async fn mkdir(&mut self, path: &str) -> Result<(), suppaftp::FtpError> {
         with_ftp!(self, s => s.mkdir(path).await)
     }
@@ -296,6 +299,8 @@ pub struct FtpProvider {
     pool: Pool,
     /// Set once the server refused an extra connection, to stop retrying.
     pool_disabled: Arc<std::sync::atomic::AtomicBool>,
+    /// Set once MLSD failed: list with LIST from then on.
+    no_mlsd: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FtpProvider {
@@ -307,6 +312,7 @@ impl FtpProvider {
             session_cfg: None,
             pool: Arc::new(std::sync::Mutex::new(Vec::new())),
             pool_disabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            no_mlsd: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -421,6 +427,68 @@ fn entry_from_listing(file: &FtpFile, line: &str, full_path: &str) -> RemoteEntr
         }),
         owner: None,
     }
+}
+
+/// One line of an MLSD reply (RFC 3659), e.g.
+/// `type=file;size=12;modify=20241218015200;unix.mode=0644; a b.txt`:
+/// facts separated by `;`, then a space and the name (which may contain
+/// spaces and `;`). None for the folder itself, its parent and odd lines.
+fn parse_mlsd_line(line: &str, dir: &str) -> Option<RemoteEntry> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    let (facts, name) = line.split_once(' ')?;
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    let (mut kind, mut size, mut modified, mut mode) = (None, None, None, None);
+    for fact in facts.split(';') {
+        let Some((key, value)) = fact.split_once('=') else { continue };
+        match key.to_ascii_lowercase().as_str() {
+            "type" => kind = Some(value.to_ascii_lowercase()),
+            "size" | "sizd" => size = value.parse::<u64>().ok(),
+            "modify" => {
+                modified = value
+                    .get(..14)
+                    .and_then(|t| chrono::NaiveDateTime::parse_from_str(t, "%Y%m%d%H%M%S").ok())
+                    .map(|t| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(t, chrono::Utc))
+            }
+            "unix.mode" => mode = u32::from_str_radix(value, 8).ok(),
+            _ => {}
+        }
+    }
+    let entry_type = match kind?.as_str() {
+        "cdir" | "pdir" => return None,
+        "dir" => EntryType::Directory,
+        "file" => EntryType::File,
+        k if k == "link" || k.starts_with("os.unix=slink") => EntryType::Symlink,
+        _ => EntryType::Other,
+    };
+    let is_dir = entry_type == EntryType::Directory;
+    Some(RemoteEntry {
+        name: name.to_string(),
+        path: join_remote(dir, name),
+        entry_type,
+        size: if is_dir { None } else { size },
+        modified,
+        permissions: Some(match mode {
+            Some(m) => mode_string(m, is_dir),
+            None if is_dir => "drwxr-xr-x".to_string(),
+            None => "-rw-r--r--".to_string(),
+        }),
+        owner: None,
+    })
+}
+
+/// "drwxr-x---" from a Unix mode.
+fn mode_string(mode: u32, is_dir: bool) -> String {
+    let mut s = String::with_capacity(10);
+    s.push(if is_dir { 'd' } else { '-' });
+    for shift in [6, 3, 0] {
+        let bits = (mode >> shift) & 0o7;
+        s.push(if bits & 4 != 0 { 'r' } else { '-' });
+        s.push(if bits & 2 != 0 { 'w' } else { '-' });
+        s.push(if bits & 1 != 0 { 'x' } else { '-' });
+    }
+    s
 }
 
 /// Reader that surfaces the background transfer's final status at EOF.
@@ -577,6 +645,7 @@ impl TransferProvider for FtpProvider {
         self.tunnel_shutdown = tunnel_shutdown;
         self.session_cfg = Some(cfg);
         self.pool_disabled.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.no_mlsd.store(false, std::sync::atomic::Ordering::Relaxed);
 
         // Keep the control connection alive, and close transfer connections
         // that have been idle for POOL_IDLE_TTL. Ends when the provider is
@@ -671,14 +740,7 @@ impl TransferProvider for FtpProvider {
 
         // CWD + LIST is far more portable than "LIST <path>" (paths with
         // spaces, servers that treat the argument as a glob, …).
-        let lines = if path.is_empty() || path == "." {
-            ftp.list(None).await
-        } else if ftp.cwd(path).await.is_ok() {
-            ftp.list(None).await
-        } else {
-            ftp.list(Some(path)).await
-        }
-        .map_err(|e| ProviderError::Protocol(format!("list: {}", e)))?;
+        let in_folder = path.is_empty() || path == "." || ftp.cwd(path).await.is_ok();
 
         let resolved_path = if path.is_empty() || path == "." || !path.starts_with('/') {
             ftp.pwd()
@@ -688,15 +750,35 @@ impl TransferProvider for FtpProvider {
             path.to_string()
         };
 
+        // MLSD (RFC 3659) gives exact UTC times; LIST only minutes for recent
+        // files, in the server's time zone, which made syncs copy unchanged
+        // files again.
         let mut entries = Vec::new();
-        for line in lines {
-            if let Ok(file) = FtpFile::from_str(&line) {
-                let name = file.name().to_string();
-                if name == "." || name == ".." {
-                    continue;
+        let mut listed = false;
+        if in_folder && !self.no_mlsd.load(std::sync::atomic::Ordering::Relaxed) {
+            match ftp.mlsd(None).await {
+                Ok(lines) => {
+                    entries = lines.iter().filter_map(|l| parse_mlsd_line(l, &resolved_path)).collect();
+                    listed = true;
                 }
-                let full_path = join_remote(&resolved_path, &name);
-                entries.push(entry_from_listing(&file, &line, &full_path));
+                Err(e) => {
+                    debug!("MLSD not usable here ({}); listing with LIST", e);
+                    self.no_mlsd.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
+        if !listed {
+            let lines = if in_folder { ftp.list(None).await } else { ftp.list(Some(path)).await }
+                .map_err(|e| ProviderError::Protocol(format!("list: {}", e)))?;
+            for line in lines {
+                if let Ok(file) = FtpFile::from_str(&line) {
+                    let name = file.name().to_string();
+                    if name == "." || name == ".." {
+                        continue;
+                    }
+                    let full_path = join_remote(&resolved_path, &name);
+                    entries.push(entry_from_listing(&file, &line, &full_path));
+                }
             }
         }
 
@@ -920,6 +1002,27 @@ fn parse_ftp_permissions(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_mlsd_lines() {
+        let f = parse_mlsd_line("type=file;size=12;modify=20241218015207;unix.mode=0644; a b;c.txt", "/www").unwrap();
+        assert_eq!(f.name, "a b;c.txt");
+        assert_eq!(f.path, "/www/a b;c.txt");
+        assert_eq!(f.entry_type, EntryType::File);
+        assert_eq!(f.size, Some(12));
+        assert_eq!(f.modified.unwrap().to_rfc3339(), "2024-12-18T01:52:07+00:00");
+        assert_eq!(f.permissions.as_deref(), Some("-rw-r--r--"));
+
+        let d = parse_mlsd_line("Type=dir;Modify=20240101000000.123;UNIX.mode=750; css\r", "/").unwrap();
+        assert_eq!((d.entry_type, d.name.as_str(), d.size), (EntryType::Directory, "css", None));
+        assert_eq!(d.permissions.as_deref(), Some("drwxr-x---"));
+
+        assert!(parse_mlsd_line("type=cdir;modify=20240101000000; .", "/").is_none());
+        assert!(parse_mlsd_line("type=pdir;modify=20240101000000; ..", "/").is_none());
+        assert!(parse_mlsd_line("garbage", "/").is_none());
+        let link = parse_mlsd_line("type=OS.unix=slink:/etc;modify=20240101000000; etc", "/").unwrap();
+        assert_eq!(link.entry_type, EntryType::Symlink);
+    }
 
     #[test]
     fn recognises_a_server_at_its_connection_limit() {

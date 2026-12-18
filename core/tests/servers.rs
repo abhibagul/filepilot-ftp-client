@@ -133,6 +133,12 @@ async fn round_trip(cfg: ConnectionConfig, base: &str) {
             .find(|e| e.name == name)
             .unwrap_or_else(|| panic!("{} missing from listing {:?}", name, listing.iter().map(|e| &e.name).collect::<Vec<_>>()));
         assert_eq!(entry.size, Some(bytes.len() as u64), "listed size of {}", name);
+        // FTP listings carry exact times (MLSD), as the file's own (MDTM): with
+        // LIST's minutes, syncs copied unchanged files again.
+        if matches!(cfg.protocol, Protocol::Ftp | Protocol::Ftps) {
+            let st = p.stat(path).await.unwrap();
+            assert_eq!(entry.modified, st.modified, "listed time of {}", name);
+        }
     }
 
     // Overwrite replaces content entirely.
