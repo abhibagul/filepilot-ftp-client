@@ -521,3 +521,77 @@ async fn workflows_for_agents() {
     assert!(activity.contains("\"tool\":\"run_workflow\""));
     assert!(activity.contains("Nightly backup (test run)"));
 }
+
+/// A stand-in for the open app answering each request with the next reply.
+async fn fake_app_seq(base: &Path, answers: Vec<super::broker::Reply>) -> tokio::task::JoinHandle<Vec<super::broker::Request>> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let info = super::broker::BrokerInfo { port: listener.local_addr().unwrap().port(), token: "secret-token".into(), pid: 1 };
+    std::fs::write(super::broker::info_file(base), serde_json::to_string(&info).unwrap()).unwrap();
+    tokio::spawn(async move {
+        let mut seen = Vec::new();
+        for answer in answers {
+            let Ok(Ok((stream, _))) = tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()).await else { break };
+            let (r, mut w) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(r).read_line(&mut line).await.unwrap();
+            let env: super::broker::Envelope = serde_json::from_str(&line).unwrap();
+            seen.push(env.request);
+            let mut reply = serde_json::to_string(&answer).unwrap();
+            reply.push('\n');
+            w.write_all(reply.as_bytes()).await.unwrap();
+        }
+        seen
+    })
+}
+
+#[tokio::test]
+async fn long_waits_report_progress() {
+    let mut env = Env::new().await;
+    env.set("mcp_enabled", "true").await;
+    let saved = json!([{ "id": "wf-1", "name": "Backup", "enabled": true, "mode": "blocks", "trigger": { "type": "manual" }, "steps": [] }]);
+    env.set("ui:filepilot_workflows", &saved.to_string()).await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    env.server.notify_to(tx);
+    let run = |status: &str, steps: usize| {
+        let steps: Vec<Value> = (1..=steps).map(|i| json!({ "step": format!("Step {}", i), "status": "ok" })).collect();
+        super::broker::Reply::allow(Some(json!({ "run_id": "run-r", "status": status, "message": "Running…", "steps": steps }).to_string()))
+    };
+    let app = fake_app_seq(&env.base, vec![run("running", 1), run("running", 2), run("success", 3)]).await;
+
+    // The agent app follows progress: it may wait long, in rounds.
+    let reply = env
+        .request(
+            "tools/call",
+            json!({ "name": "run_workflow", "arguments": { "workflow": "Backup", "wait_seconds": 300 }, "_meta": { "progressToken": "tok-1" } }),
+        )
+        .await;
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("\"success\""), "{}", text);
+
+    let mut notes = Vec::new();
+    while let Ok(n) = rx.try_recv() {
+        notes.push(n);
+    }
+    assert_eq!(notes.len(), 2, "{:?}", notes);
+    assert_eq!(notes[0]["method"], "notifications/progress");
+    assert_eq!(notes[0]["params"]["progressToken"], "tok-1");
+    assert_eq!(notes[1]["params"]["progress"], 2);
+    assert!(notes[1]["params"]["message"].as_str().unwrap().contains("2 steps so far, last: Step 2"), "{:?}", notes[1]);
+
+    match &app.await.unwrap()[..] {
+        [super::broker::Request::RunWorkflow { wait_seconds: 10, .. }, super::broker::Request::WorkflowRun { run_id: Some(a), wait_seconds: 10, .. }, super::broker::Request::WorkflowRun { run_id: Some(b), .. }] => {
+            assert_eq!((a.as_str(), b.as_str()), ("run-r", "run-r"));
+        }
+        other => panic!("unexpected requests: {:?}", other),
+    }
+
+    // Without a progress token, a call never waits more than 45 s.
+    let app = fake_app_seq(&env.base, vec![run("running", 1)]).await;
+    env.call("run_workflow", json!({ "workflow": "Backup", "wait_seconds": 300 })).await;
+    match &app.await.unwrap()[..] {
+        [super::broker::Request::RunWorkflow { wait_seconds, .. }] => assert_eq!(*wait_seconds, super::workflows::WAIT_MAX),
+        other => panic!("unexpected requests: {:?}", other),
+    }
+    assert!(rx.try_recv().is_err(), "no progress without a token");
+}

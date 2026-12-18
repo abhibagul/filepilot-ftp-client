@@ -12,6 +12,7 @@
 //! only be read from or written to the folders chosen there.
 
 pub mod broker;
+mod flows;
 pub mod policy;
 mod tools;
 pub mod undo;
@@ -53,6 +54,8 @@ pub struct Server {
     session: String,
     /// Where the activity log, undo copies and the app's link file are.
     data_dir: PathBuf,
+    /// Messages to the agent besides replies (progress), when serving stdio.
+    out: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
 }
 
 impl Server {
@@ -77,7 +80,24 @@ impl Server {
             client,
             session,
             data_dir,
+            out: None,
         }
+    }
+
+    /// The workflow tools, which can run beside other calls.
+    fn flows(&self) -> flows::Flows {
+        flows::Flows {
+            pool: self.pool.clone(),
+            data_dir: self.data_dir.clone(),
+            client: self.client.clone(),
+            session: self.session.clone(),
+            out: self.out.clone(),
+        }
+    }
+
+    /// Send progress notifications to `out` (tests; `serve` sets its own).
+    pub fn notify_to(&mut self, out: tokio::sync::mpsc::UnboundedSender<Value>) {
+        self.out = Some(out);
     }
 
     fn client_name(&self) -> String {
@@ -161,16 +181,50 @@ impl Server {
             return Err((-32602, format!("Unknown tool: {}", name)));
         }
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-        let outcome = self.run_tool(name, &args).await;
-        let (text, is_error) = match outcome {
-            Ok(t) => (t, false),
-            Err(e) => (e, true),
+        let outcome = if flows::NAMES.contains(&name) {
+            self.flows().call(name, &args, progress_token(params)).await
+        } else {
+            self.run_tool(name, &args).await
         };
-        Ok(json!({
-            "content": [{ "type": "text", "text": text }],
-            "isError": is_error,
-        }))
+        Ok(tool_result(outcome))
     }
+
+    /// A call of a workflow tool, to run beside other calls: its reply, later.
+    fn slow_call(&self, line: &str) -> Option<impl std::future::Future<Output = Value> + Send + 'static> {
+        let msg: Value = serde_json::from_str(line).ok()?;
+        if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
+            return None;
+        }
+        let id = msg.get("id")?.clone();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let name = params.get("name").and_then(Value::as_str)?.to_string();
+        if !flows::NAMES.contains(&name.as_str()) {
+            return None;
+        }
+        let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let token = progress_token(&params);
+        let flows = self.flows();
+        Some(async move {
+            let outcome = flows.call(&name, &args, token).await;
+            json!({ "jsonrpc": "2.0", "id": id, "result": tool_result(outcome) })
+        })
+    }
+}
+
+/// The token an agent app gives to hear about progress (`_meta.progressToken`).
+fn progress_token(params: &Value) -> Option<Value> {
+    params.pointer("/_meta/progressToken").filter(|t| t.is_string() || t.is_number()).cloned()
+}
+
+fn tool_result(outcome: Result<String, String>) -> Value {
+    let (text, is_error) = match outcome {
+        Ok(t) => (t, false),
+        Err(e) => (e, true),
+    };
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": is_error,
+    })
 }
 
 fn error_reply(id: Value, code: i64, message: &str) -> Value {
@@ -182,19 +236,43 @@ pub async fn serve() -> anyhow::Result<()> {
     let pool = saved::open_app_db().await?;
     undo::prune(&policy::data_dir());
     let mut server = Server::new(pool);
+    // One writer, so replies and notifications never mix within a line.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let writer = tokio::spawn(async move {
+        let mut out = tokio::io::stdout();
+        while let Some(msg) = rx.recv().await {
+            let Ok(mut text) = serde_json::to_string(&msg) else { continue };
+            text.push('\n');
+            if out.write_all(text.as_bytes()).await.is_err() || out.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    server.out = Some(tx.clone());
+    // Workflow calls may wait for minutes: they run beside the others.
+    let mut slow = tokio::task::JoinSet::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut out = tokio::io::stdout();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
         }
+        while slow.try_join_next().is_some() {}
+        if let Some(call) = server.slow_call(&line) {
+            let tx = tx.clone();
+            slow.spawn(async move {
+                let _ = tx.send(call.await);
+            });
+            continue;
+        }
         if let Some(reply) = server.handle_line(&line).await {
-            let mut text = serde_json::to_string(&reply)?;
-            text.push('\n');
-            out.write_all(text.as_bytes()).await?;
-            out.flush().await?;
+            let _ = tx.send(reply);
         }
     }
+    // The agent closed: nobody waits for the rest.
+    slow.abort_all();
+    drop(tx);
+    server.out = None;
+    let _ = writer.await;
     for (_, mut c) in server.conns.drain() {
         let _ = c.disconnect().await;
     }

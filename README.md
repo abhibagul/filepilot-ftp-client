@@ -146,7 +146,7 @@ FilePilot includes a [Model Context Protocol](https://modelcontextprotocol.io) s
 
    A run started by an agent is like one you start: it uses the workflow's own settings (a workflow changes servers marked as production only if you allowed that in the workflow), it is listed with the workflow's runs, and agents can ask for a test run, which changes nothing. Workflows allowed to change production servers ask you every time, never just once per session. The approval shows which connections the workflow works on: it uses them as you set it up, whatever agents may do on them.
 
-   The agent gets the run's id at once, so you can take your time to answer: it follows the run, and can withdraw it before you answer or stop a run it started.
+   The agent gets the run's id at once, so you can take your time to answer: it follows the run, and can withdraw it before you answer or stop a run it started. Each call answers within 45 seconds; agent apps that follow MCP progress notifications can wait for a run up to 10 minutes in one call, with progress as it goes. Waiting for a workflow never holds up the agent's other calls.
 
 Every tool call, including refused ones, is listed under **Activity** on the same page. Before an agent replaces or deletes anything, FilePilot keeps a copy on your computer, so each change can be **undone** from the list for a week. Changes whose copy would be over 100 MB are refused. Settings apply right away, also to agents that are already running.
 

@@ -1,8 +1,8 @@
 //! The tools agents can call, and what each one checks first.
 
-use super::policy::{self, Access, Activity, Policy, RunAccess};
+use super::policy::{self, Access, Activity, Policy};
 use super::undo::{self, UndoPlan};
-use super::{broker, workflows, Server};
+use super::{broker, Server};
 use crate::db::connection_profiles::ConnectionProfile;
 use crate::glob::ExcludeSet;
 use crate::provider::local::LocalProvider;
@@ -247,7 +247,8 @@ inputs it takes, whether runs need the user's approval, and how its last run wen
         title: "Run a workflow",
         description: "Run one of the user's workflows in the FilePilot app (it must be open). Unless the user lets agents \
 run this workflow without asking, the run starts only once the user allows it in FilePilot. Use test_run: true to \
-see what it would do without changing anything. Waits up to wait_seconds (at most 45) for the run to finish, then \
+see what it would do without changing anything. Waits up to wait_seconds (at most 45, or 600 when your app follows \
+progress notifications) for the run to finish, then \
 returns its run_id and how it went so far: \"waiting\" (for the user), \"running\", or its result. Follow an \
 unfinished run with get_workflow_run; never start the same workflow again to wait for it.",
         writes: true,
@@ -263,7 +264,7 @@ unfinished run with get_workflow_run; never start the same workflow again to wai
                         "additionalProperties": { "type": "string" }
                     },
                     "test_run": { "type": "boolean", "description": "Say what it would do, change nothing. Default false." },
-                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": super::workflows::WAIT_MAX, "description": "Default 30" }
+                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": super::flows::WAIT_FOLLOWED_MAX, "description": "Default 30. Above 45 only when your app follows progress notifications." }
                 },
                 "required": ["workflow"],
                 "additionalProperties": false
@@ -299,7 +300,7 @@ a workflow. With wait_seconds, waits for a run that is still going on to finish.
                 "properties": {
                     "run_id": { "type": "string" },
                     "workflow": { "type": "string", "description": "Workflow name or id: its latest run" },
-                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": super::workflows::WAIT_MAX, "description": "Default 0" }
+                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": super::flows::WAIT_FOLLOWED_MAX, "description": "Default 0. Above 45 only when your app follows progress notifications." }
                 },
                 "additionalProperties": false
             })
@@ -504,13 +505,8 @@ impl Server {
     }
 
     async fn dispatch(&mut self, name: &str, args: &Value, policy: &Policy, log: &mut Activity) -> Result<String, String> {
-        match name {
-            "list_connections" => return self.list_connections(policy).await,
-            "list_workflows" => return self.list_workflows(policy).await,
-            "run_workflow" => return self.run_workflow(args, policy, log).await,
-            "get_workflow_run" => return self.get_workflow_run(args, policy, log).await,
-            "stop_workflow_run" => return self.stop_workflow_run(args, log).await,
-            _ => {}
+        if name == "list_connections" {
+            return self.list_connections(policy).await;
         }
         let tool = TOOLS.iter().find(|t| t.name == name).ok_or("Unknown tool")?;
         let profile = crate::saved::find_profile(&self.pool, arg(args, "connection")?)
@@ -596,118 +592,6 @@ impl Server {
         .unwrap_or_default())
     }
 
-    async fn list_workflows(&self, policy: &Policy) -> Result<String, String> {
-        let all = workflows::load(&self.pool).await;
-        let runs = workflows::load_runs(&self.pool).await;
-        let usable: Vec<Value> = all
-            .iter()
-            .filter(|w| w.access(policy) != RunAccess::None)
-            .map(|w| workflows::describe(w, policy, runs.get(&w.id).and_then(|l| l.first())))
-            .collect();
-        if usable.is_empty() {
-            return Ok(format!(
-                "No workflows are available to agents{}. The user can choose which ones in FilePilot under Settings → AI agents.",
-                if all.is_empty() { " (none are saved in FilePilot yet)" } else { "" }
-            ));
-        }
-        Ok(serde_json::to_string_pretty(&json!({ "workflows": usable })).unwrap_or_default())
-    }
-
-    async fn run_workflow(&self, args: &Value, policy: &Policy, log: &mut Activity) -> Result<String, String> {
-        let all = workflows::load(&self.pool).await;
-        let wf = workflows::find(&all, policy, arg(args, "workflow")?)?;
-        let test_run = args.get("test_run").and_then(Value::as_bool).unwrap_or(false);
-        log.target = Some(format!("{}{}", wf.name, if test_run { " (test run)" } else { "" }));
-        let inputs = workflows::answers(wf, args.get("inputs"))?;
-        let wait = opt_u64(args, "wait_seconds").unwrap_or(workflows::WAIT_DEFAULT).min(workflows::WAIT_MAX);
-        let run_id = workflows::new_run_id();
-        let request = broker::Request::RunWorkflow {
-            client: self.client_name(),
-            session: self.session.clone(),
-            run_id,
-            workflow_id: wf.id.clone(),
-            workflow: wf.name.clone(),
-            inputs,
-            test_run,
-            wait_seconds: wait,
-        };
-        // The app answers after `wait` even when the user has not.
-        let within = std::time::Duration::from_secs(wait + 30);
-        let reply = broker::ask_within(&self.data_dir, request, within)
-            .await
-            .map_err(|e| format!("Workflows run in the FilePilot app. {}", e))?;
-        let text = reply_text(reply)?;
-        if let Ok(run) = serde_json::from_str::<Value>(&text) {
-            log.detail = run.get("message").and_then(Value::as_str).map(str::to_string);
-            if matches!(run.get("status").and_then(Value::as_str), Some("failed")) {
-                return Err(text);
-            }
-        }
-        Ok(text)
-    }
-
-    async fn get_workflow_run(&self, args: &Value, policy: &Policy, log: &mut Activity) -> Result<String, String> {
-        let run_id = opt_arg(args, "run_id").map(str::to_string);
-        let workflow_id = match opt_arg(args, "workflow") {
-            Some(w) => {
-                let all = workflows::load(&self.pool).await;
-                let wf = workflows::find(&all, policy, w)?;
-                log.target = Some(wf.name.clone());
-                Some(wf.id.clone())
-            }
-            None => None,
-        };
-        if run_id.is_none() && workflow_id.is_none() {
-            return Err("Give run_id (from run_workflow) or workflow".into());
-        }
-        if let Some(id) = &run_id {
-            log.target = Some(id.clone());
-        }
-        let wait = opt_u64(args, "wait_seconds").unwrap_or(0).min(workflows::WAIT_MAX);
-        let request = broker::Request::WorkflowRun {
-            client: self.client_name(),
-            session: self.session.clone(),
-            run_id: run_id.clone(),
-            workflow_id: workflow_id.clone(),
-            wait_seconds: wait,
-        };
-        // The app may wait for the user, then for the window: a little more.
-        match broker::ask_within(&self.data_dir, request, std::time::Duration::from_secs(wait + 45)).await {
-            Ok(reply) => reply_text(reply),
-            // FilePilot is closed: finished runs are in its database.
-            Err(e) if e == broker::NOT_RUNNING => {
-                let runs = workflows::load_runs(&self.pool).await;
-                let run = workflows::find_run(&runs, run_id.as_deref(), workflow_id.as_deref())
-                    .ok_or_else(|| format!("No such run. {}", broker::NOT_RUNNING))?;
-                let owner = run.get("workflowId").and_then(Value::as_str).unwrap_or_default();
-                let all = workflows::load(&self.pool).await;
-                if !all.iter().any(|w| w.id == owner && w.access(policy) != RunAccess::None) {
-                    return Err("That run is of a workflow agents may not use".into());
-                }
-                Ok(serde_json::to_string_pretty(&workflows::describe_run(run)).unwrap_or_default())
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    async fn stop_workflow_run(&self, args: &Value, log: &mut Activity) -> Result<String, String> {
-        let run_id = arg(args, "run_id")?.to_string();
-        log.target = Some(run_id.clone());
-        let request = broker::Request::StopWorkflowRun {
-            client: self.client_name(),
-            session: self.session.clone(),
-            run_id,
-        };
-        let reply = broker::ask_within(&self.data_dir, request, std::time::Duration::from_secs(60))
-            .await
-            .map_err(|e| format!("Workflows run in the FilePilot app. {}", e))?;
-        let text = reply_text(reply)?;
-        if let Ok(run) = serde_json::from_str::<Value>(&text) {
-            log.detail = run.get("message").and_then(Value::as_str).map(str::to_string);
-        }
-        Ok(text)
-    }
-
     /// An open connection to `profile`, reconnecting when it dropped.
     async fn provider(&mut self, profile: &ConnectionProfile) -> Result<&dyn TransferProvider, String> {
         let alive = match self.conns.get(&profile.id) {
@@ -725,19 +609,6 @@ impl Server {
         }
         Ok(self.conns.get(&profile.id).map(|c| c.as_ref()).ok_or("Not connected")?)
     }
-}
-
-/// The app's answer about a workflow: the run (JSON), or why not.
-fn reply_text(reply: broker::Reply) -> Result<String, String> {
-    if !reply.ok {
-        return Err(reply.error.unwrap_or_else(|| "FilePilot refused".into()));
-    }
-    let value = reply.value.unwrap_or_default();
-    // Pretty, for people reading along in the agent app.
-    Ok(serde_json::from_str::<Value>(&value)
-        .ok()
-        .and_then(|v| serde_json::to_string_pretty(&v).ok())
-        .unwrap_or(value))
 }
 
 /// Whether an agent may use `profile` this way; its access when it may.
