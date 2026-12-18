@@ -96,6 +96,28 @@ async fn round_trip(cfg: ConnectionConfig, base: &str) {
         assert_eq!(get(p.as_ref(), &path, 0).await, whole, "resumed upload");
     }
 
+    // Setting the time or the permissions changes only that: the content stays
+    // (SFTP once sent size 0 along with them, emptying the file).
+    let (path, bytes) = &files[1];
+    if caps.can_set_modified {
+        let when = chrono::DateTime::parse_from_rfc3339("2024-05-06T07:08:09Z").unwrap().with_timezone(&chrono::Utc);
+        p.set_modified(path, when).await.unwrap_or_else(|e| panic!("set_modified {}: {}", path, e));
+        let st = p.stat(path).await.unwrap();
+        assert_eq!(st.modified.map(|m| m.timestamp()), Some(when.timestamp()), "modified time of {}", path);
+        assert_eq!(st.size, Some(bytes.len() as u64), "size after set_modified");
+        assert_eq!(&get(p.as_ref(), path, 0).await, bytes, "content after set_modified");
+    }
+    if caps.can_chmod {
+        p.set_permissions(path, "640").await.unwrap_or_else(|e| panic!("chmod {}: {}", path, e));
+        let st = p.stat(path).await.unwrap();
+        assert_eq!(st.size, Some(bytes.len() as u64), "size after chmod");
+        assert_eq!(&get(p.as_ref(), path, 0).await, bytes, "content after chmod");
+        // FTP listings do not report permissions reliably; SFTP does.
+        if cfg.protocol == Protocol::Sftp {
+            assert_eq!(st.permissions.as_deref(), Some("-rw-r-----"), "permissions after chmod");
+        }
+    }
+
     // Listing shows every file with its size.
     let listing = p.list_dir(&dir).await.unwrap();
     for (path, bytes) in &files {

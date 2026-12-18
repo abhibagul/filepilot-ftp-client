@@ -19,7 +19,7 @@ use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, DuplexStream, ReadBuf};
 use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
 use tracing::{debug, info, instrument, warn};
@@ -42,6 +42,14 @@ use super::{
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Idle transfer connections kept for reuse.
 const MAX_POOLED_CONNECTIONS: usize = 4;
+/// Idle transfer connections are closed after this long: many servers allow
+/// only a few connections per user, and an idle one blocks other clients (and
+/// FilePilot's own syncs) from connecting.
+const POOL_IDLE_TTL: Duration = Duration::from_secs(10);
+/// How often idle transfer connections are checked.
+const POOL_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// NOOP on the control connection every this many checks (30 s).
+const KEEPALIVE_EVERY_CHECKS: u32 = 6;
 const PIPE_BUFFER: usize = 256 * 1024;
 
 /// Enum wrapping the active FTP connection, which can be plain or secure (FTPS).
@@ -239,15 +247,42 @@ impl SessionHandle {
     }
 }
 
-type Pool = Arc<std::sync::Mutex<Vec<FtpActiveStream>>>;
+/// Idle transfer connections, with when each was last used.
+type Pool = Arc<std::sync::Mutex<Vec<(FtpActiveStream, Instant)>>>;
 
 fn release(pool: &Pool, handle: SessionHandle, healthy: bool) {
     if let SessionHandle::Owned(stream) = handle {
         if healthy {
             let mut idle = pool.lock().unwrap_or_else(|e| e.into_inner());
             if idle.len() < MAX_POOLED_CONNECTIONS {
-                idle.push(stream);
+                idle.push((stream, Instant::now()));
             }
+        }
+    }
+}
+
+/// The server refused a connection because it has too many (421, "too many
+/// users", "the maximum").
+fn too_many_connections(e: &ProviderError) -> bool {
+    let m = e.to_string().to_lowercase();
+    m.contains("421") || m.contains("too many") || m.contains("(the maximum)")
+}
+
+/// Open the main connection. A server at its connection limit is asked again
+/// a few times (about 20 s), as connections close: FilePilot's own idle
+/// transfer connections close after POOL_IDLE_TTL.
+async fn open_session_patiently(cfg: &FtpSessionConfig) -> Result<FtpActiveStream, ProviderError> {
+    let mut wait = Duration::from_secs(2);
+    let mut attempt = 1;
+    loop {
+        match open_session(cfg).await {
+            Err(e) if attempt < 5 && too_many_connections(&e) => {
+                warn!("{}: the server has too many connections ({}); trying again in {:?}", cfg.connect_host, e, wait);
+                tokio::time::sleep(wait).await;
+                wait += Duration::from_secs(2);
+                attempt += 1;
+            }
+            other => return other,
         }
     }
 }
@@ -288,7 +323,7 @@ impl FtpProvider {
             loop {
                 let candidate = self.pool.lock().unwrap_or_else(|e| e.into_inner()).pop();
                 match candidate {
-                    Some(mut s) => {
+                    Some((mut s, _)) => {
                         if s.noop().await.is_ok() {
                             return Ok(SessionHandle::Owned(s));
                         }
@@ -535,7 +570,7 @@ impl TransferProvider for FtpProvider {
             proxy: data_proxy,
         };
 
-        let active_stream = open_session(&cfg).await?;
+        let active_stream = open_session_patiently(&cfg).await?;
 
         let stream_arc = Arc::new(Mutex::new(active_stream));
         self.stream = Some(stream_arc.clone());
@@ -543,29 +578,43 @@ impl TransferProvider for FtpProvider {
         self.session_cfg = Some(cfg);
         self.pool_disabled.store(false, std::sync::atomic::Ordering::Relaxed);
 
-        // Keep the control connection (and idle transfer connections) alive.
+        // Keep the control connection alive, and close transfer connections
+        // that have been idle for POOL_IDLE_TTL. Ends when the provider is
+        // dropped or disconnected.
         let weak = Arc::downgrade(&stream_arc);
         let pool = self.pool.clone();
         tokio::spawn(async move {
             debug!("Starting FTP keep-alive loop...");
+            let mut checks = 0u32;
             loop {
-                tokio::time::sleep(Duration::from_secs(30)).await;
+                tokio::time::sleep(POOL_CHECK_INTERVAL).await;
                 let Some(stream_arc) = weak.upgrade() else { break };
-                if let Ok(mut ftp) = stream_arc.try_lock() {
-                    if let Err(e) = ftp.noop().await {
-                        debug!("FTP keep-alive NOOP terminated (connection closed): {}", e);
-                        break;
+                checks += 1;
+                if checks % KEEPALIVE_EVERY_CHECKS == 0 {
+                    if let Ok(mut ftp) = stream_arc.try_lock() {
+                        if let Err(e) = ftp.noop().await {
+                            debug!("FTP keep-alive NOOP terminated (connection closed): {}", e);
+                            break;
+                        }
                     }
                 }
                 drop(stream_arc);
-                let idle: Vec<FtpActiveStream> = std::mem::take(&mut *pool.lock().unwrap_or_else(|e| e.into_inner()));
-                let mut alive = Vec::new();
-                for mut s in idle {
-                    if s.noop().await.is_ok() {
-                        alive.push(s);
-                    }
+                let stale: Vec<FtpActiveStream> = {
+                    let mut idle = pool.lock().unwrap_or_else(|e| e.into_inner());
+                    let (keep, stale): (Vec<_>, Vec<_>) =
+                        std::mem::take(&mut *idle).into_iter().partition(|(_, since)| since.elapsed() < POOL_IDLE_TTL);
+                    *idle = keep;
+                    stale.into_iter().map(|(s, _)| s).collect()
+                };
+                for mut s in stale {
+                    let _ = s.quit().await;
                 }
-                pool.lock().unwrap_or_else(|e| e.into_inner()).extend(alive);
+            }
+            // Gone or disconnected: close what is left.
+            let left: Vec<FtpActiveStream> =
+                std::mem::take(&mut *pool.lock().unwrap_or_else(|e| e.into_inner())).into_iter().map(|(s, _)| s).collect();
+            for mut s in left {
+                let _ = s.quit().await;
             }
         });
 
@@ -574,7 +623,8 @@ impl TransferProvider for FtpProvider {
     }
 
     async fn disconnect(&mut self) -> Result<(), ProviderError> {
-        let idle: Vec<FtpActiveStream> = std::mem::take(&mut *self.pool.lock().unwrap_or_else(|e| e.into_inner()));
+        let idle: Vec<FtpActiveStream> =
+            std::mem::take(&mut *self.pool.lock().unwrap_or_else(|e| e.into_inner())).into_iter().map(|(s, _)| s).collect();
         for mut s in idle {
             let _ = s.quit().await;
         }
@@ -865,4 +915,20 @@ fn parse_ftp_permissions(line: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognises_a_server_at_its_connection_limit() {
+        let full = ProviderError::ConnectionFailed(
+            "FTP connect: Invalid response: [421] 421 5 users (the maximum) are already logged in, sorry".into(),
+        );
+        assert!(too_many_connections(&full));
+        assert!(too_many_connections(&ProviderError::ConnectionFailed("Too many connections (8) from this IP".into())));
+        assert!(!too_many_connections(&ProviderError::AuthenticationFailed("FTP login: 530 Login incorrect".into())));
+        assert!(!too_many_connections(&ProviderError::ConnectionFailed("Timed out connecting to example.com:21".into())));
+    }
 }

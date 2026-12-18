@@ -720,7 +720,9 @@ impl TransferProvider for SftpProvider {
         let mode = u32::from_str_radix(permissions, 8)
             .map_err(|e| ProviderError::Protocol(format!("invalid permissions octal: {}", e)))?;
             
-        let mut attrs = russh_sftp::protocol::FileAttributes::default();
+        // Only the permissions: FileAttributes::default() also carries size 0,
+        // owner root and times 0, and SETSTAT would apply them (emptying the file).
+        let mut attrs = russh_sftp::protocol::FileAttributes::empty();
         attrs.permissions = Some(mode);
         
         sftp.set_metadata(path, attrs)
@@ -736,9 +738,10 @@ impl TransferProvider for SftpProvider {
         modified: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), ProviderError> {
         let sftp = self.sftp()?;
-        // SFTP v3 sets access and modification time together.
+        // SFTP v3 sets access and modification time together. Only the times:
+        // FileAttributes::default() also carries size 0 (see set_permissions).
         let secs = modified.timestamp().clamp(0, u32::MAX as i64) as u32;
-        let mut attrs = russh_sftp::protocol::FileAttributes::default();
+        let mut attrs = russh_sftp::protocol::FileAttributes::empty();
         attrs.atime = Some(secs);
         attrs.mtime = Some(secs);
         sftp.set_metadata(path, attrs)

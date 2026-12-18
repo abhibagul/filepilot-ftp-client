@@ -207,7 +207,8 @@ async function serverTests(key) {
     assert(sameList(top, ['note.txt', 'renamed.txt', 'site']), `On the server: ${top.join(', ')}`);
     const note = await app('fp', 'readText', [id, `${base}/note.txt`]);
     assert(note === `${label} files wrote this`, `note.txt says “${note}”`);
-    assert(readFileSync(join(down, 'site', 'css', 'site.css'), 'utf8') === 'h1 { color: green }\n', 'site.css came back different');
+    const back = readFileSync(join(down, 'site', 'css', 'site.css'), 'utf8');
+    assert(back === 'h1 { color: green }\n', `site.css came back as ${JSON.stringify(back)} (${back.length} bytes)`);
 
     await run(workflow(`${label} delete`, [step('delete', { target: at(id, `${base}/renamed.txt`) })]));
     assert(!(await exists(id, `${base}/renamed.txt`)), 'renamed.txt is still there');
