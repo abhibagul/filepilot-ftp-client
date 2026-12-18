@@ -9,7 +9,9 @@
 //! * allow a change on a connection set to "Ask me";
 //! * let an agent session open connections whose saved passwords are
 //!   protected by the master password (the app then sends those passwords,
-//!   and only for connections agents may use).
+//!   and only for connections agents may use);
+//! * run a workflow (asking first unless the user lets agents run it without
+//!   asking), and tell how a run went. Workflows run in the app.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -46,6 +48,26 @@ pub enum Request {
     },
     /// The saved secret with this keychain id, decrypted.
     Secret { client: String, session: String, credential_id: String },
+    /// Run a workflow; the reply's value is the run (JSON), when it ended or
+    /// after `wait_seconds`, whichever is first.
+    RunWorkflow {
+        client: String,
+        session: String,
+        workflow_id: String,
+        workflow: String,
+        inputs: std::collections::HashMap<String, String>,
+        test_run: bool,
+        wait_seconds: u64,
+    },
+    /// A run (JSON) by id, or a workflow's latest one, after waiting up to
+    /// `wait_seconds` for it to end.
+    WorkflowRun {
+        client: String,
+        session: String,
+        run_id: Option<String>,
+        workflow_id: Option<String>,
+        wait_seconds: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +99,11 @@ pub const NOT_RUNNING: &str = "FilePilot is not open. Ask the user to open the F
 /// Ask the open app. `Err` when it cannot be reached (not open) or does not
 /// answer in time.
 pub async fn ask(data_dir: &Path, request: Request) -> Result<Reply, String> {
+    ask_within(data_dir, request, ANSWER_TIMEOUT).await
+}
+
+/// [`ask`], for requests that may take up to `timeout` in the app.
+pub async fn ask_within(data_dir: &Path, request: Request, timeout: Duration) -> Result<Reply, String> {
     let text = std::fs::read_to_string(info_file(data_dir)).map_err(|_| NOT_RUNNING.to_string())?;
     let info: BrokerInfo = serde_json::from_str(&text).map_err(|_| NOT_RUNNING.to_string())?;
     let stream = tokio::time::timeout(
@@ -95,7 +122,7 @@ pub async fn ask(data_dir: &Path, request: Request) -> Result<Reply, String> {
     let mut reader = BufReader::new(read).take(MAX_MESSAGE as u64);
     let mut answer = String::new();
     // A little longer than the app waits, so its own "no answer" arrives first.
-    match tokio::time::timeout(ANSWER_TIMEOUT + Duration::from_secs(10), reader.read_line(&mut answer)).await {
+    match tokio::time::timeout(timeout + Duration::from_secs(10), reader.read_line(&mut answer)).await {
         Err(_) => Err("No answer from FilePilot in time".into()),
         Ok(Err(e)) => Err(format!("Asking FilePilot failed: {}", e)),
         Ok(Ok(0)) => Err("FilePilot closed the request".into()),

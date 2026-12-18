@@ -24,7 +24,7 @@ On Windows, a "Windows protected your PC" message can appear because the install
 * **High-Performance Transfer Queue:** Fully async, multi-threaded transfer scheduling, queuing, and background workers written in Rust.
 * **Modern GUI:** Clean, responsive dual-pane interface built with React, TypeScript, Vite, and Tailwind CSS.
 * **Enterprise Profile Sync:** Seamless synchronization with corporate Vault microservices (`filepilot-enterprise-vault`) to fetch Connection Profiles securely over the intranet.
-* **AI agents (MCP):** Claude Code, Claude Desktop, Cursor and other agents can browse, read and move files on the connections you allow, read-only unless you say otherwise. See [AI agents](#-ai-agents-mcp).
+* **AI agents (MCP):** Claude Code, Claude Desktop, Cursor and other agents can browse, read and move files on the connections you allow, read-only unless you say otherwise, and run the workflows you choose. See [AI agents](#-ai-agents-mcp).
 * **Command Line Interface (CLI):** `filepilot-cli` lists, downloads, uploads, moves and deletes files using the profiles saved in the app (same keychain entries and known hosts), for scripts and headless use.
 * **Security & Encryption:** Local configuration and credentials stored with hardware-backed encryption using standard system keychains.
 * **Plugins, isolated:** Plugins add connection types and panels from a GitHub-hosted catalogue. Each runs in its own worker with no access to saved connections, passwords or the app; internet access is a permission shown before installing. A strict content security policy protects the window.
@@ -139,6 +139,12 @@ FilePilot includes a [Model Context Protocol](https://modelcontextprotocol.io) s
 
    Changes are only allowed one connection at a time, and never on connections marked as production. Optionally keep agents inside one folder of a connection (*Only inside*): paths outside it, `..` included, are refused.
 4. Add the **local folders** agents may download into and upload from. Paths elsewhere on your computer are refused.
+5. Choose which **workflows** agents may run, while FilePilot is open:
+   * **Ask me** (the default): each run waits until you allow it in FilePilot, which shows the workflow and the agent's answers to its inputs.
+   * **Run without asking**: the agent starts it when it needs to.
+   * **Hidden**: agents do not see it.
+
+   A run started by an agent is like one you start: it uses the workflow's own settings (a workflow changes servers marked as production only if you allowed that in the workflow), it is listed with the workflow's runs, and agents can ask for a test run, which changes nothing. Workflows allowed to change production servers ask you every time, never just once per session.
 
 Every tool call, including refused ones, is listed under **Activity** on the same page. Before an agent replaces or deletes anything, FilePilot keeps a copy on your computer, so each change can be **undone** from the list for a week. Changes whose copy would be over 100 MB are refused. Settings apply right away, also to agents that are already running.
 

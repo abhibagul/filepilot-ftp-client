@@ -1,14 +1,19 @@
 //! The app's end of the link with agents' FilePilot processes (see
 //! `filepilot_core::mcp::broker`): it asks the user to allow changes on
-//! "ask me" connections, and gives agent sessions the user allowed the saved
-//! passwords of connections agents may use.
+//! "ask me" connections, gives agent sessions the user allowed the saved
+//! passwords of connections agents may use, and runs workflows for agents
+//! (the window has the workflow engine: see src/lib/workflows/agentBridge.ts).
 
 use crate::state::AppState;
 use filepilot_core::mcp::broker::{self, BrokerInfo, Envelope, Reply, Request};
 use filepilot_core::mcp::policy::{self, Access, Policy};
+use filepilot_core::mcp::policy::RunAccess;
+use filepilot_core::mcp::workflows;
 use serde::Serialize;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, Mutex};
@@ -24,12 +29,27 @@ pub enum Answer {
 #[derive(Debug, Clone, Serialize)]
 pub struct Question {
     pub id: String,
-    /// "change" or "secrets".
+    /// "change", "secrets" or "workflow".
     pub kind: &'static str,
     pub client: String,
+    /// The connection, or for "workflow" the workflow's name.
     pub connection: String,
     pub tool: Option<String>,
     pub target: Option<String>,
+    /// "workflow": what it is asked to run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<WorkflowQuestion>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowQuestion {
+    pub id: String,
+    pub description: Option<String>,
+    pub test_run: bool,
+    pub inputs: HashMap<String, String>,
+    /// It may change production servers: asked every time.
+    pub production: bool,
 }
 
 #[derive(Default)]
@@ -42,6 +62,10 @@ pub struct Broker {
     allowed_secrets: Mutex<HashSet<String>>,
     /// Sessions the user refused them to (not asked again).
     denied_secrets: Mutex<HashSet<String>>,
+    /// (session, workflow id): runs allowed for the rest of the session.
+    allowed_workflows: Mutex<HashSet<(String, String)>>,
+    /// Requests the window is working on, by id.
+    window_waits: Mutex<HashMap<String, oneshot::Sender<Value>>>,
 }
 
 impl Broker {
@@ -50,6 +74,38 @@ impl Broker {
         match self.pending.lock().await.remove(id) {
             Some(tx) => tx.send(answer).is_ok(),
             None => false,
+        }
+    }
+
+    /// The window's reply to a request it was sent (`mcp_workflow_reply`).
+    pub async fn window_reply(&self, id: &str, reply: Value) -> bool {
+        match self.window_waits.lock().await.remove(id) {
+            Some(tx) => tx.send(reply).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Ask the window to do something with workflows; its reply
+    /// (`{ ok, run?, error? }`).
+    async fn ask_window(&self, app: &AppHandle, mut request: Value, timeout: Duration) -> Result<Value, String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        request["id"] = json!(id);
+        let (tx, rx) = oneshot::channel();
+        self.window_waits.lock().await.insert(id.clone(), tx);
+        let sent = app.emit("mcp-workflow", &request);
+        let reply = match sent {
+            Err(e) => Err(e.to_string()),
+            Ok(()) => match tokio::time::timeout(timeout, rx).await {
+                Ok(Ok(v)) => Ok(v),
+                _ => Err("FilePilot's window did not answer in time; it may still be starting".to_string()),
+            },
+        };
+        self.window_waits.lock().await.remove(&id);
+        let reply = reply?;
+        if reply.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(reply)
+        } else {
+            Err(reply.get("error").and_then(Value::as_str).unwrap_or("FilePilot could not do it").to_string())
         }
     }
 
@@ -185,6 +241,7 @@ async fn handle(app: &AppHandle, broker: &Broker, request: Request) -> Reply {
                 connection,
                 tool: Some(tool),
                 target: Some(target),
+                workflow: None,
             };
             match broker.ask_user(app, question).await {
                 Answer::Once => Reply::allow(None),
@@ -213,6 +270,7 @@ async fn handle(app: &AppHandle, broker: &Broker, request: Request) -> Reply {
                     connection: profile.name.clone(),
                     tool: None,
                     target: None,
+                    workflow: None,
                 };
                 match broker.ask_user(app, question).await {
                     Answer::Deny => {
@@ -232,6 +290,95 @@ async fn handle(app: &AppHandle, broker: &Broker, request: Request) -> Reply {
                 ),
                 Err(e) => Reply::deny(e),
             }
+        }
+        Request::RunWorkflow { client, session, workflow_id, workflow: _, inputs, test_run, wait_seconds } => {
+            // The agent's process checked this too; the app has the final say.
+            let all = workflows::load(&pool).await;
+            let Some(wf) = all.iter().find(|w| w.id == workflow_id) else {
+                return Reply::deny("This workflow no longer exists");
+            };
+            let access = wf.access(&policy);
+            if access == RunAccess::None {
+                return Reply::deny(format!("Agents may not run '{}'", wf.name));
+            }
+            let key = (session, wf.id.clone());
+            let allowed = access == RunAccess::Run || (!wf.allow_production && broker.allowed_workflows.lock().await.contains(&key));
+            if !allowed {
+                let question = Question {
+                    id: String::new(),
+                    kind: "workflow",
+                    client: client.clone(),
+                    connection: wf.name.clone(),
+                    tool: None,
+                    target: None,
+                    workflow: Some(WorkflowQuestion {
+                        id: wf.id.clone(),
+                        description: wf.description.clone(),
+                        test_run,
+                        inputs: inputs.clone(),
+                        production: wf.allow_production,
+                    }),
+                };
+                match broker.ask_user(app, question).await {
+                    Answer::Once => {}
+                    // Never for the session when it may change production servers.
+                    Answer::Session if !wf.allow_production => {
+                        broker.allowed_workflows.lock().await.insert(key);
+                    }
+                    Answer::Session => {}
+                    Answer::Deny => return Reply::deny("The user did not allow this run"),
+                }
+            }
+            let wait = wait_seconds.min(workflows::WAIT_MAX);
+            let request = json!({
+                "action": "run",
+                "workflowId": wf.id,
+                "inputs": inputs,
+                "testRun": test_run,
+                "waitMs": wait * 1000,
+                "client": client,
+            });
+            run_reply(broker.ask_window(app, request, Duration::from_secs(wait + 20)).await)
+        }
+        Request::WorkflowRun { client: _, session: _, run_id, workflow_id, wait_seconds } => {
+            let wait = wait_seconds.min(workflows::WAIT_MAX);
+            let request = json!({
+                "action": "get",
+                "runId": run_id,
+                "workflowId": workflow_id,
+                "waitMs": wait * 1000,
+            });
+            let reply = broker.ask_window(app, request, Duration::from_secs(wait + 20)).await;
+            // Only runs of workflows agents may see.
+            if let Ok(r) = &reply {
+                let owner = r.pointer("/run/workflowId").and_then(Value::as_str).unwrap_or_default();
+                let all = workflows::load(&pool).await;
+                if !all.iter().any(|w| w.id == owner && w.access(&policy) != RunAccess::None) {
+                    return Reply::deny("That run is of a workflow agents may not use");
+                }
+            }
+            run_reply(reply)
+        }
+    }
+}
+
+/// The run the window sent, as agents read it.
+fn run_reply(reply: Result<Value, String>) -> Reply {
+    match reply {
+        Err(e) => Reply::deny(e),
+        Ok(r) => {
+            let mut run = workflows::describe_run(r.get("run").unwrap_or(&Value::Null));
+            let mut text = run.to_string();
+            // Within one broker message, escaped as it is there: the log goes
+            // first, then the details.
+            for field in ["log", "steps"] {
+                if text.len() <= broker::MAX_MESSAGE / 2 {
+                    break;
+                }
+                run[field] = json!("(left out: too long; see the run in FilePilot)");
+                text = run.to_string();
+            }
+            Reply::allow(Some(text))
         }
     }
 }

@@ -17,6 +17,33 @@ pub const KEY_ACCESS: &str = "mcp_access";
 pub const KEY_FOLDERS: &str = "mcp_folders";
 /// Per connection: the remote folder agents are kept inside.
 pub const KEY_ROOTS: &str = "mcp_roots";
+/// Per workflow: whether agents may run it ([`RunAccess`]).
+pub const KEY_WORKFLOWS: &str = "mcp_workflows";
+/// For workflows without their own choice: "ask" (default) or "none".
+pub const KEY_WORKFLOWS_DEFAULT: &str = "mcp_workflows_default";
+
+/// What an agent may do with one workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunAccess {
+    /// Hidden from agents.
+    None,
+    /// Listed; each run waits until the user allows it in the app.
+    Ask,
+    /// Listed and run without asking.
+    Run,
+}
+
+impl RunAccess {
+    fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "none" => Some(Self::None),
+            "ask" => Some(Self::Ask),
+            "run" => Some(Self::Run),
+            _ => None,
+        }
+    }
+}
 
 /// What an agent may do on one connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +82,9 @@ pub struct Policy {
     pub folders: Vec<PathBuf>,
     /// Per connection id: the remote folder agents are kept inside.
     pub roots: HashMap<String, String>,
+    /// For workflows without their own choice. Never `Run`.
+    pub workflow_default: RunAccess,
+    pub workflows: HashMap<String, RunAccess>,
 }
 
 async fn setting(pool: &SqlitePool, key: &str) -> Option<String> {
@@ -97,12 +127,37 @@ impl Policy {
             .into_iter()
             .filter(|(_, r)| !r.trim().is_empty())
             .collect();
+        let workflow_default = match setting(pool, KEY_WORKFLOWS_DEFAULT).await.as_deref().and_then(RunAccess::parse) {
+            Some(RunAccess::None) => RunAccess::None,
+            // Running without asking is only ever given per workflow.
+            _ => RunAccess::Ask,
+        };
+        let workflows = setting(pool, KEY_WORKFLOWS)
+            .await
+            .and_then(|v| serde_json::from_str::<HashMap<String, String>>(&v).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(id, a)| RunAccess::parse(&a).map(|a| (id, a)))
+            .collect();
         Self {
             enabled,
             default_access,
             access,
             folders,
             roots,
+            workflow_default,
+            workflows,
+        }
+    }
+
+    /// What agents may do with a workflow. One that may change production
+    /// servers is never run without asking.
+    pub fn workflow_access(&self, id: &str, may_change_production: bool) -> RunAccess {
+        let chosen = self.workflows.get(id).copied().unwrap_or(self.workflow_default);
+        if chosen == RunAccess::Run && may_change_production {
+            RunAccess::Ask
+        } else {
+            chosen
         }
     }
 
@@ -435,6 +490,8 @@ mod tests {
             access: HashMap::new(),
             folders: vec![],
             roots: HashMap::new(),
+            workflow_default: RunAccess::Ask,
+            workflows: HashMap::new(),
         };
         assert_eq!(policy.access_for(&p), Access::Read);
         policy.access.insert("p1".into(), Access::Write);
@@ -447,5 +504,26 @@ mod tests {
         assert_eq!(policy.access_for(&p), Access::Read);
         policy.access.insert("p1".into(), Access::None);
         assert_eq!(policy.access_for(&p), Access::None);
+    }
+
+    #[test]
+    fn production_workflows_always_ask() {
+        let mut policy = Policy {
+            enabled: true,
+            default_access: Access::Read,
+            access: HashMap::new(),
+            folders: vec![],
+            roots: HashMap::new(),
+            workflow_default: RunAccess::Ask,
+            workflows: HashMap::new(),
+        };
+        assert_eq!(policy.workflow_access("w1", false), RunAccess::Ask);
+        policy.workflows.insert("w1".into(), RunAccess::Run);
+        assert_eq!(policy.workflow_access("w1", false), RunAccess::Run);
+        assert_eq!(policy.workflow_access("w1", true), RunAccess::Ask);
+        policy.workflows.insert("w1".into(), RunAccess::None);
+        assert_eq!(policy.workflow_access("w1", true), RunAccess::None);
+        policy.workflow_default = RunAccess::None;
+        assert_eq!(policy.workflow_access("w2", false), RunAccess::None);
     }
 }

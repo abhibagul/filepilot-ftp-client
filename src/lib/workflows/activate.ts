@@ -11,6 +11,7 @@ import { useWorkflowStore, startWorkflows } from '../../stores/workflowStore';
 import { useAlertStore } from '../../stores/alertStore';
 import { DEFAULT_MACROS } from '../../components/layout/ssh/terminalHelpers';
 import { migrateToWorkflows, type SshMacro } from './migrate';
+import { startAgentBridge } from './agentBridge';
 
 export const MOVED_KEY = 'filepilot_workflows_moved' as const;
 
@@ -33,6 +34,8 @@ export async function activateWorkflows(): Promise<void> {
   activated = true;
   // Loads the saved workflows too.
   startWorkflows();
+  // AI agents may run them (Settings → AI agents).
+  startAgentBridge();
   if (localStorage.getItem(MOVED_KEY)) return;
 
   try {

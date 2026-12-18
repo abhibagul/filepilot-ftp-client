@@ -49,6 +49,8 @@ export interface RunRequest {
   triggerLabel?: string;
   /** A person started it (questions may be asked). */
   interactive?: boolean;
+  /** The run's id, when the caller needs it before the run ends. */
+  runId?: string;
 }
 
 interface WorkflowState {
@@ -171,6 +173,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         event: request.event ?? null,
         triggerLabel: request.triggerLabel,
         interactive: request.interactive,
+        runId: request.runId,
         signal: controller.signal,
         onUpdate: setLive,
         getWorkflow: (other) => get().workflows.find((w) => w.id === other),

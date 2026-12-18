@@ -37,6 +37,8 @@ export interface EngineOptions {
   isProductionPlace?: (where: string) => boolean;
   /** Runs inside "Run another workflow" (stops loops). */
   depth?: number;
+  /** The run's id, when the caller needs it before the run ends. */
+  runId?: string;
 }
 
 const ORDER: StepStatus[] = ['skipped', 'ok', 'stopped', 'problems', 'failed'];
@@ -79,6 +81,8 @@ function defaultIsProduction(where: string): boolean {
 
 const time = (d: Date) => d.toTimeString().slice(0, 8);
 
+export const newRunId = (at = new Date()) => `run-${at.getTime()}-${Math.random().toString(36).slice(2, 8)}`;
+
 export async function runWorkflow(wf: Workflow, opts: EngineOptions = {}): Promise<WorkflowRun> {
   const now = opts.now ?? (() => new Date());
   const testRun = !!opts.testRun;
@@ -90,7 +94,7 @@ export async function runWorkflow(wf: Workflow, opts: EngineOptions = {}): Promi
   const names = makeNames(opts.getWorkflow);
 
   const run: WorkflowRun = {
-    id: `run-${now().getTime()}-${Math.random().toString(36).slice(2, 8)}`,
+    id: opts.runId ?? newRunId(now()),
     workflowId: wf.id,
     workflowName: wf.name,
     trigger: opts.triggerLabel ?? 'By hand',
@@ -115,6 +119,7 @@ export async function runWorkflow(wf: Workflow, opts: EngineOptions = {}): Promi
   };
 
   log(`${testRun ? 'Test run of' : 'Running'} “${wf.name}” (${run.trigger})`);
+  update();
 
   const runSteps = async (steps: Step[] | undefined, vars: Record<string, unknown>, into?: StepResult[]): Promise<StepsOutcome> => {
     // The top level fills the run's own list, so it shows as it goes.
@@ -180,7 +185,7 @@ export async function runWorkflow(wf: Workflow, opts: EngineOptions = {}): Promi
           if (depth >= 5) throw new Error('Workflows run each other too deeply (more than 5 levels)');
           const other = opts.getWorkflow?.(id);
           if (!other) throw new Error('That workflow was deleted');
-          const nested = await runWorkflow(other, { ...opts, depth: depth + 1, onUpdate: undefined, triggerLabel: `From “${wf.name}”` });
+          const nested = await runWorkflow(other, { ...opts, depth: depth + 1, onUpdate: undefined, runId: undefined, triggerLabel: `From “${wf.name}”` });
           nested.log.forEach((l) => log(`  ${l.replace(/^\[[\d:]+\] /, '')}`));
           return nested;
         },

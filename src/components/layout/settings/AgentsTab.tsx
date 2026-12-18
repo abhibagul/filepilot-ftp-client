@@ -13,11 +13,13 @@ import {
   ShieldAlert,
   Undo2,
   Trash2,
+  Workflow as WorkflowIcon,
   X,
   XCircle,
 } from 'lucide-react';
 import { getSetting, isMasterPasswordSet, saveSetting } from '../../../lib/tauri-api';
 import { useConnectionStore } from '../../../stores/connectionStore';
+import { useWorkflowStore } from '../../../stores/workflowStore';
 import { useToastStore } from '../../../stores/toastStore';
 import { useModalStore } from '../../../stores/modalStore';
 import { isProduction } from '../../../lib/connectionMeta';
@@ -30,6 +32,11 @@ const KEY_DEFAULT = 'mcp_default_access';
 const KEY_ACCESS = 'mcp_access';
 const KEY_FOLDERS = 'mcp_folders';
 const KEY_ROOTS = 'mcp_roots';
+const KEY_WORKFLOWS = 'mcp_workflows';
+const KEY_WORKFLOWS_DEFAULT = 'mcp_workflows_default';
+
+/** What agents may do with a workflow. */
+type RunAccess = 'none' | 'ask' | 'run';
 
 type Access = 'none' | 'read' | 'ask' | 'write';
 type Choice = Access | 'default';
@@ -87,6 +94,9 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   rename: ['Renamed', 'rename'],
   delete: ['Deleted', 'delete'],
   undo: ['Undid', 'undo'],
+  list_workflows: ['Listed workflows', 'list workflows'],
+  run_workflow: ['Ran workflow', 'run workflow'],
+  get_workflow_run: ['Checked a workflow run', 'check a workflow run'],
 };
 
 const toolLabel = (tool: string, ok: boolean) => {
@@ -94,7 +104,7 @@ const toolLabel = (tool: string, ok: boolean) => {
   return ok ? done : `Could not ${tried}`;
 };
 
-const WRITE_TOOLS = new Set(['upload', 'write_text_file', 'create_folder', 'rename', 'delete']);
+const WRITE_TOOLS = new Set(['upload', 'write_text_file', 'create_folder', 'rename', 'delete', 'run_workflow']);
 
 const toast = (msg: string, kind: 'success' | 'error' | 'info' = 'info') => useToastStore.getState().addToast(msg, kind);
 
@@ -118,12 +128,15 @@ function timeAgo(iso: string): string {
 /** Settings → AI agents: let agent apps use FilePilot through its MCP server. */
 export function AgentsTab() {
   const profiles = useConnectionStore((s) => s.profiles);
+  const workflows = useWorkflowStore((s) => s.workflows);
   const [loaded, setLoaded] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [defaultAccess, setDefaultAccess] = useState<'none' | 'read'>('read');
   const [access, setAccess] = useState<Record<string, Access>>({});
   const [folders, setFolders] = useState<string[]>([]);
   const [roots, setRoots] = useState<Record<string, string>>({});
+  const [workflowDefault, setWorkflowDefault] = useState<'ask' | 'none'>('ask');
+  const [workflowAccess, setWorkflowAccess] = useState<Record<string, RunAccess>>({});
   const [undoing, setUndoing] = useState<string | null>(null);
   const [command, setCommand] = useState<McpCommand | null>(null);
   const [apps, setApps] = useState<AgentApp[]>([]);
@@ -141,13 +154,17 @@ export function AgentsTab() {
 
   useEffect(() => {
     (async () => {
-      const [en, def, acc, fol, rts] = await Promise.all([
+      const [en, def, acc, fol, rts, wdef, wacc] = await Promise.all([
         getSetting(KEY_ENABLED).catch(() => null),
         getSetting(KEY_DEFAULT).catch(() => null),
         getSetting(KEY_ACCESS).catch(() => null),
         getSetting(KEY_FOLDERS).catch(() => null),
         getSetting(KEY_ROOTS).catch(() => null),
+        getSetting(KEY_WORKFLOWS_DEFAULT).catch(() => null),
+        getSetting(KEY_WORKFLOWS).catch(() => null),
       ]);
+      setWorkflowDefault(wdef === 'none' ? 'none' : 'ask');
+      setWorkflowAccess(parseJson(wacc, {}));
       setRoots(parseJson(rts, {}));
       setEnabled(en === 'true');
       setDefaultAccess(def === 'none' ? 'none' : 'read');
@@ -184,6 +201,17 @@ export function AgentsTab() {
     else next[id] = choice;
     setAccess(next);
     save(KEY_ACCESS, JSON.stringify(next));
+  };
+  const changeWorkflowDefault = (v: 'ask' | 'none') => {
+    setWorkflowDefault(v);
+    save(KEY_WORKFLOWS_DEFAULT, v);
+  };
+  const changeWorkflowAccess = (id: string, choice: RunAccess | 'default') => {
+    const next = { ...workflowAccess };
+    if (choice === 'default') delete next[id];
+    else next[id] = choice;
+    setWorkflowAccess(next);
+    save(KEY_WORKFLOWS, JSON.stringify(next));
   };
   const changeFolders = (next: string[]) => {
     setFolders(next);
@@ -273,6 +301,10 @@ export function AgentsTab() {
     return (a === 'write' || a === 'ask') && production ? 'read' : a;
   };
   const usable = sorted.filter((p) => effective(p.id, isProduction(p)) !== 'none').length;
+  const sortedWorkflows = useMemo(
+    () => [...workflows].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
+    [workflows],
+  );
 
   if (!loaded) {
     return (
@@ -485,6 +517,83 @@ export function AgentsTab() {
                       />
                     </label>
                   )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </SettingsSection>
+
+        {/* Workflows */}
+        <SettingsSection
+          title="Workflows"
+          description="Agents can run your workflows in FilePilot while it is open. Runs work as when you start them, test runs included. Workflows allowed to change production servers always ask."
+        >
+          <div className={settingsCard}>
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-text-primary">New and unlisted workflows</div>
+                <div className="text-[11px] text-text-muted">Running without asking is only ever chosen one workflow at a time.</div>
+              </div>
+              <div className="w-40 shrink-0">
+                <Select
+                  aria-label="Agent access for workflows without their own choice"
+                  size="sm"
+                  value={workflowDefault}
+                  onChange={changeWorkflowDefault}
+                  options={[
+                    { value: 'ask', label: 'Ask me', description: 'You allow each run in FilePilot' },
+                    { value: 'none', label: 'Hidden' },
+                  ]}
+                />
+              </div>
+            </div>
+          </div>
+          {sortedWorkflows.length === 0 ? (
+            <p className="text-[11px] text-text-muted px-1">No workflows yet.</p>
+          ) : (
+            <div className={`${settingsCard} !space-y-0 divide-y divide-border !p-0`}>
+              {sortedWorkflows.map((wf) => {
+                const production = !!wf.allowProduction;
+                const own = workflowAccess[wf.id];
+                // Production stays "ask" whatever was chosen before it was allowed.
+                const choice: RunAccess | 'default' = production && own === 'run' ? 'ask' : (own ?? 'default');
+                return (
+                  <div key={wf.id} className="flex items-center gap-3 px-4 py-2.5">
+                    <WorkflowIcon size={13} className="text-text-muted shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-text-primary">
+                        <span className="truncate">{wf.name}</span>
+                        {production && (
+                          <span
+                            className="shrink-0 inline-flex items-center gap-0.5 px-1 rounded text-[10px] font-bold text-accent-red bg-accent-red/10"
+                            title="May change servers marked as production"
+                          >
+                            <ShieldAlert size={9} /> PROD
+                          </span>
+                        )}
+                      </div>
+                      {wf.description && <div className="text-[11px] text-text-muted truncate">{wf.description}</div>}
+                    </div>
+                    <div className="w-40 shrink-0">
+                      <Select<RunAccess | 'default'>
+                        aria-label={`Agent access to the workflow ${wf.name}`}
+                        size="sm"
+                        value={choice}
+                        onChange={(v) => changeWorkflowAccess(wf.id, v)}
+                        options={[
+                          { value: 'default', label: `Default (${workflowDefault === 'ask' ? 'ask me' : 'hidden'})` },
+                          { value: 'none', label: 'Hidden' },
+                          { value: 'ask', label: 'Ask me', description: 'You allow each run in FilePilot' },
+                          {
+                            value: 'run',
+                            label: 'Run without asking',
+                            description: production ? 'Not for workflows that change production servers' : 'Agents start it when they need to',
+                            disabled: production,
+                          },
+                        ]}
+                      />
+                    </div>
                   </div>
                 );
               })}

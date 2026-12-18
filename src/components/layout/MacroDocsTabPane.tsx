@@ -296,6 +296,15 @@ export function MacroDocsTabPane() {
                 notification.
               </P>
             </div>
+            <div className={card}>
+              <h3 className="text-xs font-bold text-text-primary">Run by AI agents</h3>
+              <P>
+                AI agents connected to FilePilot (Settings → AI agents) can list your workflows and run them while FilePilot is open. By
+                default you allow each run when the agent asks, seeing the workflow and the agent’s answers to its questions; you can let
+                an agent run a workflow without asking, or hide it. Their runs work like yours, test runs included, and are listed with
+                the workflow’s other runs. A workflow allowed to change production servers always asks first.
+              </P>
+            </div>
           </Section>
 
           <Section id="code" title="Writing code (fp)">

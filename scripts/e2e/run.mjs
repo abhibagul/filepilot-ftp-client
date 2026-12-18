@@ -465,6 +465,110 @@ async function wordpressTests(pluginDir) {
   });
 }
 
+// ── AI agents: the MCP server runs workflows in the app ───────────────────
+
+/** `filepilot mcp`, as an agent app starts it, with the same data folder. */
+function startMcp() {
+  const child = spawn(APP, ['mcp'], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
+  const waiting = new Map();
+  let buffer = '';
+  let next = 1;
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk;
+    for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
+      const line = buffer.slice(0, i).trim();
+      buffer = buffer.slice(i + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      waiting.get(msg.id)?.(msg);
+      waiting.delete(msg.id);
+    }
+  });
+  const request = (method, params) =>
+    new Promise((resolve) => {
+      const id = next++;
+      waiting.set(id, resolve);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  /** A tool call: { failed, text }. */
+  const call = async (name, args) => {
+    const r = await request('tools/call', { name, arguments: args });
+    return { failed: !!r.result?.isError || !!r.error, text: r.result?.content?.[0]?.text ?? JSON.stringify(r.error) };
+  };
+  return { request, call, close: () => child.kill() };
+}
+
+/** The next question an agent asks the user in the app. */
+async function nextAgentQuestion(seconds = 30) {
+  const deadline = Date.now() + seconds * 1000;
+  for (;;) {
+    const [q] = await app('agentQuestions');
+    if (q) return q;
+    if (Date.now() > deadline) throw new Error('No question from the agent appeared in FilePilot');
+    await sleep(300);
+  }
+}
+
+async function agentTests() {
+  await test('AI agents: list and run workflows over MCP, with approvals', async () => {
+    const out = join(local, 'agent');
+    mkdirSync(out, { recursive: true });
+    const note = workflow('Agent note', [step('write-text', { file: at('local', join(out, 'note.txt')), text: 'Hello {input.who}' })], {
+      inputs: [{ key: 'who', label: 'Who?', type: 'text', default: 'nobody' }],
+    });
+    const asks = workflow('Agent asks', [step('write-text', { file: at('local', join(out, 'asked.txt')), text: 'allowed' })]);
+    const hidden = workflow('Agent hidden', [step('write-text', { file: at('local', join(out, 'hidden.txt')), text: 'x' })]);
+    const all = [note, asks, hidden];
+    for (const wf of all) await app('saveWorkflow', wf);
+    await app('setSetting', 'mcp_enabled', 'true');
+    await app('setSetting', 'mcp_workflows', JSON.stringify({ [note.id]: 'run', [hidden.id]: 'none' }));
+    // The window copies workflows to the database shortly after saving them.
+    await sleep(1500);
+    await app('agentQuestions');
+
+    const mcp = startMcp();
+    try {
+      await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e-agent', version: '1' } });
+      const list = await mcp.call('list_workflows', {});
+      assert(!list.failed, list.text);
+      const listed = JSON.parse(list.text).workflows.map((w) => w.name);
+      assert(listed.includes('Agent note') && listed.includes('Agent asks') && !listed.includes('Agent hidden'), `Listed: ${listed.join(', ')}`);
+
+      // "Run without asking": runs in the app, with the agent's answer.
+      const ran = await mcp.call('run_workflow', { workflow: 'agent note', inputs: { who: 'the agent' }, wait_seconds: 60 });
+      assert(!ran.failed && JSON.parse(ran.text).status === 'success', ran.text);
+      const text = readFileSync(join(out, 'note.txt'), 'utf8');
+      assert(text === 'Hello the agent', `note.txt says “${text}”`);
+      const last = await mcp.call('get_workflow_run', { workflow: 'Agent note' });
+      assert(!last.failed && JSON.parse(last.text).run_id === JSON.parse(ran.text).run_id, last.text);
+
+      // "Ask me": the user says no, then yes once.
+      const denied = mcp.call('run_workflow', { workflow: 'Agent asks', wait_seconds: 60 });
+      const q = await nextAgentQuestion();
+      assert(q.kind === 'workflow' && q.connection === 'Agent asks' && String(q.client).startsWith('e2e-agent'), JSON.stringify(q));
+      await app('answerAgent', q.id, 'deny');
+      const no = await denied;
+      assert(no.failed && /did not allow/.test(no.text), no.text);
+      assert(!existsSync(join(out, 'asked.txt')), 'The workflow ran although the user said no');
+
+      const allowed = mcp.call('run_workflow', { workflow: 'Agent asks', wait_seconds: 60 });
+      await app('answerAgent', (await nextAgentQuestion()).id, 'once');
+      const yes = await allowed;
+      assert(!yes.failed, yes.text);
+      assert(existsSync(join(out, 'asked.txt')), 'The allowed run did not write asked.txt');
+
+      // Hidden: as if it did not exist.
+      const refused = await mcp.call('run_workflow', { workflow: 'Agent hidden' });
+      assert(refused.failed && !existsSync(join(out, 'hidden.txt')), refused.text);
+    } finally {
+      mcp.close();
+      for (const wf of all) await app('removeWorkflow', wf.id);
+      await app('setSetting', 'mcp_enabled', 'false');
+    }
+  });
+}
+
 // ── Run ───────────────────────────────────────────────────────────────────
 
 const driver = await startDriver();
@@ -480,6 +584,7 @@ try {
   console.log(`FilePilot is up. Servers: ${wanted.join(', ') || 'none'}. Local files in ${local}\n`);
 
   await localTests();
+  await agentTests();
   for (const key of wanted) await serverTests(key);
   if (process.env.E2E_WORDPRESS_PLUGIN) await wordpressTests(process.env.E2E_WORDPRESS_PLUGIN);
   await app('disconnectAll');

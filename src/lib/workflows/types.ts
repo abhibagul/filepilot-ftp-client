@@ -111,6 +111,8 @@ export interface StepResult {
   ms: number;
   /** "For each": what happened to each item (at most 200). */
   items?: { label: string; status: StepStatus; message?: string }[];
+  /** How many items there were, when `items` was cut (runs sent to agents). */
+  itemCount?: number;
   /** Steps inside "If" that ran. */
   children?: StepResult[];
   /** "Sync folders": its sync, for reviewing conflicts (the id is the same for the same two folders). */

@@ -412,6 +412,17 @@ pub async fn mcp_answer(
     Ok(broker.answer(&id, answer).await)
 }
 
+/// The window's answer to a workflow request from an agent (see
+/// src/lib/workflows/agentBridge.ts).
+#[tauri::command]
+pub async fn mcp_workflow_reply(
+    broker: tauri::State<'_, std::sync::Arc<crate::mcp_broker::Broker>>,
+    id: String,
+    reply: Value,
+) -> Result<bool, String> {
+    Ok(broker.window_reply(&id, reply).await)
+}
+
 /// Reverse a change an agent made.
 #[tauri::command]
 pub async fn mcp_undo(state: tauri::State<'_, crate::state::AppState>, id: String) -> Result<String, String> {

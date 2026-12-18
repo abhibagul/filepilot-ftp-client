@@ -3,6 +3,8 @@
 //
 // The test drives the real app through WebDriver and calls
 // window.__filepilotTest.call(name, args), which resolves with JSON.
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { useConnectionStore } from '../stores/connectionStore';
 import { usePluginStore } from '../stores/pluginStore';
 import { useWorkflowStore } from '../stores/workflowStore';
@@ -16,6 +18,11 @@ import type { Workflow, WorkflowRun } from '../lib/workflows/types';
 import type { ConnectionProfile } from '../types/connection';
 
 const log: string[] = [];
+// Questions from AI agents (the approval dialog shows them too).
+const agentQuestions: unknown[] = [];
+void listen('mcp-approval', (e) => {
+  agentQuestions.push(e.payload);
+});
 const fp = createApi((line) => log.push(line), false) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
 
 type Call = (...args: never[]) => unknown;
@@ -106,6 +113,12 @@ const calls: Record<string, Call> = {
 
   /** Unresolved sync conflicts (of all syncs). */
   conflicts: () => getUnresolvedConflicts(),
+
+  /** Questions AI agents asked since the last time (see McpApprovalDialog). */
+  agentQuestions: () => agentQuestions.splice(0, agentQuestions.length),
+
+  /** Answer an agent's question as the dialog's buttons do: "once", "session" or "deny". */
+  answerAgent: (id: string, answer: string) => invoke('mcp_answer', { id, answer }),
 
   /** What the fp calls logged since the last time. */
   takeLog: () => log.splice(0, log.length),

@@ -95,6 +95,7 @@ pub fn run() {
             commands::mcp::mcp_remove_from_app,
             commands::mcp::mcp_pick_folder,
             commands::mcp::mcp_answer,
+            commands::mcp::mcp_workflow_reply,
             commands::mcp::mcp_undo,
             commands::ssh_keys::list_ssh_keys,
             commands::ssh_keys::create_ssh_key,

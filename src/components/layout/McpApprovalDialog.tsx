@@ -1,17 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Bot, KeyRound, ShieldQuestion } from 'lucide-react';
+import { Bot, KeyRound, ShieldAlert, ShieldQuestion, Workflow } from 'lucide-react';
 import { notifyDesktop } from '../../lib/notifications';
 
 /** A question from an AI agent's FilePilot process (src-tauri/src/mcp_broker.rs). */
 interface Question {
   id: string;
-  kind: 'change' | 'secrets';
+  kind: 'change' | 'secrets' | 'workflow';
   client: string;
+  /** The connection, or the workflow's name. */
   connection: string;
   tool?: string | null;
   target?: string | null;
+  workflow?: {
+    id: string;
+    description?: string | null;
+    testRun: boolean;
+    inputs: Record<string, string>;
+    /** It may change production servers: asked every time. */
+    production: boolean;
+  };
 }
 
 const ACTIONS: Record<string, string> = {
@@ -40,7 +49,9 @@ export function McpApprovalDialog() {
       const what =
         q.kind === 'secrets'
           ? `wants to open password-protected connections, starting with ${q.connection}`
-          : `wants to ${ACTIONS[q.tool ?? ''] ?? q.tool} ${q.target ?? ''} on ${q.connection}`;
+          : q.kind === 'workflow'
+            ? `wants to ${q.workflow?.testRun ? 'test-run' : 'run'} the workflow “${q.connection}”`
+            : `wants to ${ACTIONS[q.tool ?? ''] ?? q.tool} ${q.target ?? ''} on ${q.connection}`;
       notifyDesktop('agents', `${q.client} is waiting for you`, `${what}. Answer in FilePilot.`);
     }).then((off) => (gone ? off() : offs.push(off)));
     listen<string>('mcp-approval-closed', (e) => {
@@ -80,7 +91,18 @@ export function McpApprovalDialog() {
   if (!current) return null;
 
   const isSecrets = current.kind === 'secrets';
+  const wf = current.kind === 'workflow' ? current.workflow : undefined;
   const action = ACTIONS[current.tool ?? ''] ?? current.tool;
+  const inputs = Object.entries(wf?.inputs ?? {});
+  const title = isSecrets
+    ? 'Let an AI agent open your connections?'
+    : wf
+      ? wf.testRun
+        ? 'Test-run this workflow?'
+        : 'Run this workflow?'
+      : `Allow this ${action === 'delete' ? 'deletion' : 'change'}?`;
+  // Not for the rest of the session: secrets are, production workflows never.
+  const offerSession = !isSecrets && !wf?.production;
 
   return (
     <div role="alertdialog" aria-modal="true" aria-labelledby="mcp-q-title" aria-describedby="mcp-q-body" className="fixed inset-0 z-[120] flex items-center justify-center p-4">
@@ -89,12 +111,12 @@ export function McpApprovalDialog() {
         className="relative w-full max-w-md bg-surface-1 text-text-primary border border-border rounded-xl shadow-2xl overflow-hidden animate-fade-in text-xs"
       >
         <div className="flex items-start gap-3 px-5 pt-5">
-          <div className={`p-2 rounded-lg shrink-0 ${isSecrets ? 'bg-amber-500/10 text-amber-500' : 'bg-brand-500/10 text-brand-500'}`}>
-            {isSecrets ? <KeyRound size={18} /> : <ShieldQuestion size={18} />}
+          <div className={`p-2 rounded-lg shrink-0 ${isSecrets || wf?.production ? 'bg-amber-500/10 text-amber-500' : 'bg-brand-500/10 text-brand-500'}`}>
+            {isSecrets ? <KeyRound size={18} /> : wf ? <Workflow size={18} /> : <ShieldQuestion size={18} />}
           </div>
           <div className="min-w-0">
             <h2 id="mcp-q-title" className="text-sm font-bold">
-              {isSecrets ? 'Let an AI agent open your connections?' : `Allow this ${action === 'delete' ? 'deletion' : 'change'}?`}
+              {title}
             </h2>
             <p className="flex items-center gap-1 mt-0.5 text-[11px] text-text-muted">
               <Bot size={11} /> {current.client}
@@ -103,7 +125,32 @@ export function McpApprovalDialog() {
         </div>
 
         <div id="mcp-q-body" className="px-5 py-4 space-y-3">
-          {isSecrets ? (
+          {wf ? (
+            <>
+              <p className="text-[12px] text-text-secondary">
+                It wants to {wf.testRun ? 'test-run' : 'run'} <span className="font-semibold text-text-primary">{current.connection}</span>
+                {wf.testRun ? ', which shows what it would do and changes nothing.' : '.'}
+              </p>
+              {wf.description && <p className="text-[11px] text-text-muted">{wf.description}</p>}
+              {inputs.length > 0 && (
+                <dl className="text-[11px] bg-surface-0 border border-border rounded-md px-3 py-2 space-y-1 max-h-32 overflow-y-auto">
+                  {inputs.map(([k, v]) => (
+                    <div key={k} className="flex gap-2 min-w-0">
+                      <dt className="text-text-muted shrink-0">{k}</dt>
+                      <dd className="font-mono text-text-primary break-all">{v || '(empty)'}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+              {wf.production && !wf.testRun && (
+                <p className="flex items-start gap-1.5 text-[11px] text-amber-500">
+                  <ShieldAlert size={12} className="shrink-0 mt-0.5" />
+                  This workflow may change servers marked as production, so you are asked every time.
+                </p>
+              )}
+              <p className="text-[11px] text-text-muted">It runs as when you run it, and its run is listed with the workflow.</p>
+            </>
+          ) : isSecrets ? (
             <p className="text-[12px] text-text-secondary leading-relaxed">
               It wants to open <span className="font-semibold text-text-primary">{current.connection}</span>, whose password is protected by
               your master password. If you allow it, this agent session can open the connections you let agents use, until the agent
@@ -133,11 +180,11 @@ export function McpApprovalDialog() {
           >
             Deny
           </button>
-          {!isSecrets && (
+          {offerSession && (
             <button
               type="button"
               onClick={() => answer('session')}
-              title={`Allow every change on ${current.connection} until this agent closes`}
+              title={wf ? `Allow runs of ${current.connection} until this agent closes` : `Allow every change on ${current.connection} until this agent closes`}
               className="h-8 px-4 rounded-lg border border-border bg-surface-1 hover:bg-surface-hover text-xs font-semibold text-text-primary cursor-pointer"
             >
               Allow for this session

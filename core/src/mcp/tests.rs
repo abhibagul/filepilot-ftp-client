@@ -416,3 +416,83 @@ async fn ask_me_waits_for_the_app() {
     assert!(env.remote.join("asked.txt").is_file());
     app.abort();
 }
+
+#[tokio::test]
+async fn workflows_for_agents() {
+    let mut env = Env::new().await;
+    env.set("mcp_enabled", "true").await;
+    let saved = json!([
+        {
+            "id": "wf-backup", "name": "Nightly backup", "enabled": true, "mode": "blocks",
+            "trigger": { "type": "schedule", "cron": "0 2 * * *" },
+            "steps": [{ "id": "s1", "kind": "zip", "enabled": true, "params": {}, "onError": "stop" }],
+            "inputs": [{ "key": "folder", "label": "Which folder?", "type": "folder", "default": "/www" }]
+        },
+        {
+            "id": "wf-deploy", "name": "Deploy", "enabled": true, "mode": "blocks", "allowProduction": true,
+            "trigger": { "type": "manual" }, "steps": []
+        },
+        { "id": "wf-secret", "name": "Private", "enabled": true, "mode": "code", "trigger": { "type": "manual" }, "steps": [] }
+    ]);
+    env.set("ui:filepilot_workflows", &saved.to_string()).await;
+    env.set("mcp_workflows", &json!({ "wf-secret": "none", "wf-deploy": "run" }).to_string()).await;
+    let finished = json!({
+        "id": "run-old", "workflowId": "wf-backup", "workflowName": "Nightly backup", "status": "success",
+        "message": "Finished", "trigger": "Every day at 02:00", "testRun": false,
+        "startedAt": "2026-12-17T02:00:00Z", "finishedAt": "2026-12-17T02:00:09Z", "steps": [], "log": ["[02:00:09] Finished"]
+    });
+    env.set("ui:filepilot_workflow_runs", &json!({ "wf-backup": [finished] }).to_string()).await;
+
+    // Listed: hidden ones are not; production ones always need approval.
+    let (failed, text) = env.call("list_workflows", json!({})).await;
+    assert!(!failed, "{}", text);
+    let list: Value = serde_json::from_str(&text).unwrap();
+    let names: Vec<&str> = list["workflows"].as_array().unwrap().iter().map(|w| w["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Nightly backup", "Deploy"]);
+    assert_eq!(list["workflows"][0]["last_run"]["status"], "success");
+    assert_eq!(list["workflows"][1]["changes_production"], true);
+    assert!(list["workflows"][1]["runs"].as_str().unwrap().contains("allows"), "{}", text);
+
+    // Hidden or unknown: refused before asking the app.
+    let (failed, text) = env.call("run_workflow", json!({ "workflow": "Private" })).await;
+    assert!(failed && text.contains("list_workflows"), "{}", text);
+    let (failed, text) = env.call("run_workflow", json!({ "workflow": "Nightly backup", "inputs": { "nope": "x" } })).await;
+    assert!(failed && text.contains("Its inputs: folder"), "{}", text);
+
+    // App not open: runs need it, past runs do not.
+    let (failed, text) = env.call("run_workflow", json!({ "workflow": "nightly backup" })).await;
+    assert!(failed && text.contains("not open"), "{}", text);
+    let (failed, text) = env.call("get_workflow_run", json!({ "workflow": "Nightly backup" })).await;
+    assert!(!failed && text.contains("run-old"), "{}", text);
+    let (failed, _) = env.call("get_workflow_run", json!({})).await;
+    assert!(failed);
+
+    // The app runs it, with the defaults filled in.
+    let run = json!({ "run_id": "run-new", "status": "success", "message": "Test run finished" });
+    let app = fake_app(&env.base, super::broker::Reply::allow(Some(run.to_string()))).await;
+    let (failed, text) = env
+        .call("run_workflow", json!({ "workflow": "Nightly backup", "test_run": true, "wait_seconds": 5 }))
+        .await;
+    assert!(!failed && text.contains("run-new"), "{}", text);
+    let seen = app.await.unwrap();
+    match &seen[..] {
+        [super::broker::Request::RunWorkflow { workflow_id, inputs, test_run, wait_seconds, .. }] => {
+            assert_eq!(workflow_id, "wf-backup");
+            assert_eq!(inputs["folder"], "/www");
+            assert!(*test_run);
+            assert_eq!(*wait_seconds, 5);
+        }
+        other => panic!("unexpected requests: {:?}", other),
+    }
+
+    // The user says no.
+    let app = fake_app(&env.base, super::broker::Reply::deny("The user did not allow this run")).await;
+    let (failed, text) = env.call("run_workflow", json!({ "workflow": "Deploy" })).await;
+    assert!(failed && text.contains("did not allow"), "{}", text);
+    app.abort();
+
+    // Every call is in the activity log.
+    let activity = std::fs::read_to_string(&env.log).unwrap();
+    assert!(activity.contains("\"tool\":\"run_workflow\""));
+    assert!(activity.contains("Nightly backup (test run)"));
+}
