@@ -712,13 +712,14 @@ function JobEditor({ job, onClose, onSaved }: { job: SyncJob | null; onClose: ()
 
 // ── Conflicts ────────────────────────────────────────────────────────────
 
-function ConflictReview({
+/** The conflicts of one sync (a scheduled job's, or a workflow's "Sync folders"). */
+export function ConflictReview({
   job,
   conflicts,
   onClose,
   onChanged,
 }: {
-  job: SyncJob;
+  job: Pick<SyncJob, 'name' | 'source_profile' | 'dest_profile'>;
   conflicts: SyncConflictRecord[];
   onClose: () => void;
   onChanged: () => void;

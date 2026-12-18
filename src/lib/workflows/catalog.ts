@@ -92,6 +92,7 @@ export interface StepOutcome {
   message?: string;
   items?: StepResult['items'];
   children?: StepResult[];
+  sync?: StepResult['sync'];
 }
 
 /** How names read in sentences. */
@@ -266,11 +267,14 @@ const STEPS: StepDef[] = [
         .split(',')
         .map((x) => x.trim())
         .filter(Boolean);
-      const r = await ctx.fp.sync(ctx.where(from), ctx.fill(from.path), ctx.where(to), ctx.fill(to.path), {
+      const r = (await ctx.fp.sync(ctx.where(from), ctx.fill(from.path), ctx.where(to), ctx.fill(to.path), {
         exclude,
         name: ctx.workflow.name,
-      });
-      return { message: r.message };
+      })) as { message: string; jobId?: string; sourceProfile?: string | null; destProfile?: string | null };
+      return {
+        message: r.message,
+        sync: r.jobId ? { jobId: r.jobId, sourceProfile: r.sourceProfile ?? null, destProfile: r.destProfile ?? null } : undefined,
+      };
     },
   },
   {

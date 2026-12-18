@@ -212,6 +212,7 @@ export async function runWorkflow(wf: Workflow, opts: EngineOptions = {}): Promi
         result.message = outcome?.message;
         result.items = outcome?.items;
         result.children = outcome?.children;
+        result.sync = outcome?.sync;
       } catch (err) {
         result.ms = now().getTime() - started.getTime();
         if (err instanceof StopRun) {

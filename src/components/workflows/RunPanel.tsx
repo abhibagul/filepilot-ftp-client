@@ -1,7 +1,41 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, XCircle, AlertTriangle, Ban, Loader2, MinusCircle, ChevronDown, ChevronRight, Trash2 } from 'lucide-react';
 import type { RunStatus, StepResult, StepStatus, WorkflowRun } from '../../lib/workflows/types';
 import { formatAgo, formatDuration } from '../../lib/schedule';
+import { getUnresolvedConflicts, type SyncConflictRecord } from '../../lib/tauri-api';
+import { ConflictReview } from '../transfer/SchedulerTab';
+
+/** "3 conflicts — review" under a Sync folders step, while it has unresolved ones. */
+function SyncConflicts({ sync, name }: { sync: NonNullable<StepResult['sync']>; name: string }) {
+  const [conflicts, setConflicts] = useState<SyncConflictRecord[]>([]);
+  const [open, setOpen] = useState(false);
+  const load = useCallback(() => {
+    getUnresolvedConflicts()
+      .then((all) => setConflicts(all.filter((c) => c.job_id === sync.jobId)))
+      .catch(() => setConflicts([]));
+  }, [sync.jobId]);
+  useEffect(load, [load]);
+  if (conflicts.length === 0) return null;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="ml-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-accent-amber bg-transparent border-none cursor-pointer p-0 hover:underline"
+      >
+        <AlertTriangle size={11} aria-hidden /> {conflicts.length} conflict{conflicts.length === 1 ? '' : 's'} — review
+      </button>
+      {open && (
+        <ConflictReview
+          job={{ name, source_profile: sync.sourceProfile, dest_profile: sync.destProfile }}
+          conflicts={conflicts}
+          onClose={() => setOpen(false)}
+          onChanged={load}
+        />
+      )}
+    </>
+  );
+}
 
 const RUN_LOOK: Record<RunStatus, { icon: typeof CheckCircle2; cls: string; label: string }> = {
   running: { icon: Loader2, cls: 'text-brand-500', label: 'Running' },
@@ -25,7 +59,7 @@ export function RunStatusIcon({ status, size = 14 }: { status: RunStatus; size?:
   return <Icon size={size} className={`shrink-0 ${look.cls} ${status === 'running' ? 'animate-spin' : ''}`} aria-label={look.label} />;
 }
 
-function ResultRow({ r, depth }: { r: StepResult; depth: number }) {
+function ResultRow({ r, depth, name }: { r: StepResult; depth: number; name: string }) {
   const [open, setOpen] = useState(r.status === 'failed' || r.status === 'problems');
   const look = STEP_LOOK[r.status];
   const Icon = look.icon;
@@ -50,12 +84,13 @@ function ResultRow({ r, depth }: { r: StepResult; depth: number }) {
         <div className="min-w-0 flex-1">
           <span className="text-xs text-text-primary break-words">{r.title}</span>
           {r.message && <span className={`text-[11px] ml-1.5 break-words ${r.status === 'failed' ? 'text-accent-red' : 'text-text-muted'}`}>— {r.message}</span>}
+          {r.sync && <SyncConflicts sync={r.sync} name={name} />}
         </div>
         <span className="text-[10px] text-text-muted shrink-0 tabular-nums">{r.ms >= 1000 ? formatDuration(r.ms) : `${r.ms} ms`}</span>
       </div>
       {open && more && (
         <ul className="list-none p-0 m-0">
-          {r.children?.map((c) => <ResultRow key={c.stepId + c.startedAt} r={c} depth={depth + 1} />)}
+          {r.children?.map((c) => <ResultRow key={c.stepId + c.startedAt} r={c} depth={depth + 1} name={name} />)}
           {r.items?.map((it, i) => {
             const L = STEP_LOOK[it.status];
             const I = L.icon;
@@ -140,7 +175,7 @@ export function RunPanel({
           (shown ? (
             <ul className="list-none m-0 px-3 py-2">
               {shown.steps.map((r) => (
-                <ResultRow key={r.stepId + r.startedAt} r={r} depth={0} />
+                <ResultRow key={r.stepId + r.startedAt} r={r} depth={0} name={shown.workflowName} />
               ))}
             </ul>
           ) : null)}

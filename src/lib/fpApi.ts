@@ -204,7 +204,7 @@ export const FP_API: FpCall[] = [
       { name: 'toFolder', type: 'string', description: 'Folder to bring up to date' },
       { name: 'options', type: '{ exclude?: string[] }', description: "Leave out, e.g. ['node_modules', '*.tmp']", optional: true },
     ],
-    returns: '{ status: string; message: string }',
+    returns: '{ status: string; message: string; jobId?: string }',
     example: "await fp.sync(null, 'C:/Projects/site/dist', 'Shop server', '/var/www/html', { exclude: ['*.map'] });",
     changes: true,
   },

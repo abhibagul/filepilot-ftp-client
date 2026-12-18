@@ -9,7 +9,7 @@ import { useWorkflowStore } from '../stores/workflowStore';
 import { createApi, resolveConnection } from '../lib/macroSandbox';
 import { runPluginCommand, type CommandFile } from '../lib/pluginBridge';
 import { stepDef } from '../lib/workflows/catalog';
-import { saveSetting } from '../lib/tauri-api';
+import { saveSetting, getUnresolvedConflicts } from '../lib/tauri-api';
 import { runWorkflow } from '../lib/workflows/engine';
 import { RECIPES, workflowFromRecipe } from '../lib/workflows/recipes';
 import type { Workflow, WorkflowRun } from '../lib/workflows/types';
@@ -103,6 +103,9 @@ const calls: Record<string, Call> = {
 
   /** The finished runs of a saved workflow, newest first. */
   runs: (id: string): WorkflowRun[] => useWorkflowStore.getState().runs[id] ?? [],
+
+  /** Unresolved sync conflicts (of all syncs). */
+  conflicts: () => getUnresolvedConflicts(),
 
   /** What the fp calls logged since the last time. */
   takeLog: () => log.splice(0, log.length),

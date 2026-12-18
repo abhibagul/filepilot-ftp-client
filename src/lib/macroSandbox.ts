@@ -482,7 +482,8 @@ export function createApi(log: (line: string) => void, testRun = false) {
         log(`Sync ${result.status}: ${result.message}`);
         if (result.status === 'failed' || result.status === 'cancelled') throw new Error(result.message);
         if (result.status === 'partial') throw new Error(`Some files failed: ${result.message}`);
-        return result;
+        // The id stays the same for these two folders: its conflicts can be reviewed.
+        return { ...result, jobId: started.job_id, sourceProfile: srcProfile, destProfile: destProfile };
       } finally {
         unlisten?.();
       }

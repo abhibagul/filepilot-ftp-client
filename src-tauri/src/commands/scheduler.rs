@@ -195,7 +195,24 @@ pub async fn run_sync_once(
         options: sync.options.clone(),
     };
     as_input.validate()?;
-    let job_id = format!("workflow:{}", Uuid::new_v4());
+    // The same folders always get the same id: each run then knows what the
+    // last one copied, so it can tell a conflict (both sides changed) from an
+    // update, and the conflicts can be reviewed. (A new id per run, as before
+    // 0.5.0, made every run start without that history.)
+    let job_id = format!(
+        "workflow:{}",
+        Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!(
+                "{}\n{}\n{}\n{}",
+                sync.source_profile.as_deref().unwrap_or("local"),
+                sync.source_path,
+                sync.dest_profile.as_deref().unwrap_or("local"),
+                sync.dest_path
+            )
+            .as_bytes()
+        )
+    );
     let job = SyncJob {
         id: job_id.clone(),
         name: if sync.name.trim().is_empty() { "Workflow".into() } else { sync.name.clone() },

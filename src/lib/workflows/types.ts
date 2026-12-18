@@ -113,6 +113,8 @@ export interface StepResult {
   items?: { label: string; status: StepStatus; message?: string }[];
   /** Steps inside "If" that ran. */
   children?: StepResult[];
+  /** "Sync folders": its sync, for reviewing conflicts (the id is the same for the same two folders). */
+  sync?: { jobId: string; sourceProfile: string | null; destProfile: string | null };
 }
 
 export type RunStatus = 'running' | 'success' | 'problems' | 'failed' | 'stopped';

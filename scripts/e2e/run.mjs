@@ -327,6 +327,26 @@ async function serverTests(key) {
       }
     });
 
+    await test(`${label}: a sync notices files changed on both sides`, async () => {
+      const src = join(local, 'sync-src');
+      mkdirSync(src);
+      writeFileSync(join(src, 'page.txt'), 'version 1');
+      const wf = workflow(`${label} sync`, [step('sync', { from: at('local', src), to: at(id, `${base}/sync-dest`), exclude: '' })]);
+      const first = await run(wf);
+      const jobId = first.steps[0].sync?.jobId;
+      assert(jobId, 'The sync step has no sync id');
+      await sleep(1500);
+      writeFileSync(join(src, 'page.txt'), 'version 2, changed here');
+      await app('fp', 'writeText', [id, `${base}/sync-dest/page.txt`, 'version 2, changed on the server']);
+      const second = await run(wf);
+      assert(second.steps[0].sync?.jobId === jobId, 'The second sync has another id: its history is lost');
+      assert(/1 conflict/.test(second.steps[0].message ?? ''), `The second sync said: ${second.steps[0].message}`);
+      const conflicts = (await app('conflicts')).filter((c) => c.job_id === jobId);
+      assert(conflicts.length === 1 && conflicts[0].file_path.endsWith('page.txt'), `Conflicts: ${JSON.stringify(conflicts)}`);
+      const kept = await app('fp', 'readText', [id, `${base}/sync-dest/page.txt`]);
+      assert(kept === 'version 2, changed on the server', `The server's copy was overwritten: ${kept}`);
+    });
+
     await test(`${label}: production servers need the workflow's consent`, async () => {
       const prodId = await app('saveProfile', { ...s.profile, name: 'E2E production', options: { ...s.profile.options, ui_production: 'true' } }, s.password);
       const write = (allow) =>
