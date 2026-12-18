@@ -43,7 +43,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: lts/*
+          node-version: 24
           cache: 'npm'
 
       - name: Install Rust toolchain
@@ -69,8 +69,8 @@ jobs:
       - name: Build and Release
         uses: tauri-apps/tauri-action@v0
         env:
-          # The frontend build needs more than Node's default heap on the
-          # macOS runners (7 GB of memory gives about 2 GB).
+          # npm run build gives Vite 4 GB itself (Monaco's TypeScript worker
+          # needs about 2); kept here as a margin.
           NODE_OPTIONS: --max-old-space-size=4096
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Signs the update packages and latest.json (auto-update).
