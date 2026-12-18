@@ -104,6 +104,22 @@ function features(m: Partial<PluginManifest>, panels: RegisteredPanel[], onShowP
   return out;
 }
 
+/** "3 workflow steps", "4 commands", … for a summary line. */
+export function featureSummary(m: Partial<PluginManifest>, panels: RegisteredPanel[]): string[] {
+  const list = features(m, panels);
+  const words: Record<Feature['kind'], [string, string]> = {
+    step: ['workflow step', 'workflow steps'],
+    command: ['command', 'commands'],
+    preview: ['file preview', 'file previews'],
+    panel: ['panel', 'panels'],
+    protocol: ['connection type', 'connection types'],
+  };
+  return (Object.keys(words) as Feature['kind'][])
+    .map((k) => [k, list.filter((f) => f.kind === k).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([k, n]) => `${n} ${words[k][n === 1 ? 0 : 1]}`);
+}
+
 /** How many things a plugin adds. */
 export function featureCount(m: Partial<PluginManifest>, panels: RegisteredPanel[]): number {
   return features(m, panels).length;
@@ -259,7 +275,7 @@ export function PermissionList({ permissions, bare = false }: { permissions: str
           </ul>
         )}
         <div>
-          <div className="text-[11px] text-text-muted pb-1">It can never</div>
+          <div className="text-[11px] text-text-muted pt-1 pb-1.5">It can never</div>
           <ul className="m-0 p-0 list-none space-y-1">
             {never.map((n) => (
               <li key={n} className="flex items-center gap-2 text-[11px] text-text-secondary">

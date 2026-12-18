@@ -17,7 +17,7 @@ import { removePlugin } from '../../lib/pluginActions';
 import { declaredPermissions } from '../../lib/pluginContributions';
 import { Switch } from '../layout/settings/PreferencesCards';
 import { PluginSettingsForm, PluginTile, pluginIconName } from './PluginParts';
-import { FeatureGroups, PermissionList, featureCount, listCls } from './PluginFeatures';
+import { FeatureGroups, PermissionList, featureCount, featureSummary, listCls } from './PluginFeatures';
 import { Markdown } from './Markdown';
 
 /** "abhibagul/filepilot-plugins" for a GitHub address, else the host and path. */
@@ -346,49 +346,68 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
     <div className="@container flex-1 min-h-0 overflow-y-auto @3xl:overflow-hidden bg-surface-0 text-left">
       <div className="flex flex-col @3xl:flex-row @3xl:h-full">
         <aside className="@3xl:w-[300px] @3xl:shrink-0 @3xl:overflow-y-auto border-b @3xl:border-b-0 @3xl:border-r border-border bg-surface-1 px-5 py-5 space-y-6">{rail}</aside>
-        <main className="min-w-0 flex-1 @3xl:overflow-y-auto">
-          <div className="max-w-4xl mx-auto px-6 py-5 space-y-6">
-            <Section title={knowsContents ? `What it adds (${featureCount(manifest, panels)})` : 'What it adds'}>
-              {knowsContents ? (
-                <FeatureGroups manifest={manifest} panels={panels} onShowPanel={(id: string) => showPanel(pluginId, id)} />
-              ) : !page || page.loading ? (
-                <Loading />
-              ) : (
-                <ul className={listCls}>
-                  {(entry?.adds ?? []).map((a) => (
-                    <li key={a} className="px-3 h-9 flex items-center bg-surface-1 text-xs text-text-primary">
-                      {a}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Section>
-
-            {(page?.readme || !page || page.loading) && (
-              <Section title="Readme">
-                <div className="rounded-lg border border-border bg-surface-1 px-4 py-3">
-                  {page?.readme ? (
-                    <Folding height={520}>
-                      <Markdown text={withoutTitle(page.readme)} />
-                    </Folding>
-                  ) : (
+        <main className="min-w-0 flex-1 flex flex-col @3xl:min-h-0">
+          {/* What it is, in one line, like the panes' toolbars */}
+          <div className="h-10 shrink-0 flex items-center gap-2 px-6 border-b border-border text-[11px] text-text-muted">
+            <span className="font-semibold uppercase tracking-wider">Adds</span>
+            {knowsContents ? (
+              featureSummary(manifest, panels).map((part, i) => (
+                <span key={part} className="text-text-secondary">
+                  {i > 0 && <span className="text-text-muted mr-2">·</span>}
+                  {part}
+                </span>
+              ))
+            ) : (
+              <span>{(entry?.adds ?? []).length} things</span>
+            )}
+            {page?.loading && <Loader2 size={11} className="animate-spin ml-1" />}
+          </div>
+          <div className="@container flex-1 @3xl:overflow-y-auto">
+            <div className="px-6 py-5 grid gap-6 items-start @5xl:grid-cols-2">
+              <div className="space-y-6 min-w-0">
+                <Section title={knowsContents ? `What it adds (${featureCount(manifest, panels)})` : 'What it adds'}>
+                  {knowsContents ? (
+                    <FeatureGroups manifest={manifest} panels={panels} onShowPanel={(id: string) => showPanel(pluginId, id)} />
+                  ) : !page || page.loading ? (
                     <Loading />
+                  ) : (
+                    <ul className={listCls}>
+                      {(entry?.adds ?? []).map((a) => (
+                        <li key={a} className="px-3 h-9 flex items-center bg-surface-1 text-xs text-text-primary">
+                          {a}
+                        </li>
+                      ))}
+                    </ul>
                   )}
-                </div>
-              </Section>
-            )}
+                </Section>
 
-            {page?.changelog && (
-              <Section title="What’s new">
-                <div className="rounded-lg border border-border bg-surface-1 px-4 py-3">
-                  <Folding height={180}>
-                    <Markdown text={page.changelog} />
-                  </Folding>
-                </div>
-              </Section>
-            )}
+                {plugin && <ActivityLog pluginId={pluginId} />}
 
-            {plugin && <ActivityLog pluginId={pluginId} />}
+                {page?.changelog && (
+                  <Section title="What’s new">
+                    <div className="rounded-lg border border-border bg-surface-1 px-4 py-3">
+                      <Folding height={180}>
+                        <Markdown text={page.changelog} />
+                      </Folding>
+                    </div>
+                  </Section>
+                )}
+              </div>
+
+              {(page?.readme || !page || page.loading) && (
+                <Section title="Readme">
+                  <div className="rounded-lg border border-border bg-surface-1 px-4 py-3">
+                    {page?.readme ? (
+                      <Folding height={640}>
+                        <Markdown text={withoutTitle(page.readme)} />
+                      </Folding>
+                    ) : (
+                      <Loading />
+                    )}
+                  </div>
+                </Section>
+              )}
+            </div>
           </div>
         </main>
       </div>

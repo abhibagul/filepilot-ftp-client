@@ -132,7 +132,7 @@ describe('plugins in the sidebar', () => {
     // Its README, as HTML, without anything loaded from the internet.
     // Its first heading is the name the page already shows.
     expect(host.querySelector('.fp-markdown h1')).toBeNull();
-    expect(host.querySelector('.fp-markdown h2')?.textContent).toBe('Setup');
+    expect(Array.from(host.querySelectorAll('.fp-markdown h2')).map((h) => h.textContent)).toContain('Setup');
     expect(host.querySelector('.fp-markdown strong')?.textContent).toBe('useful');
     expect(host.querySelector('.fp-markdown img')).toBeNull();
     expect(text()).toContain('What it adds');
