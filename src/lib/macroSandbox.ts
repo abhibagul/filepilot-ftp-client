@@ -298,6 +298,21 @@ export function createApi(log: (line: string) => void, testRun = false) {
       return true;
     },
 
+    shareLink: async (where: unknown, path: string, hours?: number) => {
+      const c = await resolve(where);
+      const h = Math.min(168, Math.max(1, Math.round(Number(hours) || 24)));
+      const session = c === 'local' ? undefined : useConnectionStore.getState().sessions[c];
+      if (c === 'local' || (session && !session.info.capabilities?.can_presign)) {
+        throw new Error(`${c === 'local' ? 'Files on this computer' : placeName(c, path)} cannot have download links: only cloud storage (S3 and similar) can make them`);
+      }
+      if (testRun) {
+        wouldDo(`make a ${h}-hour download link for ${placeName(c, path)}`);
+        return 'https://example.com/test-run-link';
+      }
+      log(`Making a ${h}-hour download link for ${placeName(c, path)}`);
+      return api.generateShareLink(c, path, h * 3600);
+    },
+
     downloadUrl: async (url: string, to: unknown, folder: string) => {
       const c = await resolve(to);
       if (testRun) return wouldDo(`download ${url} into ${placeName(c, folder)}`);

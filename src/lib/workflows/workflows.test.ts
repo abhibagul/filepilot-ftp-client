@@ -49,6 +49,10 @@ vi.mock('../tauri-api', () => ({
     ops.push(`write ${c} ${p}`);
   }),
   previewMigration: vi.fn(async () => ({ files: 5, bytes: 50, to_copy: 2, bytes_to_copy: 20, unchanged: 3, links_skipped: 0 })),
+  generateShareLink: vi.fn(async (c: string, p: string, secs: number) => {
+    ops.push(`link ${c} ${p} ${secs}`);
+    return `https://files.example.com${p}?expires=${secs}`;
+  }),
 }));
 vi.mock('../../stores/transferStore', () => ({ waitForTransfer: vi.fn(async () => ({ status: 'completed' })) }));
 vi.mock('../notifications', () => ({ notifyDesktop: vi.fn(async () => {}) }));
@@ -92,6 +96,10 @@ beforeEach(() => {
     sessions: {
       c1: { info: { connection_id: 'c1', host: 'p1.example.com', protocol: 'sftp', connected: true }, profileId: 'p1' },
       c2: { info: { connection_id: 'c2', host: 'p2.example.com', protocol: 'sftp', connected: true }, profileId: 'p2' },
+      c3: {
+        info: { connection_id: 'c3', host: 'bucket', protocol: 's3', connected: true, capabilities: { can_presign: true } },
+        profileId: 'p3',
+      },
     } as never,
   });
   put('local', 'C:/logs', { dir: true });
@@ -371,5 +379,35 @@ describe('moving old things to workflows', () => {
     const run = await runWorkflow(workflows[0], { testRun: true });
     expect(run.status).toBe('success');
     expect(run.log.some((l) => l.includes('Would sync C:/site → Shop server:/var/www: copy 2 of 5 file(s), 3 unchanged'))).toBe(true);
+  });
+});
+
+describe('share link', () => {
+  it('makes a link that later steps use as {link}', async () => {
+    const run = await runWorkflow(
+      workflow([
+        step('share-link', { file: { connection: 'c3', path: '/out/report.pdf' }, hours: 48 }),
+        step('log', { message: 'Download: {link}' }),
+      ])
+    );
+    expect(run.status).toBe('success');
+    expect(ops).toContain('link c3 /out/report.pdf 172800');
+    expect(run.log.some((l) => l.includes('Download: https://files.example.com/out/report.pdf?expires=172800'))).toBe(true);
+  });
+
+  it('is refused for SFTP and this computer, with the reason', async () => {
+    for (const connection of ['c1', 'local']) {
+      const run = await runWorkflow(workflow([step('share-link', { file: { connection, path: '/a.pdf' } })]));
+      expect(run.status).toBe('failed');
+      expect(run.message).toMatch(/only cloud storage/);
+    }
+    expect(ops.filter((o) => o.startsWith('link'))).toEqual([]);
+  });
+
+  it('makes no link in a test run', async () => {
+    const run = await runWorkflow(workflow([step('share-link', { file: { connection: 'c3', path: '/a.pdf' }, hours: 500 })]), { testRun: true });
+    expect(run.status).toBe('success');
+    expect(run.log.some((l) => l.includes('Would make a 168-hour download link'))).toBe(true);
+    expect(ops).toEqual([]);
   });
 });

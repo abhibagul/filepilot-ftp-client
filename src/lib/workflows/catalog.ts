@@ -344,6 +344,25 @@ const STEPS: StepDef[] = [
     },
   },
   {
+    kind: 'share-link',
+    group: 'Files',
+    title: 'Share link',
+    description:
+      'Make a download link for a file on cloud storage (S3 and similar) that works for some hours without logging in. Later steps use it as {link}, e.g. in a message.',
+    icon: 'Link',
+    fields: [
+      { type: 'location', key: 'file', label: 'Link to', pick: 'file' },
+      { type: 'number', key: 'hours', label: 'Works for', unit: 'hours', min: 1, max: 168, default: 24 },
+    ],
+    summary: (p, n) => `Make a ${num(p.hours) ?? 24}-hour link to ${placeText(p.file, n)}`,
+    async run(p, ctx) {
+      const file = loc(p.file);
+      const link = await ctx.fp.shareLink(ctx.where(file), ctx.fill(file.path), num(p.hours) ?? 24);
+      ctx.vars.link = link;
+      return { message: link };
+    },
+  },
+  {
     kind: 'download-url',
     group: 'Files',
     title: 'Download a web address',

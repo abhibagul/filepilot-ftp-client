@@ -248,6 +248,20 @@ export const FP_API: FpCall[] = [
     changes: true,
   },
   {
+    name: 'shareLink',
+    group: 'Files',
+    description:
+      'Make a link anyone can use to download a file for a while, without logging in. Only for cloud storage (S3 and similar), not FTP or SFTP.',
+    params: [
+      where(),
+      { name: 'path', type: 'string', description: 'The file' },
+      { name: 'hours', type: 'number', description: 'How long the link works, 1 to 168 hours (default 24)', optional: true },
+    ],
+    returns: 'string',
+    example: "const link = await fp.shareLink('Client files', '/deliveries/report.pdf', 48);",
+    changes: false,
+  },
+  {
     name: 'downloadUrl',
     group: 'Files',
     description: 'Download a web address into a folder.',

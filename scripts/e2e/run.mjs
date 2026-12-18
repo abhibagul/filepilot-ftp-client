@@ -275,6 +275,23 @@ async function serverTests(key) {
     assert(existsSync(join(backups, dated[0], 'www', 'index.html')), `The backup has no www/index.html: ${readdirSync(join(backups, dated[0])).join(', ')}`);
   });
 
+  await test(`${label}: share link`, async () => {
+    const wf = workflow(`${label} share`, [
+      step('write-text', { file: at(id, `${base}/share.txt`), text: 'shared with a link' }),
+      step('share-link', { file: at(id, `${base}/share.txt`), hours: 1 }),
+    ]);
+    if (s.profile.protocol === 's3') {
+      const r = await run(wf);
+      const url = r.steps[1].message;
+      const res = await fetch(url);
+      const body = await res.text();
+      assert(res.ok && body === 'shared with a link', `The link ${url} answered ${res.status}: ${body.slice(0, 200)}`);
+    } else {
+      const r = await run(wf, 'failed');
+      assert(/only cloud storage/.test(r.message), `Refused for another reason: ${r.message}`);
+    }
+  });
+
   if (key === 'sftp') {
     await test(`${label}: production servers need the workflow's consent`, async () => {
       const prodId = await app('saveProfile', { ...s.profile, name: 'E2E production', options: { ...s.profile.options, ui_production: 'true' } }, s.password);

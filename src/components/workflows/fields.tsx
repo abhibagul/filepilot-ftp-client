@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
 import {
-  BellRing, Box, Braces, Copy, FileArchive, FileText, FolderInput, FolderPlus, GitBranch, Globe, History, Lock, LockOpen, MessageCircleQuestion, MessageSquare, OctagonX, PackageOpen, PencilLine, Puzzle, RefreshCcw, Repeat, ScrollText, Send, ShieldCheck, SquareTerminal, Timer, Trash2, Webhook, Workflow as WorkflowIcon,
+  BellRing, Box, Braces, Copy, FileArchive, FileText, FolderInput, FolderPlus, GitBranch, Globe, History, Link, Lock, LockOpen, MessageCircleQuestion, MessageSquare, OctagonX, PackageOpen, PencilLine, Puzzle, RefreshCcw, Repeat, ScrollText, Send, ShieldCheck, SquareTerminal, Timer, Trash2, Webhook, Workflow as WorkflowIcon,
   FolderOpen,
   type LucideIcon,
 } from 'lucide-react';
@@ -30,7 +30,7 @@ export const GROUP_COLORS: Record<StepGroup, string> = {
 
 /** Icons the steps name (catalog.ts); plugins' steps get Puzzle. */
 const STEP_ICONS: Record<string, LucideIcon> = {
-  BellRing, Box, Braces, Copy, FileArchive, FileText, FolderInput, FolderPlus, GitBranch, Globe, History, Lock, LockOpen, MessageCircleQuestion, MessageSquare, OctagonX, PackageOpen, PencilLine, Puzzle, RefreshCcw, Repeat, ScrollText, Send, ShieldCheck, SquareTerminal, Timer, Trash2, Webhook, Workflow: WorkflowIcon,
+  BellRing, Box, Braces, Copy, FileArchive, FileText, FolderInput, FolderPlus, GitBranch, Globe, History, Link, Lock, LockOpen, MessageCircleQuestion, MessageSquare, OctagonX, PackageOpen, PencilLine, Puzzle, RefreshCcw, Repeat, ScrollText, Send, ShieldCheck, SquareTerminal, Timer, Trash2, Webhook, Workflow: WorkflowIcon,
 };
 
 export function StepIcon({ name, group, size = 14 }: { name: string; group: StepGroup; size?: number }) {
@@ -105,6 +105,7 @@ export function tokenGroups(ctx: TokenContext): { title: string; tokens: { token
     tokens: [
       { token: '{workflow}', label: 'Name of this workflow' },
       { token: '{archive}', label: 'Archive made by "Pack"' },
+      { token: '{link}', label: 'Download link made by "Share link"' },
       { token: '{output}', label: 'What the last SSH command printed' },
     ],
   });
