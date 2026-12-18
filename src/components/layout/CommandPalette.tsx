@@ -17,6 +17,7 @@ import type { ConnectionProfile } from '../../types/connection';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { usePluginStore } from '../../stores/pluginStore';
 import { activeSelection, runCommandOnFiles } from '../../lib/pluginCommands';
+import { installFromFolder, showPluginsView } from '../../lib/pluginActions';
 import { commandApplies } from '../../lib/pluginContributions';
 import { runByHand } from '../workflows/WorkflowEditorTabPane';
 
@@ -361,6 +362,20 @@ export function CommandPalette() {
       category: 'Preferences',
       icon: Shuffle,
       action: () => useThemeStore.getState().toggleTheme(),
+    },
+    {
+      id: 'plugins-show',
+      name: 'Show plugins',
+      category: 'Plugins',
+      icon: FileCode,
+      action: () => showPluginsView(),
+    },
+    {
+      id: 'plugins-install-folder',
+      name: 'Install a plugin from a folder…',
+      category: 'Plugins',
+      icon: FileCode,
+      action: () => void installFromFolder(),
     },
     {
       id: 'plugin-guide',

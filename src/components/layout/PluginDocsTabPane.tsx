@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy } from 'lucide-react';
 import { PERMISSIONS, PERMISSION_TEXT } from '../../lib/pluginContributions';
 import { PLUGIN_TYPES, starterFiles } from '../../lib/pluginStarter';
+import { PANEL_ICON_NAMES } from '../plugins/PluginParts';
 import { useToastStore } from '../../stores/toastStore';
 
 /** The plugin guide: using plugins, and building them. */
@@ -165,12 +166,13 @@ export function PluginDocsTabPane() {
 
           <Section id="install" title="Installing">
             <P>
-              In <b>Settings → Plugins</b>, the catalogue lists plugins you can install with one click. FilePilot downloads the exact file the
-              catalogue reviewed (its fingerprint is checked) and refuses anything else. <b>Verified</b> plugins were read line by line by
+              Open <b>Plugins</b> in the sidebar (the puzzle piece). <i>Installed</i> lists your plugins, <i>Available</i> the catalogue’s:
+              click a plugin to see what it adds and may do, or <b>Install</b> it with one click. FilePilot downloads the exact file the
+              catalogue reviewed (its fingerprint is checked) and refuses anything else. <b>Reviewed</b> plugins were read line by line by
               FilePilot’s maintainers.
             </P>
             <P>
-              <b>Install from a folder…</b> installs a plugin someone gave you. Before anything is installed, FilePilot shows what the plugin
+              <b>⋯ → Install from a folder…</b> installs a plugin someone gave you. Before anything is installed, FilePilot shows what the plugin
               adds and what it may do; install only plugins you trust.
             </P>
           </Section>
@@ -196,9 +198,11 @@ export function PluginDocsTabPane() {
 
           <Section id="manage" title="Turning off and removing">
             <P>
-              The switch next to a plugin turns it off; its steps then show as “from a plugin that is not installed” in workflows until you
-              turn it back on. <b>Remove</b> deletes its files; its settings are kept in case you install it again. Every plugin has a log
-              (Settings → Plugins → Log) that shows what it did and why it failed.
+              Click a plugin in the Plugins view to open its page: its switch turns it off (its steps then show as “from a plugin that is
+              not installed” in workflows until you turn it back on), <b>Remove</b> deletes its files (its settings are kept in case you
+              install it again), and <b>Settings</b> and <b>Log</b> show what it lets you set, what it did and why it failed. Right-click
+              a plugin for the same. A plugin’s panels each get a button in the activity bar and open in the side panel; drag the panel’s
+              edge to make it wider, or open it in a tab.
             </P>
           </Section>
 
@@ -207,7 +211,7 @@ export function PluginDocsTabPane() {
           <Section id="start" title="Start in a minute">
             <ol className="list-decimal pl-5 space-y-2 text-[13px] text-text-secondary leading-relaxed">
               <li>
-                <b>Settings → Plugins → New plugin…</b>, give it a name and choose a folder. FilePilot makes a working plugin there (a
+                <b>Plugins → ⋯ → New plugin…</b>, give it a name and choose a folder. FilePilot makes a working plugin there (a
                 workflow step, a command and a preview) and loads it.
               </li>
               <li>
@@ -218,7 +222,7 @@ export function PluginDocsTabPane() {
               </li>
               <li>Try it: right-click a .txt file → Count words, or add the “Count lines” step to a workflow.</li>
             </ol>
-            <P>Already have a plugin folder? <b>Load a plugin folder…</b> runs it from where it is, with the same reloading.</P>
+            <P>Already have a plugin folder? <b>Plugins → ⋯ → Load a plugin folder…</b> runs it from where it is, with the same reloading.</P>
             <P>
               For a plugin you will publish, start from the <b>plugin starter</b> repository instead
               (github.com/abhibagul/filepilot-plugin-starter, “Use this template”): the same plugin with tests that run it as FilePilot
@@ -234,7 +238,7 @@ export function PluginDocsTabPane() {
               head={['Field', 'Meaning']}
               rows={[
                 ['id', 'Unique, letters, digits, . _ - (e.g. com.yourname.tool). Must match the catalogue entry.'],
-                ['name, version, description, author', 'Shown in Settings and the catalogue.'],
+                ['name, version, description, author', 'Shown in the Plugins view, on the plugin’s page and in the catalogue.'],
                 ['entry', 'The JavaScript file (default index.js), inside the folder.'],
                 ['permissions', `Any of: ${PERMISSIONS.join(', ')}. Ask for as little as you can.`],
                 ['contributes.steps', 'Workflow steps (see below).'],
@@ -325,7 +329,9 @@ export function PluginDocsTabPane() {
 
           <Section id="panels" title="Panels">
             <P>
-              A panel is listed in the sidebar and opens as a tab. Declare it under <code className={c}>panels</code>, then register a{' '}
+              A panel gets its own button in the sidebar’s activity bar and opens in the side panel, which the user can widen or open as a
+              tab, so lay it out for about 250 pixels and up. Give it an <code className={c}>icon</code>: {PANEL_ICON_NAMES.join(', ')}
+              (others show a panel icon). Declare it under <code className={c}>panels</code>, then register a{' '}
               <code className={c}>render()</code> that returns HTML. Buttons with <code className={c}>data-action</code> call{' '}
               <code className={c}>onAction(action, values)</code> with every named input; the panel is drawn again afterwards (return{' '}
               <code className={c}>false</code> to skip that).
@@ -356,7 +362,7 @@ if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
 
           <Section id="settings" title="Settings">
             <P>
-              <code className={c}>registerSetting(key, {'{ label, type, default }'})</code> adds a field under the plugin in Settings → Plugins
+              <code className={c}>registerSetting(key, {'{ label, type, default }'})</code> adds a field to the plugin’s Settings (its page in the Plugins view)
               (types: text, password, number, boolean). Read it with <code className={c}>await FilePilotAPI.getSetting(key)</code>; save your
               own values with <code className={c}>saveSetting</code>. Settings stay when the plugin is removed.
             </P>
@@ -366,7 +372,7 @@ if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
             <ul className="list-disc pl-5 space-y-1.5 text-[13px] text-text-secondary">
               <li>
                 <code className={c}>FilePilotAPI.log('info', …)</code> and <code className={c}>ctx.log(…)</code> write to the plugin’s log in
-                Settings → Plugins. Errors that stop your plugin from loading show there too, and on its card.
+                its page (Plugins view → your plugin → Log). Errors that stop your plugin from loading show there too, and in the list.
               </li>
               <li>A step’s log lines also appear in the workflow’s run log.</li>
               <li>Test workflow steps with Test run: steps with “changes”: false run; others say they would.</li>

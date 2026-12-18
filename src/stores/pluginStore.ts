@@ -261,7 +261,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       invoke('respond_plugin_request', { requestId: request_id, success, value });
     const rt = runtimes.get(plugin_id);
     if (!rt) {
-      await respond(false, `The plugin "${plugin_id}" is not running. Enable it in Settings → Plugins.`).catch(() => {});
+      await respond(false, `The plugin "${plugin_id}" is not running. Turn it on in Plugins (sidebar).`).catch(() => {});
       return;
     }
     try {

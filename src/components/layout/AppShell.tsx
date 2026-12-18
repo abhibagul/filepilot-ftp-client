@@ -27,6 +27,8 @@ import { MacroEditorTabPane } from './MacroEditorTabPane';
 import { MacroDocsTabPane } from './MacroDocsTabPane';
 import { PluginPanelTabPane } from './PluginPanelTabPane';
 import { PluginDocsTabPane } from './PluginDocsTabPane';
+import { PluginDetailsTabPane } from '../plugins/PluginDetailsTabPane';
+import { InstallReviewHost } from '../plugins/PluginParts';
 import { SshMacroEditorTabPane } from './SshMacroEditorTabPane';
 
 import { useThemeStore } from '../../stores/themeStore';
@@ -172,6 +174,11 @@ export function AppShell() {
     const onOpenSettings = (e: Event) => {
       const customEvent = e as CustomEvent;
       const initialTab = customEvent.detail?.tab || 'general';
+      // Plugins moved to the sidebar.
+      if (initialTab === 'plugins') {
+        window.dispatchEvent(new CustomEvent('show-sidebar-section', { detail: 'plugins' }));
+        return;
+      }
       setSettingsInitialTab(initialTab);
       setShowSettingsModal(true);
     };
@@ -333,6 +340,9 @@ export function AppShell() {
             if (activeTab?.type === 'plugin-panel') {
               return <PluginPanelTabPane key={activeTab.id} tab={activeTab} />;
             }
+            if (activeTab?.type === 'plugin-details') {
+              return <PluginDetailsTabPane key={activeTab.id} pluginId={activeTab.pluginId ?? ''} />;
+            }
             if (activeTab?.type === 'plugin-docs') {
               return <PluginDocsTabPane key={activeTab.id} />;
             }
@@ -423,6 +433,7 @@ export function AppShell() {
       {/* Alert Modals Overlay */}
       <AlertContainer />
       <McpApprovalDialog />
+      <InstallReviewHost />
       <ToastContainer />
       <WindowOutline />
       </div>

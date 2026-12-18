@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { SiteImportPanel } from './SiteImportPanel';
 import { AutomationPanel } from './AutomationPanel';
-import { PluginsTab } from './settings/PluginsTab';
 import { AgentsTab } from './settings/AgentsTab';
 import { BackupCard } from './MaintenanceCards';
 import { SettingsSection, NotificationsCard, VerifyUploadsCard, RestoreSessionCard, ExternalEditorCard } from './settings/PreferencesCards';
@@ -11,7 +10,7 @@ import { AccessibilityTab } from './settings/AccessibilityTab';
 import { MovedToWorkflows, movedToWorkflows } from '../workflows/MovedToWorkflows';
 import {
   X, Award, AlertCircle, CheckCircle, Loader2, Globe, Eye, EyeOff, Server, Lock, Cpu, Timer, Check, Search,
-  SlidersHorizontal, Accessibility, Keyboard, Shield, Bot, Zap, Puzzle, Building2, Import, Info, Heart,
+  SlidersHorizontal, Accessibility, Keyboard, Shield, Bot, Zap, Building2, Import, Info, Heart,
   type LucideIcon,
 } from 'lucide-react';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -31,7 +30,6 @@ type TabType =
   | 'security'
   | 'enterprise'
   | 'migration'
-  | 'plugins'
   | 'automation'
   | 'agents'
   | 'about'
@@ -95,14 +93,6 @@ const SECTIONS: Section[] = [
     group: 'Connect',
     description: 'Run macros and actions when something happens.',
     keywords: 'automation rules trigger macro event script',
-  },
-  {
-    id: 'plugins',
-    label: 'Plugins',
-    icon: Puzzle,
-    group: 'Connect',
-    description: 'Add storage types and tools made by others.',
-    keywords: 'plugin extension marketplace install protocol',
   },
   {
     id: 'migration',
@@ -1028,9 +1018,6 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
             )}
 
             {/* PLUGINS TAB */}
-            {activeTab === 'plugins' && (
-              <PluginsTab onClose={onClose} loading={loading} setLoading={setLoading} setError={setError} setSuccess={setSuccess} />
-            )}
 
             {activeTab === 'automation' &&
               (movedToWorkflows() ? (

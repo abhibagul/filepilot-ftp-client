@@ -1,7 +1,7 @@
 // @ts-check
 // My plugin: a FilePilot plugin.
-// FilePilot reloads it every time you save this file (Settings → Plugins → Load a plugin folder…).
-// The API: FilePilotAPI (types in filepilot-plugin-types; guide in Settings → Plugins → Guide).
+// FilePilot reloads it every time you save this file (Plugins in the sidebar → ⋯ → Load a plugin folder…).
+// The API: FilePilotAPI (types in filepilot-plugin-types; guide: Plugins → ⋯ → Plugin guide).
 
 // A workflow step (listed in manifest.json under contributes.steps).
 // params.file is the place chosen in the step: { path, server }.

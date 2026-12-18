@@ -161,6 +161,9 @@ export async function restoreSession(): Promise<void> {
     } else if (t.type === 'plugin-docs') {
       fs().addPluginDocsTab();
       tabIds.push(fs().activeTabId);
+    } else if (t.type === 'plugin-details' && t.pluginId) {
+      fs().addPluginDetailsTab(t.pluginId, t.title);
+      tabIds.push(fs().activeTabId);
     } else if (t.type === 'plugin-panel' && t.pluginId && t.pluginPanelId) {
       fs().addPluginPanelTab(t.pluginId, t.pluginPanelId, t.title);
       tabIds.push(fs().activeTabId);

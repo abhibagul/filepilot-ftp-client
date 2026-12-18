@@ -1,6 +1,6 @@
 # FilePilot plugin catalogue
 
-FilePilot's **Settings → Plugins** shows a catalogue of plugins and can install and update them. The catalogue is a single file, `registry.json`, in a GitHub repository. Plugin authors add their plugin with a pull request; maintainers review it and merge.
+FilePilot's **Plugins** view (in the sidebar) shows a catalogue of plugins and can install and update them. The catalogue is a single file, `registry.json`, in a GitHub repository. Plugin authors add their plugin with a pull request; maintainers review it and merge.
 
 This folder is a template for that repository. Copy it into a new repository (FilePilot expects `abhibagul/filepilot-plugins` by default; users can point Settings at another catalogue URL).
 
@@ -72,7 +72,7 @@ Each plugin runs in its own isolated worker. It has no access to the FilePilot w
 
 ## Publishing a plugin (for authors)
 
-1. Build your plugin folder: `manifest.json` plus its entry script. See *Settings → Plugins → Creator Guide* in FilePilot.
+1. Build your plugin folder: `manifest.json` plus its entry script. See the plugin guide in FilePilot (*Plugins → ⋯ → Plugin guide*).
 2. Zip the folder and attach the zip to a GitHub release of your repository.
 3. Compute its checksum:
    - macOS/Linux: `shasum -a 256 plugin.zip`

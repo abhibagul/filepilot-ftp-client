@@ -27,7 +27,7 @@ On Windows, a "Windows protected your PC" message can appear because the install
 * **AI agents (MCP):** Claude Code, Claude Desktop, Cursor and other agents can browse, read and move files on the connections you allow, read-only unless you say otherwise, and run the workflows you choose. See [AI agents](#-ai-agents-mcp).
 * **Command Line Interface (CLI):** `filepilot-cli` lists, downloads, uploads, moves and deletes files using the profiles saved in the app (same keychain entries and known hosts), for scripts and headless use.
 * **Security & Encryption:** Local configuration and credentials stored with hardware-backed encryption using standard system keychains.
-* **Plugins, isolated:** Plugins add connection types and panels from a GitHub-hosted catalogue. Each runs in its own worker with no access to saved connections, passwords or the app; internet access is a permission shown before installing. A strict content security policy protects the window.
+* **Plugins, isolated:** Plugins add connection types, workflow steps, commands, previews and panels from a GitHub-hosted catalogue, managed in the sidebar's *Plugins* view; their panels open in the side panel. Each runs in its own worker with no access to saved connections, passwords or the app; internet access is a permission shown before installing. A strict content security policy protects the window.
 * **Scheduler, sync and automations:** Scheduled folder jobs that skip unchanged files, two-way Folder Sync with conflict review, and "when X happens, do Y" automations (notifications, webhooks, scripts).
 * **Automatic updates:** Signed updates from GitHub releases, installed with one click.
 * **Bring your sites along:** Import from FileZilla, WinSCP, PuTTY/KiTTY, Cyberduck, SecureFX/SecureCRT and CSV, with their saved passwords: FileZilla and WinSCP passwords protected by a master password are unlocked when you enter it, Cyberduck's are read from the system credential store. A connection without a saved password asks for it when you connect.
@@ -172,7 +172,7 @@ FilePilot does not collect or send usage data, analytics or crash reports. It co
 
 * **The servers and cloud accounts you add**, and the Enterprise Vault, webhooks or plugins you set up.
 * **GitHub, to check for updates**: shortly after start and then twice a day it downloads the release information file of this repository. Nothing about you or your files is sent; like any web request, GitHub sees your IP address. Turn it off in *Settings → About → Check for updates automatically*.
-* **GitHub, for the plugin catalogue**: only when you open *Settings → Plugins → Marketplace*.
+* **GitHub, for the plugin catalogue**: only when you open *Plugins* in the sidebar.
 
 AI agents you connect (*Settings → AI agents*) receive the file names and file contents they ask for, within the access you give them; what they do with it is up to the agent's provider. Access is off until you turn it on.
 

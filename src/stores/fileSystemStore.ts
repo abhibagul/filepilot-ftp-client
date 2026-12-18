@@ -21,7 +21,7 @@ export interface FileSystemTab {
   selectedRemotePaths: Set<string>;
   activePane: 'local' | 'remote';
   localGitStatuses: Record<string, 'modified' | 'staged' | 'untracked' | null>;
-  type?: 'file-browser' | 'macro-editor' | 'macro-docs' | 'plugin-panel' | 'plugin-docs' | 'ssh-macro-editor' | 'workflow-editor';
+  type?: 'file-browser' | 'macro-editor' | 'macro-docs' | 'plugin-panel' | 'plugin-docs' | 'plugin-details' | 'ssh-macro-editor' | 'workflow-editor';
   macroScriptId?: string;
   workflowId?: string;
   pluginId?: string;
@@ -74,6 +74,8 @@ interface FileSystemState {
   addMacroDocsTab: () => void;
   addPluginPanelTab: (pluginId: string, panelId: string, title: string) => void;
   addPluginDocsTab: () => void;
+  /** A plugin's page: about, settings, log (installed or in the catalogue). */
+  addPluginDetailsTab: (pluginId: string, title: string) => void;
   duplicateTab: (id: string) => void;
   closeTab: (id: string) => void;
   reorderTabs: (srcIndex: number, destIndex: number) => void;
@@ -528,6 +530,37 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         activeTabId: newId,
         ...newTab
       };
+    });
+  },
+
+  addPluginDetailsTab: (pluginId, title) => {
+    set((state) => {
+      const existing = state.tabs.find((t) => t.type === 'plugin-details' && t.pluginId === pluginId);
+      if (existing) {
+        return { activeTabId: existing.id, ...existing };
+      }
+      const newId = crypto.randomUUID();
+      const newTab: FileSystemTab = {
+        id: newId,
+        title,
+        connectionId: null,
+        leftConnectionId: null,
+        localPath: '',
+        remotePath: '',
+        localEntries: [],
+        remoteEntries: [],
+        localLoading: false,
+        remoteLoading: false,
+        localError: null,
+        remoteError: null,
+        selectedLocalPaths: new Set(),
+        selectedRemotePaths: new Set(),
+        activePane: 'local',
+        localGitStatuses: {},
+        type: 'plugin-details',
+        pluginId,
+      };
+      return { tabs: [...state.tabs, newTab], activeTabId: newId, ...newTab };
     });
   },
 

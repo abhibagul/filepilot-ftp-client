@@ -38,7 +38,7 @@
       }
     },
     "settings": {
-      "description": "Settings the user fills in under Settings → Plugins (or call FilePilotAPI.registerSetting).",
+      "description": "Settings the user fills in on the plugin's page in the Plugins view (or call FilePilotAPI.registerSetting).",
       "type": "array",
       "items": {
         "type": "object",
@@ -52,7 +52,7 @@
       }
     },
     "panels": {
-      "description": "Sidebar panels; draw them with FilePilotAPI.registerPanel.",
+      "description": "Panels: each gets a button in the activity bar and opens in the side panel; draw them with FilePilotAPI.registerPanel.",
       "type": "array",
       "items": {
         "type": "object",

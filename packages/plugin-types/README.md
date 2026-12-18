@@ -31,4 +31,4 @@ In `manifest.json`:
 
 Plugins are plain JavaScript run in a sandbox: there is no `import` at run time, so these are types only. Without npm, FilePilot's **New plugin…** writes the same types as `filepilot-plugin.d.ts` into the new plugin's folder.
 
-The version follows FilePilot's: `0.5.x` describes the API of FilePilot 0.5. The guide is in FilePilot under **Settings → Plugins → Guide**.
+The version follows FilePilot's: `0.5.x` describes the API of FilePilot 0.5. The guide is in FilePilot under **Plugins (sidebar) → ⋯ → Plugin guide**.

@@ -13,7 +13,8 @@ import {
   ShieldAlert,
   ArrowLeft,
   ArrowRight,
-  XSquare, Workflow
+  XSquare, Workflow,
+  Puzzle,
 } from 'lucide-react';
 import { useFileSystemStore, type FileSystemTab } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -196,6 +197,8 @@ export const TabBar: React.FC = () => {
         return <HelpCircle {...props} />;
       case 'plugin-panel':
         return <LayoutPanelLeft {...props} />;
+      case 'plugin-details':
+        return <Puzzle {...props} />;
       case 'plugin-docs':
         return <BookOpen {...props} />;
       case 'ssh-macro-editor':

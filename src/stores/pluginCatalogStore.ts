@@ -1,0 +1,165 @@
+/**
+ * The plugin catalogue (registry.json of the plugins repository, or the
+ * user's own): what can be installed or updated. Shared by the Plugins view
+ * in the sidebar and the plugin details tab.
+ */
+import { create } from 'zustand';
+import { invoke } from '@tauri-apps/api/core';
+import { getVersion } from '@tauri-apps/api/app';
+import { usePluginStore } from './pluginStore';
+import { useModalStore } from './modalStore';
+import { useToastStore } from './toastStore';
+import { PERMISSION_TEXT, type Permission } from '../lib/pluginContributions';
+
+/** One entry of the catalogue. */
+export interface CatalogPlugin {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  author?: string;
+  homepage?: string;
+  download: string;
+  sha256: string;
+  tags?: string[];
+  /** Reviewed by the FilePilot maintainers. */
+  verified?: boolean;
+  min_app_version?: string;
+  /** Extra abilities the plugin asks for (see PERMISSION_TEXT). */
+  permissions?: string[];
+  /** What it adds to FilePilot, in a few short lines ("Workflow step “Clear cache”"). */
+  adds?: string[];
+}
+
+/** Compare dotted versions ("1.10.0" > "1.9.2"). */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  const pb = b.replace(/^v/i, '').split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+const installedVersion = (id: string) => usePluginStore.getState().plugins.find((p) => p.manifest.id === id)?.manifest.version;
+
+interface CatalogState {
+  catalog: CatalogPlugin[] | null;
+  /** Where it came from. */
+  source: string;
+  error: string | null;
+  loading: boolean;
+  appVersion: string;
+  /** Plugin being downloaded. */
+  busyId: string | null;
+  /** Load once (the first time the Plugins view opens); `force` to refresh. */
+  load: (force?: boolean) => Promise<void>;
+  install: (p: CatalogPlugin) => Promise<void>;
+  updateAll: () => Promise<void>;
+}
+
+/** The catalogue's version is newer than the installed one. */
+export function hasUpdate(p: CatalogPlugin): boolean {
+  const v = installedVersion(p.id);
+  return !!v && compareVersions(p.version, v) > 0;
+}
+
+export function needsNewerApp(p: CatalogPlugin, appVersion: string): boolean {
+  return !!p.min_app_version && compareVersions(p.min_app_version, appVersion) > 0;
+}
+
+/** Installed plugins with an update FilePilot can install. */
+export function updatable(catalog: CatalogPlugin[] | null, appVersion: string): CatalogPlugin[] {
+  return (catalog ?? []).filter((p) => hasUpdate(p) && !needsNewerApp(p, appVersion));
+}
+
+let loaded = false;
+
+export const usePluginCatalogStore = create<CatalogState>((set, get) => {
+  const toast = (m: string, kind: 'success' | 'error' | 'info' = 'info', ms?: number) => useToastStore.getState().addToast(m, kind, ms);
+
+  const download = async (p: CatalogPlugin): Promise<boolean> => {
+    set({ busyId: p.id });
+    try {
+      await invoke('install_plugin_from_url', { url: p.download, sha256: p.sha256, pluginId: p.id, permissions: p.permissions ?? [] });
+      return true;
+    } catch (e) {
+      toast(`Could not install ${p.name}: ${e}`, 'error', 10000);
+      return false;
+    } finally {
+      set({ busyId: null });
+    }
+  };
+
+  return {
+    catalog: null,
+    source: '',
+    error: null,
+    loading: false,
+    appVersion: '0.0.0',
+    busyId: null,
+
+    load: async (force = false) => {
+      if ((loaded && !force) || get().loading) return;
+      loaded = true;
+      set({ loading: true, error: null });
+      getVersion()
+        .then((v) => typeof v === 'string' && set({ appVersion: v }))
+        .catch(() => {});
+      try {
+        const res = await invoke<{ url: string; plugins: CatalogPlugin[] }>('fetch_plugin_registry');
+        set({ catalog: res.plugins, source: res.url });
+      } catch (e) {
+        set({ error: String(e), catalog: null });
+      } finally {
+        set({ loading: false });
+      }
+    },
+
+    install: async (p) => {
+      const current = installedVersion(p.id);
+      const perms = (p.permissions ?? []) as Permission[];
+      const ok = await useModalStore.getState().confirm(
+        current ? `Update ${p.name}?` : `Install ${p.name}?`,
+        [
+          `${p.name} ${p.version}${p.author ? ` by ${p.author}` : ''}.`,
+          p.verified ? 'This plugin was reviewed by the FilePilot maintainers.' : 'This plugin has NOT been reviewed by the FilePilot maintainers.',
+          ...(p.adds?.length ? [`It adds:\n${p.adds.map((a) => `• ${a}`).join('\n')}`] : []),
+          perms.length
+            ? `It asks to:\n${perms.map((x) => `• ${PERMISSION_TEXT[x]?.title ?? x}. ${PERMISSION_TEXT[x]?.detail ?? ''}`).join('\n')}`
+            : 'It asks for nothing extra: no internet, no files, no server commands.',
+          'It runs isolated from the rest of FilePilot and never sees your saved connections or passwords.',
+        ].join('\n\n'),
+      );
+      if (!ok) return;
+      if (await download(p)) {
+        await usePluginStore.getState().initializePlugins();
+        toast(current ? `${p.name} updated to ${p.version}.` : `${p.name} installed.`, 'success');
+      }
+    },
+
+    updateAll: async () => {
+      const list = updatable(get().catalog, get().appVersion);
+      const installed = usePluginStore.getState().plugins;
+      // Updates that ask for more than the installed version are reviewed one by one.
+      const asksMore = list.filter((p) => {
+        const had = installed.find((i) => i.manifest.id === p.id)?.manifest.permissions ?? [];
+        return (p.permissions ?? []).some((x) => !had.includes(x));
+      });
+      if (asksMore.length) {
+        toast(`${asksMore.map((p) => p.name).join(', ')} ask(s) for more than before: update them one at a time.`, 'info', 8000);
+      }
+      const plain = list.filter((p) => !asksMore.includes(p));
+      if (!plain.length) return;
+      const ok = await useModalStore
+        .getState()
+        .confirm(`Update ${plain.length} plugin(s)?`, plain.map((p) => `• ${p.name}: ${installedVersion(p.id)} → ${p.version}`).join('\n'));
+      if (!ok) return;
+      let done = 0;
+      for (const p of plain) if (await download(p)) done++;
+      await usePluginStore.getState().initializePlugins();
+      if (done) toast(`${done} plugin(s) updated.`, 'success');
+    },
+  };
+});

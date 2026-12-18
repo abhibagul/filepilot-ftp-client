@@ -37,7 +37,11 @@ import { ActivityButton } from './sidebar/ActivityButton';
 import { WorkspacesPanel } from './sidebar/WorkspacesPanel';
 import { WorkflowsPanel, newWorkflow } from '../workflows/WorkflowsPanel';
 import { useWorkflowStore } from '../../stores/workflowStore';
-import { PluginsPanel } from './sidebar/PluginsPanel';
+import { PluginsView, PluginsViewActions } from '../plugins/PluginsView';
+import { PluginPanelView } from '../plugins/PluginPanelView';
+import { PanelIcon } from '../plugins/PluginParts';
+import { usePluginCatalogStore, updatable } from '../../stores/pluginCatalogStore';
+import { ExternalLink } from 'lucide-react';
 
 interface SidebarProps {
   onConnect: () => void;
@@ -46,7 +50,10 @@ interface SidebarProps {
   onMigrate: () => void;
 }
 
-type Section = 'connections' | 'workspaces' | 'workflows' | 'plugins';
+/** A built-in section, or a plugin's panel ("panel:<plugin id>:<panel id>"). */
+type Section = 'connections' | 'workspaces' | 'workflows' | 'plugins' | `panel:${string}`;
+
+const panelSection = (pluginId: string, panelId: string): Section => `panel:${pluginId}:${panelId}`;
 
 const SECTIONS: { id: Section; label: string; icon: React.ReactNode }[] = [
   { id: 'connections', label: 'Connections', icon: <Server size={17} /> },
@@ -57,14 +64,27 @@ const SECTIONS: { id: Section; label: string; icon: React.ReactNode }[] = [
 
 const LAYOUT_KEY = 'filepilot_sidebar';
 
-function savedLayout(): { section: Section; open: boolean } {
+/** The panel's width: dragged by its edge, like an editor's side bar. */
+const MIN_WIDTH = 200;
+const MAX_WIDTH = 560;
+const defaultWidth = () => (typeof window !== 'undefined' && window.innerWidth >= 1280 ? 240 : 208);
+
+interface Layout {
+  section: Section;
+  open: boolean;
+  width: number;
+}
+
+function savedLayout(): Layout {
   try {
     const v = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}');
     const wanted = v.section === 'macros' ? 'workflows' : v.section;
-    const section = SECTIONS.some((s) => s.id === wanted) ? wanted : 'connections';
-    return { section, open: v.open !== false };
+    // Plugin panels register after start-up: keep the choice until then.
+    const known = SECTIONS.some((s) => s.id === wanted) || (typeof wanted === 'string' && wanted.startsWith('panel:'));
+    const width = typeof v.width === 'number' ? Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, v.width)) : defaultWidth();
+    return { section: known ? wanted : 'connections', open: v.open !== false, width };
   } catch {
-    return { section: 'connections', open: true };
+    return { section: 'connections', open: true, width: defaultWidth() };
   }
 }
 
@@ -82,14 +102,16 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
   const lock = useSecurityStore((s) => s.lock);
   const workflowCount = useWorkflowStore((s) => s.workflows.length);
   const loadScripts = useMacroStore((s) => s.loadScripts);
-  const panelCount = usePluginStore((s) => s.registeredPanels.length);
+  const panels = usePluginStore((s) => s.registeredPanels);
+  const plugins = usePluginStore((s) => s.plugins);
+  const pluginUpdates = usePluginCatalogStore((s) => updatable(s.catalog, s.appVersion).length);
   const { navigateLocal, navigateRemote, setActivePane } = useFileSystemStore();
 
-  const [{ section, open }, setLayout] = useState(savedLayout);
+  const [{ section, open, width }, setLayout] = useState(savedLayout);
   const setSection = useCallback((next: Section, forceOpen = false) => {
     setLayout((prev) => {
       // Clicking the open section again hides the panel.
-      const layout = { section: next, open: forceOpen ? true : prev.section === next ? !prev.open : true };
+      const layout = { ...prev, section: next, open: forceOpen ? true : prev.section === next ? !prev.open : true };
       localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
       return layout;
     });
@@ -114,7 +136,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
     };
     const onShow = (e: Event) => {
       const s = (e as CustomEvent).detail as Section | undefined;
-      if (s && SECTIONS.some((x) => x.id === s)) setSection(s, true);
+      if (s && (SECTIONS.some((x) => x.id === s) || s.startsWith('panel:'))) setSection(s, true);
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('show-sidebar-section', onShow);
@@ -210,8 +232,41 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
     }
   };
 
+  /** Drag the panel's right edge to resize it. */
+  const startResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = width;
+    const move = (ev: PointerEvent) => {
+      const w = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth + ev.clientX - startX));
+      setLayout((prev) => ({ ...prev, width: w }));
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.style.cursor = '';
+      setLayout((prev) => {
+        localStorage.setItem(LAYOUT_KEY, JSON.stringify(prev));
+        return prev;
+      });
+    };
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const resizeBy = (delta: number) =>
+    setLayout((prev) => {
+      const layout = { ...prev, width: Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, prev.width + delta)) };
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+      return layout;
+    });
+
   const openCount = Object.keys(sessions).length;
-  const current = SECTIONS.find((s) => s.id === section)!;
+  const panelOpen = section.startsWith('panel:') ? panels.find((p) => panelSection(p.pluginId, p.id) === section) : undefined;
+  const pluginName = (id: string) => plugins.find((p) => p.manifest.id === id)?.manifest.name ?? id;
+  const current = panelOpen
+    ? { id: section, label: panelOpen.title, icon: null }
+    : (SECTIONS.find((s) => s.id === section) ?? SECTIONS.find((s) => s.id === 'plugins')!);
 
   const headerAction = (() => {
     const cls =
@@ -226,6 +281,19 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
       return (
         <button type="button" onClick={newWorkflow} className={cls} title="New workflow" aria-label="New workflow">
           <Plus size={14} />
+        </button>
+      );
+    if (section === 'plugins') return <PluginsViewActions />;
+    if (panelOpen)
+      return (
+        <button
+          type="button"
+          onClick={() => useFileSystemStore.getState().addPluginPanelTab(panelOpen.pluginId, panelOpen.id, panelOpen.title)}
+          className={cls}
+          title="Open in a tab"
+          aria-label={`Open ${panelOpen.title} in a tab`}
+        >
+          <ExternalLink size={13} />
         </button>
       );
     return null;
@@ -250,10 +318,26 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
             active={open && section === s.id}
             onClick={() => setSection(s.id)}
             ariaControls="sidebar-panel"
-            badge={s.id === 'workflows' ? workflowCount : s.id === 'plugins' ? panelCount : undefined}
+            badge={s.id === 'workflows' ? workflowCount : s.id === 'plugins' && pluginUpdates ? pluginUpdates : undefined}
             dot={s.id === 'connections' && openCount > 0 ? 'var(--color-accent-green)' : undefined}
           />
         ))}
+        {/* Each plugin panel has its own button, like an editor's extension views. */}
+        {panels.length > 0 && <div className="w-6 my-1 border-t border-border" />}
+        {panels.map((p) => {
+          const id = panelSection(p.pluginId, p.id);
+          return (
+            <ActivityButton
+              key={id}
+              label={p.title}
+              hint={section === id && open ? `${pluginName(p.pluginId)} · click to hide` : `From ${pluginName(p.pluginId)}`}
+              icon={<PanelIcon name={p.icon} />}
+              active={open && section === id}
+              onClick={() => setSection(id)}
+              ariaControls="sidebar-panel"
+            />
+          );
+        })}
         <div className="w-6 my-1 border-t border-border" />
         <ActivityButton label="Migration wizard" hint="Copy or move a whole folder" icon={<CloudLightning size={17} />} onClick={onMigrate} />
 
@@ -282,7 +366,31 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
 
       {/* Panel */}
       {open && (
-        <aside id="sidebar-panel" aria-label={current.label} data-region="Sidebar panel" className="flex flex-col w-52 xl:w-60 shrink-0 bg-surface-1 border-r border-border min-h-0">
+        <aside
+          id="sidebar-panel"
+          aria-label={current.label}
+          data-region="Sidebar panel"
+          style={{ width }}
+          className="relative flex flex-col shrink-0 bg-surface-1 border-r border-border min-h-0"
+        >
+          {/* The resize handle on the right edge (arrow keys work too). */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize the side panel"
+            aria-valuemin={MIN_WIDTH}
+            aria-valuemax={MAX_WIDTH}
+            aria-valuenow={width}
+            tabIndex={0}
+            onPointerDown={startResize}
+            onDoubleClick={() => resizeBy(defaultWidth() - width)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft') resizeBy(-16);
+              if (e.key === 'ArrowRight') resizeBy(16);
+            }}
+            title="Drag to resize (double-click: default width)"
+            className="absolute top-0 -right-1 w-2 h-full z-10 cursor-col-resize hover:bg-brand-500/30 focus:bg-brand-500/40 focus:outline-none"
+          />
           <div className="flex items-center gap-1 h-10 px-3 border-b border-border shrink-0">
             <h2 className="flex-1 text-[11px] font-bold uppercase tracking-wider text-text-secondary truncate">{current.label}</h2>
             {headerAction}
@@ -296,7 +404,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
               <PanelLeftClose size={14} />
             </button>
           </div>
-          <div className="flex-1 overflow-y-auto px-2 py-2 min-h-0">
+          <div className={`flex-1 min-h-0 ${panelOpen ? 'flex flex-col overflow-hidden' : 'overflow-y-auto px-2 py-2'}`}>
             {section === 'connections' && (
               <div className="space-y-4">
                 <SavedConnections
@@ -317,9 +425,8 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
             )}
             {section === 'workspaces' && <WorkspacesPanel onOpenLocal={openLocal} onPinClick={handlePinClick} />}
             {section === 'workflows' && <WorkflowsPanel />}
-            {section === 'plugins' && (
-              <PluginsPanel onManage={() => window.dispatchEvent(new CustomEvent('open-settings-modal', { detail: { tab: 'plugins' } }))} />
-            )}
+            {(section === 'plugins' || (section.startsWith('panel:') && !panelOpen)) && <PluginsView />}
+            {panelOpen && <PluginPanelView key={section} pluginId={panelOpen.pluginId} panelId={panelOpen.id} />}
           </div>
         </aside>
       )}

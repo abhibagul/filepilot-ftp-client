@@ -1,5 +1,5 @@
 // FilePilot plugin API: the FilePilotAPI object your index.js is given.
-// Guide: FilePilot → Settings → Plugins → Guide.
+// Guide: FilePilot → Plugins (sidebar) → ⋯ → Plugin guide.
 // In an editor: keep this file next to index.js, or install
 // filepilot-plugin-types and list it in jsconfig.json "types".
 
@@ -71,7 +71,7 @@ interface HttpResponse {
 
 interface PanelOptions {
   title: string;
-  /** A lucide icon name, e.g. "Cloud". */
+  /** Its button in the activity bar: a lucide icon name, e.g. "Cloud" (the plugin guide lists those FilePilot has). */
   icon?: string;
   /** The panel's HTML (no scripts). Buttons with data-action="…" call onAction. */
   render(): Promise<string> | string;
@@ -158,7 +158,7 @@ declare const FilePilotAPI: {
   /** A panel (manifest "panels"). */
   registerPanel(id: string, options: PanelOptions): void;
   refreshPanel(id: string): void;
-  /** A setting the user fills in under Settings → Plugins. */
+  /** A setting the user fills in on the plugin's page (Plugins view → the plugin → Settings). */
   registerSetting(key: string, options: SettingOptions): void;
   getSetting(key: string): Promise<string | null>;
   saveSetting(key: string, value: string): Promise<void>;
@@ -170,6 +170,6 @@ declare const FilePilotAPI: {
    * Only internet addresses: never this computer or the local network.
    */
   http(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<HttpResponse>;
-  /** A line in the plugin's log (Settings → Plugins → the plugin → Log). */
+  /** A line in the plugin's log (Plugins view → the plugin → Log). */
   log(level: 'info' | 'warn' | 'error', message: string): void;
 };
