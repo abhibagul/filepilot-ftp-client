@@ -123,25 +123,22 @@ describe('plugins in the sidebar', () => {
     expect(tab?.title).toBe('Example tools');
   });
 
-  it('shows a plugin’s page: banner, README, what it adds, permissions, settings, activity, what’s new', async () => {
+  it('shows a plugin’s page: header, what it adds, settings, permissions, readme, activity, what’s new', async () => {
     await render(<PluginDetailsTabPane pluginId="com.example.tools" />);
-    // Banner: state, update, review, actions.
-    expect(text()).toContain('Version 2.0.0 is out');
-    expect(button('Update')).toBeTruthy();
+    // Header: update, review, actions.
+    expect(button('Update to 2.0.0')).toBeTruthy();
     expect(text()).toContain('Reviewed');
     expect(host.querySelector('[aria-label="Remove"]')).toBeTruthy();
-    // About: its README, as HTML, without anything loaded from the internet.
+    // Its README, as HTML, without anything loaded from the internet.
     expect(host.querySelector('.fp-markdown h1')?.textContent).toBe('Example tools');
     expect(host.querySelector('.fp-markdown strong')?.textContent).toBe('useful');
     expect(host.querySelector('.fp-markdown img')).toBeNull();
-    // Everything on one page, no tabs.
     expect(text()).toContain('What it adds');
     expect(text()).toContain('Ping these files');
     expect(text()).toContain('Toolbar');
     expect(text()).toContain('*.html');
     expect(text()).toContain('Connect to the internet');
-    expect(text()).toContain('It can never');
-    expect(text()).toContain('See your passwords');
+    expect(text()).toContain('can never see your passwords');
     expect(text()).toContain('API token');
     expect(text()).toContain('pinged');
     expect(text()).toContain('What’s new');
@@ -151,17 +148,16 @@ describe('plugins in the sidebar', () => {
   it('shows a catalogue plugin that is not installed, from its release zip', async () => {
     await render(<PluginDetailsTabPane pluginId="com.example.new" />);
     expect(text()).toContain('Brand new');
-    expect(text()).toContain('Not installed');
     expect(text()).toContain('Not reviewed');
-    expect(text()).toContain('Get Brand new');
+    expect(button('Install')).toBeTruthy();
     expect(text()).not.toContain('Activity');
     // No README: its description instead.
     expect(text()).toContain('Not installed yet');
     // What it adds, from the manifest in its zip.
     expect(text()).toContain('Say hello');
     expect(text()).toContain('Only looks');
-    expect(text()).toContain('Asks for Who');
-    expect(text()).toContain('Needs no extra permission');
+    expect(text()).toContain('asks for Who');
+    expect(text()).toContain('It needs no extra permission');
   });
 
   it('gives each plugin panel a button in the activity bar, opening in the side panel', async () => {

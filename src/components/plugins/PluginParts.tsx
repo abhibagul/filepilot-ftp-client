@@ -45,29 +45,15 @@ export function pluginIconName(m?: Partial<PluginManifest> | null): string | und
   return known(m.icon) ?? known(m.panels?.[0]?.icon) ?? known(m.contributes?.steps?.[0]?.icon);
 }
 
-/** A steady colour per plugin, from its id (a hue, 0–359). */
-export function hueOf(id: string): number {
-  let h = 0;
-  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) % 360;
-  return h;
-}
-
-/** A plugin's tile: its icon on its colour. */
-export function PluginTile({ id, icon, size = 32, muted = false }: { id: string; icon?: string; size?: number; muted?: boolean }) {
-  const hue = hueOf(id);
+/** A plugin's icon, in the app's quiet green tint (grey when off). */
+export function PluginTile({ icon, size = 32, muted = false }: { id?: string; icon?: string; size?: number; muted?: boolean }) {
   return (
     <span
       aria-hidden
-      className="shrink-0 inline-flex items-center justify-center rounded-[22%]"
-      style={{
-        width: size,
-        height: size,
-        background: muted ? 'var(--color-surface-2)' : `linear-gradient(135deg, hsl(${hue} 70% 50% / 0.28), hsl(${(hue + 40) % 360} 70% 45% / 0.14))`,
-        color: muted ? 'var(--color-text-muted)' : `hsl(${hue} 75% 58%)`,
-        boxShadow: muted ? undefined : `inset 0 0 0 1px hsl(${hue} 70% 55% / 0.25)`,
-      }}
+      className={`shrink-0 inline-flex items-center justify-center rounded-lg ${muted ? 'bg-surface-2 text-text-muted' : 'bg-brand-500/10 text-brand-400'}`}
+      style={{ width: size, height: size }}
     >
-      <PanelIcon name={icon} size={Math.round(size * 0.52)} fallback={Puzzle} />
+      <PanelIcon name={icon} size={Math.round(size * 0.5)} fallback={Puzzle} />
     </span>
   );
 }

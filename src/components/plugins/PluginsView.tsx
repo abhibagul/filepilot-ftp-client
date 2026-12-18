@@ -125,7 +125,7 @@ function InstalledRow({ plugin, catalogEntry, onMenu }: { plugin: PluginDetails;
       title={error ? `Not running: ${error}` : m.description}
       className={`group flex items-center gap-2.5 w-full px-2 py-1.5 rounded-md text-left border-none bg-transparent hover:bg-surface-hover cursor-pointer ${plugin.enabled ? '' : 'opacity-60'}`}
     >
-      <PluginTile id={m.id} icon={pluginIconName(m)} size={28} muted={!plugin.enabled} />
+      <PluginTile icon={pluginIconName(m)} size={28} muted={!plugin.enabled} />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-1.5">
           <span className="truncate text-xs font-semibold text-text-primary">{m.name}</span>
@@ -146,7 +146,7 @@ function AvailableRow({ p }: { p: CatalogPlugin }) {
   return (
     <div className="group flex items-center gap-2 w-full px-2 py-1.5 rounded-md hover:bg-surface-hover">
       <button type="button" onClick={() => openDetails(p.id, p.name)} className="flex items-center gap-2.5 min-w-0 flex-1 text-left border-none bg-transparent p-0 cursor-pointer">
-        <PluginTile id={p.id} size={28} />
+        <PluginTile size={28} />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1">
             <span className="truncate text-xs font-semibold text-text-primary">{p.name}</span>
@@ -161,7 +161,7 @@ function AvailableRow({ p }: { p: CatalogPlugin }) {
         disabled={busyId !== null || tooNew}
         title={tooNew ? `Needs FilePilot ${p.min_app_version} or newer` : `Install ${p.name}`}
         aria-label={`Install ${p.name}`}
-        className="shrink-0 inline-flex items-center gap-1 h-5 px-1.5 rounded bg-brand-500 hover:bg-brand-400 text-white text-[10px] font-semibold border-none cursor-pointer disabled:opacity-50"
+        className="shrink-0 inline-flex items-center gap-1 h-6 px-2 rounded-md border border-brand-500/60 bg-transparent hover:bg-brand-500/10 text-brand-400 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
       >
         {busyId === p.id ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />} Install
       </button>
