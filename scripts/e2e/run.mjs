@@ -12,6 +12,9 @@
 //                    "none" for this computer only)
 //   TAURI_DRIVER     the tauri-driver command (default: tauri-driver)
 //   NATIVE_DRIVER    on Windows: path of msedgedriver.exe for tauri-driver
+//   E2E_WORDPRESS_PLUGIN  folder of the WordPress helper plugin
+//                    (filepilot-plugins/plugins/wordpress): also test it against
+//                    the "wordpress" servers of the compose file
 //
 // The tests talk WebDriver (https://www.w3.org/TR/webdriver2/) to
 // tauri-driver, find the main window and call window.__filepilotTest there.
@@ -318,6 +321,52 @@ async function localTests() {
   });
 }
 
+async function wordpressTests(pluginDir) {
+  const P = 'com.filepilot.wordpress';
+  const wp = '/var/www/html';
+  const id = await app(
+    'saveProfile',
+    { name: 'E2E WordPress', protocol: 'sftp', host: '127.0.0.1', port: 2223, username: 'tester', options: { host_key_policy: 'accept_any' } },
+    'password'
+  );
+  const wpStep = (kind, params = {}) => step(`plugin:${P}/${kind}`, { server: id, folder: wp, ...params });
+
+  await test('WordPress: install the helper plugin', async () => {
+    await app('installPlugin', pluginDir, P, ['db-backup', 'maintenance', 'clear-cache']);
+  });
+
+  await test('WordPress: unattended runs need SSH consent first', async () => {
+    const r = await run(workflow('WordPress without consent', [wpStep('clear-cache')]), 'failed');
+    assert(/has not been allowed/.test(r.message), `Refused for another reason: ${r.message}`);
+    // What "Allow" in the consent question saves.
+    await app('setSetting', `plugin:${P}:ssh-ok:${id}`, 'true');
+  });
+
+  await test('WordPress: back up the database', async () => {
+    const file = `/tmp/e2e-${RUN}.sql`;
+    const r = await run(workflow('WordPress backup', [wpStep('db-backup', { file })]));
+    assert(r.steps[0].message === `Exported to ${file}`, `Step said: ${r.steps[0].message}`);
+    const sql = await app('fp', 'readText', [id, file]);
+    assert(/CREATE TABLE `wp_options`/.test(sql), `The export does not look like the WordPress database: ${String(sql).slice(0, 200)}`);
+  });
+
+  await test('WordPress: maintenance mode on and off', async () => {
+    await run(workflow('Maintenance on', [wpStep('maintenance', { mode: 'on' })]));
+    assert(await exists(id, `${wp}/.maintenance`), 'No .maintenance file after switching it on');
+    await run(workflow('Maintenance off', [wpStep('maintenance', { mode: 'off' })]));
+    assert(!(await exists(id, `${wp}/.maintenance`)), '.maintenance is still there after switching it off');
+  });
+
+  await test('WordPress: clear caches', async () => {
+    await run(workflow('Clear caches', [wpStep('clear-cache')]));
+  });
+
+  await test('WordPress: right-click "version and updates"', async () => {
+    const message = await app('pluginCommand', P, 'status', [{ name: 'wp-config.php', path: `${wp}/wp-config.php`, isDir: false }], id);
+    assert(/^WordPress 6\.7\.1/.test(message ?? ''), `The command said: ${message}`);
+  });
+}
+
 // ── Run ───────────────────────────────────────────────────────────────────
 
 const driver = await startDriver();
@@ -334,6 +383,7 @@ try {
 
   await localTests();
   for (const key of wanted) await serverTests(key);
+  if (process.env.E2E_WORDPRESS_PLUGIN) await wordpressTests(process.env.E2E_WORDPRESS_PLUGIN);
   await app('disconnectAll');
 } catch (e) {
   console.error(`\nThe tests could not run: ${e.stack || e}`);

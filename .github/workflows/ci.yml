@@ -94,16 +94,22 @@ jobs:
             libdbus-1-dev pkg-config webkit2gtk-driver xvfb gnome-keyring dbus-x11
       - name: tauri-driver
         run: cargo install tauri-driver --locked
-      - name: Start test servers
-        run: docker compose -f tests/servers/docker-compose.yml up -d --wait --wait-timeout 300
+      # The WordPress helper plugin is tested against a WordPress over SSH.
+      - uses: actions/checkout@v7
+        with:
+          repository: abhibagul/filepilot-plugins
+          path: filepilot-plugins
+      - name: Start test servers (with WordPress)
+        run: docker compose -f tests/servers/docker-compose.yml --profile wordpress up -d --build --wait --wait-timeout 600
       - run: npm ci
       - name: Build the app with test hooks
         run: npm run tauri build -- --debug --no-bundle --config '{"identifier":"com.filepilot.e2e","build":{"beforeBuildCommand":"npm run build:e2e"}}'
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-      - name: Workflows against SFTP, FTP, FTPS and S3
+      - name: Workflows against SFTP, FTP, FTPS, S3 and WordPress
         env:
           FILEPILOT_APP: target/debug/filepilot
+          E2E_WORDPRESS_PLUGIN: ${{ github.workspace }}/filepilot-plugins/plugins/wordpress
           # No notification service on the runner: the deploy test leaves out
           # its desktop notification.
           E2E_NO_NOTIFICATIONS: '1'
@@ -113,4 +119,4 @@ jobs:
             xvfb-run -a node scripts/e2e/run.mjs'
       - name: Server logs
         if: failure()
-        run: docker compose -f tests/servers/docker-compose.yml logs
+        run: docker compose -f tests/servers/docker-compose.yml --profile wordpress logs

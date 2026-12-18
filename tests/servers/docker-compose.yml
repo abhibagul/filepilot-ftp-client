@@ -57,3 +57,34 @@ services:
       interval: 2s
       timeout: 3s
       retries: 60
+
+  # WordPress over SSH, for the WordPress helper plugin's end-to-end tests.
+  # Only with `--profile wordpress`.
+  db:
+    image: mariadb:11
+    profiles: [wordpress]
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wp
+      MARIADB_PASSWORD: wp
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+
+  wordpress:
+    build: ./wordpress
+    profiles: [wordpress]
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "2223:22"
+    # Ready once WordPress is installed and sshd listens.
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 22"]
+      interval: 3s
+      timeout: 3s
+      retries: 100

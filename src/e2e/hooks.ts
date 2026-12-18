@@ -4,7 +4,11 @@
 // The test drives the real app through WebDriver and calls
 // window.__filepilotTest.call(name, args), which resolves with JSON.
 import { useConnectionStore } from '../stores/connectionStore';
-import { createApi } from '../lib/macroSandbox';
+import { usePluginStore } from '../stores/pluginStore';
+import { createApi, resolveConnection } from '../lib/macroSandbox';
+import { runPluginCommand, type CommandFile } from '../lib/pluginBridge';
+import { stepDef } from '../lib/workflows/catalog';
+import { saveSetting } from '../lib/tauri-api';
 import { runWorkflow } from '../lib/workflows/engine';
 import { RECIPES, workflowFromRecipe } from '../lib/workflows/recipes';
 import type { Workflow, WorkflowRun } from '../lib/workflows/types';
@@ -60,6 +64,29 @@ const calls: Record<string, Call> = {
       ask: async () => options.answer ?? false,
       triggerLabel: 'End-to-end test',
     }),
+
+  /** Install a plugin from a folder; resolves once its workflow steps are registered. */
+  installPlugin: async (folder: string, pluginId: string, steps: string[]) => {
+    await usePluginStore.getState().installPlugin(folder);
+    const deadline = Date.now() + 30_000;
+    while (steps.some((s) => !stepDef(`plugin:${pluginId}/${s}`))) {
+      if (Date.now() > deadline) throw new Error(`The steps of ${pluginId} did not appear`);
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return true;
+  },
+
+  /** Save an app setting (e.g. a plugin's SSH consent, as "Allow" does). */
+  setSetting: async (key: string, value: string) => {
+    await saveSetting(key, value);
+    return true;
+  },
+
+  /** A plugin's right-click command on files of a saved connection (by name or id). */
+  pluginCommand: async (pluginId: string, commandId: string, files: CommandFile[], connection: string) => {
+    const id = await resolveConnection(connection);
+    return (await runPluginCommand(pluginId, commandId, files, id === 'local' ? null : id)) ?? null;
+  },
 
   /** What the fp calls logged since the last time. */
   takeLog: () => log.splice(0, log.length),
