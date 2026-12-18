@@ -123,29 +123,62 @@ describe('plugins in the sidebar', () => {
     expect(tab?.title).toBe('Example tools');
   });
 
-  it('shows a plugin’s page: header, what it adds, settings, permissions, readme, activity, what’s new', async () => {
+  it('shows a plugin’s page: summary card, then one section at a time', async () => {
     await render(<PluginDetailsTabPane pluginId="com.example.tools" />);
-    // Header: update, review, actions.
+    const open = async (label: string) => act(async () => button(label).click());
+    // Summary card: actions, review, and what it adds, may do and needs.
     expect(button('Update to 2.0.0')).toBeTruthy();
     expect(text()).toContain('Reviewed');
     expect(host.querySelector('[aria-label="Remove"]')).toBeTruthy();
-    // Its README, as HTML, without anything loaded from the internet.
-    // Its first heading is the name the page already shows.
+    expect(text()).toContain('1 command');
+    expect(text()).toContain('Use the internet');
+    // Overview: its README, without its title or anything from the internet.
     expect(host.querySelector('.fp-markdown h1')).toBeNull();
     expect(Array.from(host.querySelectorAll('.fp-markdown h2')).map((h) => h.textContent)).toContain('Setup');
     expect(host.querySelector('.fp-markdown strong')?.textContent).toBe('useful');
     expect(host.querySelector('.fp-markdown img')).toBeNull();
-    expect(text()).toContain('What it adds');
+    await open('Features');
     expect(text()).toContain('Ping these files');
     expect(text()).toContain('Toolbar');
     expect(text()).toContain('*.html');
+    await open('Permissions');
     expect(text()).toContain('Connect to the internet');
     expect(text()).toContain('It can never');
     expect(text()).toContain('See your passwords or saved connections');
+    await open('Settings');
     expect(text()).toContain('API token');
+    await open('Activity');
     expect(text()).toContain('pinged');
-    expect(text()).toContain('What’s new');
+    await open('What’s new');
     expect(text()).toContain('Faster pings');
+    await open('Details');
+    expect(text()).toContain('com.example.tools');
+    expect(text()).toContain('In the catalogue');
+  });
+
+  it('keeps a compact header with the actions once the summary card scrolls away', async () => {
+    let report: (visible: boolean) => void = () => {};
+    const Real = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver;
+    (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = class {
+      constructor(cb: (e: { isIntersecting: boolean }[]) => void) {
+        report = (visible) => cb([{ isIntersecting: visible }]);
+      }
+      observe() {}
+      disconnect() {}
+    };
+    try {
+      await render(<PluginDetailsTabPane pluginId="com.example.tools" />);
+      const updates = () => Array.from(host.querySelectorAll('button')).filter((b) => b.textContent?.includes('Update to 2.0.0')).length;
+      expect(updates()).toBe(1);
+      await act(async () => report(false));
+      // The card's actions, and the same in the header that stays on top.
+      expect(updates()).toBe(2);
+      expect(host.querySelector('[aria-hidden="false"]')?.textContent).toContain('Example tools');
+      await act(async () => report(true));
+      expect(updates()).toBe(1);
+    } finally {
+      (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = Real;
+    }
   });
 
   it('shows a catalogue plugin that is not installed, from its release zip', async () => {
@@ -153,18 +186,20 @@ describe('plugins in the sidebar', () => {
     expect(text()).toContain('Brand new');
     expect(text()).toContain('Not reviewed');
     expect(button('Install')).toBeTruthy();
+    expect(text()).toContain('Nothing extra');
     expect(text()).not.toContain('Activity');
     // No README: its description instead.
     expect(text()).toContain('Not installed yet');
-    // What it adds, from the manifest in its zip.
+    // What it adds, from the manifest in its zip: one line each, opened for more.
+    await act(async () => button('Features').click());
     expect(text()).toContain('Say hello');
     expect(text()).toContain('Only looks');
-    // One line each; opened, a step says what it asks for.
     expect(text()).not.toContain('Asks for: Who');
     const row = Array.from(host.querySelectorAll('[role="button"]')).find((el) => el.textContent?.includes('Say hello')) as HTMLElement;
     await act(async () => row.click());
     expect(text()).toContain('Asks for: Who');
     expect(text()).toContain('Runs in test runs too');
+    await act(async () => button('Permissions').click());
     expect(text()).toContain('Needs no extra permission');
   });
 
