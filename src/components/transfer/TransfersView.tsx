@@ -13,6 +13,7 @@ import { useToastStore } from '../../stores/toastStore';
 import { formatBytes, formatSpeed, formatEta } from '../../lib/formatters';
 import { originOf } from '../../lib/transferOrigins';
 import { isPermissionFailure, useSudoStore } from '../../lib/sudoUpload';
+import { useSafetyStore } from '../../lib/safety';
 import type { TransferProgress } from '../../types/transfer';
 import { TransferReportModal } from './TransferReportModal';
 
@@ -225,7 +226,8 @@ function Row({ item }: { item: TransferItem }) {
   const t = item.kind === 'transfer' ? item.t : null;
   const total = t?.total_bytes ?? (item.kind === 'offline' ? item.item.total_bytes : undefined);
   const percent = t && total ? Math.min(100, Math.round((t.transferred_bytes / total) * 100)) : 0;
-  const refused = t ? isPermissionFailure(t) && !!t.connection_id && !!useConnectionStore.getState().sshCredentials(t.connection_id) : false;
+  const sudoOn = useSafetyStore((st) => st.sudo);
+  const refused = sudoOn && t ? isPermissionFailure(t) && !!t.connection_id && !!useConnectionStore.getState().sshCredentials(t.connection_id) : false;
   const canRetry = !!t && group === 'failed' && !!originOf(t.id);
 
   const Icon = migrate ? ArrowLeftRight : isUpload ? ArrowUp : ArrowDown;

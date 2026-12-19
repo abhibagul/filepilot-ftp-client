@@ -3,7 +3,8 @@ import {
   Search, Command, FileCode, HelpCircle, Laptop, Server, HardDrive, 
   Settings, RefreshCw, Sliders, LogOut, Shuffle, ShieldCheck,
   Play, Workflow as WorkflowIcon, Puzzle,
-} from 'lucide-react';
+Trash2, } from 'lucide-react';
+import { openBin } from '../file-browser/BinDialog';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useModalStore } from '../../stores/modalStore';
@@ -177,6 +178,21 @@ export function CommandPalette() {
         } catch (err) {
           notify('Failed to create directory: ' + err, 'error', 8000);
         }
+      },
+    },
+    {
+      id: 'open-bin',
+      name: 'Open the bin (put back deleted files)',
+      category: 'Files',
+      icon: Trash2,
+      action: () => {
+        // The server of the pane in use (the right one when the left is this computer).
+        const conn = activePane === 'local' && leftConnectionId ? leftConnectionId : activeConnection?.connection_id;
+        if (!conn) {
+          notify('Connect to a server first: each server has its own bin.', 'info');
+          return;
+        }
+        openBin(conn);
       },
     },
     {

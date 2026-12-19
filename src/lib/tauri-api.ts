@@ -147,6 +147,50 @@ export async function deleteEntry(connectionId: string, path: string, isDirector
   return invoke('delete_entry', { connectionId, path, isDirectory });
 }
 
+// ── The bin (deleting on a server moves there) ───────────────────────
+
+export interface BinItem {
+  id: string;
+  name: string;
+  original_path: string;
+  /** Unix seconds. */
+  deleted_at: number;
+  is_dir: boolean;
+  size?: number | null;
+}
+
+export interface BinOutcome {
+  path: string;
+  item?: BinItem | null;
+  error?: string | null;
+}
+
+/** Move to the server's bin; then erase what is older than `keepDays`. */
+export async function binDelete(connectionId: string, paths: string[], keepDays?: number): Promise<BinOutcome[]> {
+  checkWriteLock(connectionId);
+  return invoke('bin_delete', { connectionId, targets: paths.map((path) => ({ path })), keepDays: keepDays ?? null });
+}
+
+export async function binList(connectionId: string): Promise<{ root: string; items: BinItem[] }> {
+  return invoke('bin_list', { connectionId });
+}
+
+export async function binRestore(connectionId: string, ids: string[]): Promise<{ id: string; restored_to?: string | null; error?: string | null }[]> {
+  checkWriteLock(connectionId);
+  return invoke('bin_restore', { connectionId, ids });
+}
+
+/** Erase from the bin for good; no ids: empty it. */
+export async function binErase(connectionId: string, ids?: string[]): Promise<number> {
+  checkWriteLock(connectionId);
+  return invoke('bin_erase', { connectionId, ids: ids ?? null });
+}
+
+/** Files on this computer to the system Recycle Bin. */
+export async function moveToRecycleBin(paths: string[]): Promise<void> {
+  return invoke('move_to_recycle_bin', { paths });
+}
+
 /** Asked before a rename or move; false cancels it (production servers). */
 type RenameGuard = (connectionId: string, oldPath: string, newPath: string) => Promise<boolean>;
 let renameGuard: RenameGuard | null = null;

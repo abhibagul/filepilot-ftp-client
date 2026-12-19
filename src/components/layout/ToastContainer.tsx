@@ -43,6 +43,23 @@ export function ToastContainer() {
           {getIcon(toast.type)}
           <div className="flex-1 min-w-0 break-words select-text text-[11px] font-semibold text-text-primary leading-snug font-sans">
             {toast.message}
+            {toast.actions && toast.actions.length > 0 && (
+              <div className="mt-2 flex items-center gap-1.5">
+                {toast.actions.map((a) => (
+                  <button
+                    key={a.label}
+                    type="button"
+                    onClick={() => {
+                      removeToast(toast.id);
+                      a.onClick();
+                    }}
+                    className="h-6 px-2.5 rounded-md border border-border bg-surface-1 hover:bg-surface-hover text-[11px] font-semibold text-text-primary cursor-pointer"
+                  >
+                    {a.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           <button aria-label="Dismiss notification"
             onClick={() => removeToast(toast.id)}

@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
-import { RefreshCw, HardDrive, Server, Eye, Search, X, ChevronDown } from 'lucide-react';
+import { RefreshCw, HardDrive, Server, Eye, Search, X, ChevronDown, Trash2 } from 'lucide-react';
+import { openBin } from './BinDialog';
+import { useSafetyStore } from '../../lib/safety';
 import { PathBar } from './PathBar';
 import { NotConnected } from './NotConnected';
 import { FileList } from './FileList';
@@ -52,6 +54,7 @@ export function FileBrowser({
   const [showConnDropdown, setShowConnDropdown] = useState(false);
 
   const currentConnId = icon === 'local' ? leftConnectionId : rightConnectionId;
+  const binOn = useSafetyStore((s) => s.bin);
 
   const loadActiveConns = async () => {
     try {
@@ -281,6 +284,19 @@ export function FileBrowser({
         >
           <Eye size={12} />
         </button>
+
+        {/* This server's bin: what was deleted here, to put back */}
+        {binOn && currentConnId && (
+          <button
+            type="button"
+            onClick={() => openBin(currentConnId)}
+            className="p-1 rounded hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors duration-100 shrink-0 border-none bg-transparent cursor-pointer mr-1"
+            title="Bin: put back deleted files"
+            aria-label="Open this server's bin"
+          >
+            <Trash2 size={12} />
+          </button>
+        )}
 
         <button
           onClick={onRefresh}

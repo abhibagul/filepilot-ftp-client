@@ -7,12 +7,13 @@ import { SettingsSection, NotificationsCard, VerifyUploadsCard, RestoreSessionCa
 import { AboutTab, CreditsTab } from './settings/AboutTab';
 import { KeyboardTab } from './settings/KeyboardTab';
 import { AccessibilityTab } from './settings/AccessibilityTab';
+import { SafetyTab } from './settings/SafetyTab';
 import { MovedToWorkflows, movedToWorkflows } from '../workflows/MovedToWorkflows';
 import {
   X, Award, AlertCircle, CheckCircle, Loader2, Globe, Eye, EyeOff, Server, Lock, Cpu, Timer, Check, Search,
   SlidersHorizontal, Accessibility, Keyboard, Shield, Bot, Zap, Building2, Import, Info, Heart,
   type LucideIcon,
-} from 'lucide-react';
+ShieldCheck, } from 'lucide-react';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { getSetting, saveSetting, testWebhookNotification, fetchVaultProfiles, testVaultConnection, reloadBandwidthSettings } from '../../lib/tauri-api';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
@@ -26,6 +27,7 @@ interface SettingsModalProps {
 type TabType =
   | 'general'
   | 'accessibility'
+  | 'safety'
   | 'keyboard'
   | 'security'
   | 'enterprise'
@@ -61,6 +63,14 @@ const SECTIONS: Section[] = [
     group: 'Preferences',
     description: 'Size, motion, keyboard use and screen readers.',
     keywords: 'zoom size bigger smaller text font scale motion animation reduce screen reader narrator nvda voiceover',
+  },
+  {
+    id: 'safety',
+    label: 'Safety',
+    icon: ShieldCheck,
+    group: 'Preferences',
+    description: 'A bin for deleted files, verified transfers, and sudo when a server says no.',
+    keywords: 'bin trash recycle undo delete restore checksum verify integrity sha256 sudo superuser permission safety',
   },
   {
     id: 'keyboard',
@@ -177,7 +187,6 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
   const [bandwidthLimit, setBandwidthLimit] = useState(500); // in KB/s
   const [bandwidthStart, setBandwidthStart] = useState(9); // 9 AM
   const [bandwidthEnd, setBandwidthEnd] = useState(17); // 5 PM
-  const [integrityCheck, setIntegrityCheck] = useState(false);
   const [ipAllowlist, setIpAllowlist] = useState('');
   const [showDecryptionPassword, setShowDecryptionPassword] = useState(false);
   const [testingVault, setTestingVault] = useState(false);
@@ -208,7 +217,6 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
         const bl = await getSetting('bandwidth_scheduled_limit');
         const bs = await getSetting('bandwidth_scheduled_start_hour');
         const be = await getSetting('bandwidth_scheduled_end_hour');
-        const ic = await getSetting('integrity_check');
         const ipa = await getSetting('ip_allowlist');
         
         if (pe) setEnableParallel(pe === 'true');
@@ -218,7 +226,6 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
         // 0 (midnight) is a valid hour.
         if (bs && !Number.isNaN(Number(bs))) setBandwidthStart(Number(bs));
         if (be && !Number.isNaN(Number(be))) setBandwidthEnd(Number(be));
-        if (ic) setIntegrityCheck(ic === 'true');
         if (ipa) setIpAllowlist(ipa);
       } catch (err) {
         console.error('Failed to load settings:', err);
@@ -238,7 +245,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
     const t = setTimeout(() => void saveGeneral(), 600);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [webhookUrl, enableParallel, parallelThreads, bandwidthActive, bandwidthLimit, bandwidthStart, bandwidthEnd, integrityCheck]);
+  }, [webhookUrl, enableParallel, parallelThreads, bandwidthActive, bandwidthLimit, bandwidthStart, bandwidthEnd]);
 
   const saveGeneral = async () => {
     setError(null);
@@ -250,7 +257,6 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
       await saveSetting('bandwidth_scheduled_limit', String(bandwidthLimit * 1024)); // KB/s -> Bytes
       await saveSetting('bandwidth_scheduled_start_hour', String(bandwidthStart));
       await saveSetting('bandwidth_scheduled_end_hour', String(bandwidthEnd));
-      await saveSetting('integrity_check', String(integrityCheck));
       await reloadBandwidthSettings().catch(() => {});
       setGeneralSaved(true);
       setTimeout(() => setGeneralSaved(false), 1500);
@@ -522,6 +528,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
             )}
 
             {activeTab === 'accessibility' && <AccessibilityTab onShowShortcuts={() => goToTab('keyboard')} />}
+            {activeTab === 'safety' && <SafetyTab />}
             {activeTab === 'keyboard' && <KeyboardTab />}
 
             {/* GENERAL TAB */}
@@ -651,32 +658,6 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                 </div>
 
                   <VerifyUploadsCard />
-                {/* Integrity Validation */}
-                <div className="space-y-3.5 p-4 bg-surface-3 rounded-2xl border border-border shadow-sm transition-all hover:shadow-md flex items-center justify-between">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <Check size={14} className="text-[#00b857]" />
-                      <span className="font-extrabold text-text-primary text-xs">Post-transfer Checksum Validation</span>
-                    </div>
-                    <span className="text-[11px] text-text-secondary block leading-normal">
-                      Validate SHA-256 hashes automatically after transfer to verify data integrity.
-                    </span>
-                  </div>
-                  <button role="switch" aria-checked={integrityCheck} aria-label="Post-transfer checksum validation"
-                    type="button"
-                    onClick={() => setIntegrityCheck(!integrityCheck)}
-                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      integrityCheck ? 'bg-[#00b857]' : 'bg-border-hover'
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-surface-3 shadow ring-0 transition duration-200 ease-in-out ${
-                        integrityCheck ? 'translate-x-4' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-
                 {/* Resumable Uploads Information */}
                 <div className="space-y-3 p-4 bg-surface-0 rounded-2xl border border-border shadow-sm transition-all flex flex-col justify-between">
                   <div className="space-y-1">

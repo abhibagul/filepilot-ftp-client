@@ -11,7 +11,9 @@ import { useWorkflowStore } from '../stores/workflowStore';
 import { createApi, resolveConnection } from '../lib/macroSandbox';
 import { runPluginCommand, type CommandFile } from '../lib/pluginBridge';
 import { stepDef } from '../lib/workflows/catalog';
-import { saveSetting, getUnresolvedConflicts } from '../lib/tauri-api';
+import { saveSetting, getUnresolvedConflicts, binList, binRestore, binErase } from '../lib/tauri-api';
+import { deleteSafely } from '../lib/safeDelete';
+import { useSafetyStore } from '../lib/safety';
 import { runWorkflow } from '../lib/workflows/engine';
 import { RECIPES, workflowFromRecipe } from '../lib/workflows/recipes';
 import type { Workflow, WorkflowRun } from '../lib/workflows/types';
@@ -122,6 +124,22 @@ const calls: Record<string, Call> = {
 
   /** What the fp calls logged since the last time. */
   takeLog: () => log.splice(0, log.length),
+
+  /**
+   * The bin, as the app's Delete uses it: "delete" (paths, through the safe
+   * delete with the bin switched on), "list", "restore" (ids), "erase" (ids).
+   */
+  bin: async (connection: string, action: string, args: unknown[] = []) => {
+    const id = await resolveConnection(connection);
+    if (action === 'delete') {
+      useSafetyStore.setState({ bin: true });
+      return deleteSafely(id, (args as string[]).map((path) => ({ path, isDir: false })));
+    }
+    if (action === 'list') return binList(id);
+    if (action === 'restore') return binRestore(id, args as string[]);
+    if (action === 'erase') return binErase(id, args.length ? (args as string[]) : undefined);
+    throw new Error(`No bin action ${action}`);
+  },
 
   /** Close every open connection. */
   disconnectAll: async () => {

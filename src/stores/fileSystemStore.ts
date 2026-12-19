@@ -793,18 +793,16 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     const selectedPaths = isLeft ? get().selectedLocalPaths : get().selectedRemotePaths;
     const entries = isLeft ? get().localEntries : get().remoteEntries;
 
-    const failures: string[] = [];
-    for (const path of Array.from(selectedPaths)) {
-      const entry = entries.find((e) => e.path === path);
-      if (entry) {
-        const isDir = entry.entry_type === 'directory';
-        try {
-          await api.deleteEntry(connectionId, path, isDir);
-        } catch (err) {
-          failures.push(`${entry.name}: ${err}`);
-        }
-      }
-    }
+    // To the bin (or the Recycle Bin) when that is switched on; see lib/safeDelete.
+    const { deleteSafely, announceDelete } = await import('../lib/safeDelete');
+    const targets = Array.from(selectedPaths)
+      .map((path) => entries.find((e) => e.path === path))
+      .filter((e): e is NonNullable<typeof e> => !!e)
+      .map((e) => ({ path: e.path, isDir: e.entry_type === 'directory' }));
+    const result = await deleteSafely(connectionId, targets);
+    const failures = result.failures;
+    const refresh = () => (isLeft ? get().refreshLocal() : get().refreshRemote(connectionId));
+    announceDelete(connectionId, result, () => void refresh(), (id) => void import('../components/file-browser/BinDialog').then((m) => m.openBin(id)));
 
     if (isLeft) {
       get().clearLocalSelection();

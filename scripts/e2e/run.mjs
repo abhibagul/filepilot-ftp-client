@@ -227,6 +227,26 @@ async function serverTests(key) {
     assert(!(await exists(id, `${base}/renamed.txt`)), 'renamed.txt is still there');
   });
 
+  await test(`${label}: delete moves to the bin, and it comes back`, async () => {
+    await run(workflow(`${label} bin setup`, [step('write-text', { file: at(id, `${base}/binned.txt`), text: 'keep me' })]));
+    const del = await app('bin', id, 'delete', [`${base}/binned.txt`]);
+    assert(del.binned.length === 1 && del.erased === 0, `Not moved to the bin: ${JSON.stringify(del)}`);
+    assert(!(await exists(id, `${base}/binned.txt`)), 'binned.txt is still in its folder');
+    const listing = await app('bin', id, 'list');
+    const it = listing.items.find((i) => i.name === 'binned.txt');
+    assert(it && it.original_path.endsWith(`${base}/binned.txt`), `Not listed in the bin: ${JSON.stringify(listing)}`);
+    const back = await app('bin', id, 'restore', [it.id]);
+    assert(back[0]?.restored_to?.endsWith(`${base}/binned.txt`), `Not put back: ${JSON.stringify(back)}`);
+    const text = await app('fp', 'readText', [id, `${base}/binned.txt`]);
+    assert(text === 'keep me', `binned.txt came back as “${text}”`);
+    // Gone from the bin, which can be emptied.
+    const after = await app('bin', id, 'list');
+    assert(!after.items.some((i) => i.id === it.id), 'Still in the bin after restoring');
+    await app('bin', id, 'delete', [`${base}/binned.txt`]);
+    await app('bin', id, 'erase', []);
+    assert((await app('bin', id, 'list')).items.length === 0, 'The bin is not empty after emptying it');
+  });
+
   await test(`${label}: a test run changes nothing`, async () => {
     const r = await run(
       workflow(`${label} test run`, [

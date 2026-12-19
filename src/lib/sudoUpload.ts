@@ -16,6 +16,7 @@ import { useTransferStore } from '../stores/transferStore';
 import { useFileSystemStore } from '../stores/fileSystemStore';
 import { useToastStore } from '../stores/toastStore';
 import type { TransferProgress } from '../types/transfer';
+import { useSafetyStore } from './safety';
 
 /** Where uploads finished with sudo wait (the backend moves nothing else). */
 export const SUDO_TEMP_PREFIX = '/tmp/.filepilot-';
@@ -69,6 +70,8 @@ export const useSudoStore = create<SudoState>((set, get) => ({
   always: new Set(),
 
   offer: (items) => {
+    // Settings → Safety → Offer to use sudo.
+    if (!useSafetyStore.getState().sudo) return;
     const auto = items.filter((i) => get().always.has(i.connectionId));
     const askFor = items.filter((i) => !get().always.has(i.connectionId));
     // Said "don't ask" for this server: go ahead; if sudo says no, ask after all.

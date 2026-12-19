@@ -43,6 +43,7 @@ import { ImagePreviewModal } from './ImagePreviewModal';
 import { SinglePropertiesModal } from './SinglePropertiesModal';
 import { invoke } from '@tauri-apps/api/core';
 import { productionWarning, guardProduction } from '../../lib/productionGuard';
+import { deleteQuestion } from '../../lib/safeDelete';
 import { useExternalEditStore } from '../../stores/externalEditStore';
 import { webUrlFor } from '../../lib/connectionMeta';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -384,12 +385,12 @@ export function FileRow({
       ? Array.from(selectedPaths)
       : [entry.path];
 
-    const message = pathsToDelete.length === 1
-      ? `Are you sure you want to delete "${entry.name}"?`
-      : `Are you sure you want to delete ${pathsToDelete.length} selected items?`;
-
     const warning = productionWarning(connectionId);
-    if (!await confirm('Delete Confirmation', message + warning, warning ? { danger: true, confirmLabel: 'Delete' } : undefined)) return;
+    const listed = pane === 'local' ? useFileSystemStore.getState().localEntries : useFileSystemStore.getState().remoteEntries;
+    const targets = pathsToDelete.map((p) => ({ path: p, isDir: listed.find((e) => e.path === p)?.entry_type === 'directory' }));
+    // What will happen: to the bin, to the Recycle Bin, or erased (Settings → Safety).
+    const q = deleteQuestion(connectionId, targets, !!warning);
+    if (!await confirm(q.title, q.message + warning, { danger: q.danger, confirmLabel: q.confirmLabel })) return;
 
     // Make the store's selection match what is being deleted, then let it
     // delete item by item (it carries on past failures and reports them).

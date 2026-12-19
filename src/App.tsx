@@ -20,6 +20,8 @@ import { installProductionGuard } from './lib/productionGuard';
 import { restoreSession } from './lib/sessionRestore';
 import { watchRefusedUploads } from './lib/sudoUpload';
 import { SudoDialog } from './components/layout/SudoDialog';
+import { BinDialog } from './components/file-browser/BinDialog';
+import { useSafetyStore } from './lib/safety';
 
 installProductionGuard();
 
@@ -51,6 +53,8 @@ export default function App() {
 
   // Uploads refused for lack of permission on an SSH server: offer to finish them with sudo.
   useEffect(() => watchRefusedUploads(), []);
+  // The safety switches (bin, undo, previews…).
+  useEffect(() => void useSafetyStore.getState().load().catch(() => {}), []);
 
   useEffect(() => {
     // Initialize Plugin system
@@ -205,6 +209,7 @@ export default function App() {
       <AppShell />
       <CustomModalContainer />
       <SudoDialog />
+      <BinDialog />
       <ConnectionTestDialog />
       <SshKeySetupDialog />
       <PasswordPromptDialog />

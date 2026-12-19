@@ -1,0 +1,60 @@
+/** Settings → Safety: the safety nets, each on or off. */
+import { Trash2, ShieldCheck, KeyRound } from 'lucide-react';
+import { useSafetyStore } from '../../../lib/safety';
+import { SettingRow, SettingsSection } from './PreferencesCards';
+import { Select } from '../../ui/Select';
+
+const KEEP_DAYS = [7, 14, 30, 60, 90];
+
+export function SafetyTab() {
+  const s = useSafetyStore();
+  return (
+    <div className="space-y-8 text-left">
+      <SettingsSection title="Deleting" description="What happens to files you delete.">
+        <SettingRow
+          icon={<Trash2 size={14} />}
+          title="Deleting moves to a bin"
+          description="On a server, deleted files go to a FilePilot bin on that server (in your login folder, never in a website folder), where you can put them back. On this computer, they go to the Recycle Bin. Off: deleting erases at once."
+          checked={s.bin}
+          onChange={(v) => void s.update({ bin: v })}
+        />
+        {s.bin && (
+          <div className="flex items-center justify-between gap-3 px-4 py-3 bg-surface-3 rounded-2xl border border-border">
+            <div>
+              <div className="text-xs font-extrabold text-text-primary">Keep deleted files for</div>
+              <div className="text-[11px] text-text-secondary">Older ones are erased from the bin the next time you delete on that server.</div>
+            </div>
+            <Select
+              aria-label="Keep deleted files for"
+              value={s.binDays}
+              onChange={(v) => void s.update({ binDays: Number(v) })}
+              size="sm"
+              fullWidth={false}
+              options={KEEP_DAYS.map((d) => ({ value: d, label: `${d} days` }))}
+            />
+          </div>
+        )}
+      </SettingsSection>
+
+      <SettingsSection title="Transfers" description="Making sure copies are exact.">
+        <SettingRow
+          icon={<ShieldCheck size={14} />}
+          title="Verify every transfer"
+          description="After each upload or download, compare SHA-256 checksums of the source and the copy; a mismatch fails the transfer. Today it reads the copy back in full, so large transfers take about twice as long."
+          checked={s.verify}
+          onChange={(v) => void s.update({ verify: v })}
+        />
+      </SettingsSection>
+
+      <SettingsSection title="Permissions" description="When a server says no.">
+        <SettingRow
+          icon={<KeyRound size={14} />}
+          title="Offer to use sudo"
+          description="When an SFTP server refuses an upload for lack of permission, offer to finish it as superuser with your saved password. Off: the transfer just fails."
+          checked={s.sudo}
+          onChange={(v) => void s.update({ sudo: v })}
+        />
+      </SettingsSection>
+    </div>
+  );
+}

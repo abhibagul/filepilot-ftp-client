@@ -5,21 +5,28 @@ export interface ToastMessage {
   message: string;
   type: 'info' | 'success' | 'warning' | 'error';
   duration?: number;
+  /** Buttons on the message (e.g. Undo); choosing one closes it. */
+  actions?: ToastAction[];
+}
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
 }
 
 interface ToastState {
   toasts: ToastMessage[];
-  addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error', duration?: number) => void;
+  addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error', duration?: number, actions?: ToastAction[]) => string;
   removeToast: (id: string) => void;
 }
 
 export const useToastStore = create<ToastState>((set) => ({
   toasts: [],
   // Errors stay longer: they are often longer and need reading.
-  addToast: (message, type = 'info', duration = type === 'error' ? 8000 : 4000) => {
+  addToast: (message, type = 'info', duration = type === 'error' ? 8000 : 4000, actions) => {
     const id = Math.random().toString(36).substring(2, 9);
     set((state) => ({
-      toasts: [...state.toasts, { id, message, type, duration }],
+      toasts: [...state.toasts, { id, message, type, duration, actions }],
     }));
 
     // Auto-dismiss
@@ -30,6 +37,7 @@ export const useToastStore = create<ToastState>((set) => ({
         }));
       }, duration);
     }
+    return id;
   },
   removeToast: (id) => {
     set((state) => ({
