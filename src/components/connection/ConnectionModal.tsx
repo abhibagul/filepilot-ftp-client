@@ -981,7 +981,7 @@ export function ConnectionModal({ onClose, editProfile = null }: ConnectionModal
                     <label className="flex items-center justify-center gap-1.5 px-3 py-3 border border-dashed border-border hover:border-brand-500 hover:bg-surface-hover rounded-lg cursor-pointer transition-colors text-text-secondary hover:text-text-primary">
                       <KeyRound size={14} className="text-text-muted" />
                       <span className="font-semibold text-xs truncate max-w-[260px]">
-                        {privateKeyFilename || (savedSecrets.includes('private_key') ? 'A key is saved — choose a file to replace it' : 'Choose a key file (OpenSSH / PEM)')}
+                        {privateKeyFilename || (savedSecrets.includes('private_key') ? 'A key is saved — choose a file to replace it' : 'Choose a key file (OpenSSH, PEM or PuTTY .ppk)')}
                       </span>
                       <input type="file" onChange={readFileInto(setPrivateKey, setPrivateKeyFilename)} className="hidden" />
                     </label>
@@ -990,7 +990,7 @@ export function ConnectionModal({ onClose, editProfile = null }: ConnectionModal
                     <textarea
                       value={privateKey}
                       onChange={(e) => setPrivateKey(e.target.value)}
-                      placeholder={savedSecrets.includes('private_key') ? 'A key is saved — paste one to replace it' : '-----BEGIN OPENSSH PRIVATE KEY-----\n...'}
+                      placeholder={savedSecrets.includes('private_key') ? 'A key is saved — paste one to replace it' : 'Paste the key: -----BEGIN … PRIVATE KEY----- (OpenSSH or PEM), or a PuTTY .ppk file\'s text'}
                       className={inputClass + ' h-24 font-mono text-[11px] resize-y'}
                     />
                   )}

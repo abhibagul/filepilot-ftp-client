@@ -123,6 +123,29 @@ fn host_key_error(
     }
 }
 
+/// Sign in with a private key. RSA keys try SHA-512 and SHA-256 signatures
+/// first: servers since OpenSSH 8.8 refuse the old SHA-1 one ("ssh-rsa"), which
+/// is tried last, for old servers.
+async fn authenticate_with_key(
+    session: &mut client::Handle<SshHandler>,
+    username: &str,
+    key: ssh_key::PrivateKey,
+) -> Result<bool, String> {
+    let key = Arc::new(key);
+    let hashes: &[Option<ssh_key::HashAlg>] = if key.algorithm().is_rsa() {
+        &[Some(ssh_key::HashAlg::Sha512), Some(ssh_key::HashAlg::Sha256), None]
+    } else {
+        &[None]
+    };
+    for hash in hashes {
+        let with_alg = russh::keys::key::PrivateKeyWithHashAlg::new(key.clone(), *hash).map_err(|e| e.to_string())?;
+        if session.authenticate_publickey(username, with_alg).await.map_err(|e| e.to_string())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[async_trait]
 impl TransferProvider for SftpProvider {
     fn name(&self) -> &str {
@@ -243,14 +266,10 @@ impl TransferProvider for SftpProvider {
             
             if jump_auth_mode == "keypair" {
                 if let Some(jump_key_data) = config.options.get("jump_private_key") {
-                    let private_key = ssh_key::PrivateKey::from_openssh(jump_key_data)
-                        .map_err(|e| ProviderError::AuthenticationFailed(format!("Parse bastion key: {}", e)))?;
-                    
-                    let key_with_alg = russh::keys::key::PrivateKeyWithHashAlg::new(Arc::new(private_key), None)
-                        .map_err(|e| ProviderError::AuthenticationFailed(format!("Bastion key alg wrap: {}", e)))?;
-
-                    bastion_authenticated = bastion_session
-                        .authenticate_publickey(jump_username, key_with_alg)
+                    let passphrase = config.options.get("jump_private_key_passphrase").map(|s| s.as_str());
+                    let private_key = crate::keyfile::parse_private_key(jump_key_data, passphrase)
+                        .map_err(|e| ProviderError::AuthenticationFailed(format!("Bastion key: {}", e)))?;
+                    bastion_authenticated = authenticate_with_key(&mut bastion_session, jump_username, private_key)
                         .await
                         .map_err(|e| ProviderError::AuthenticationFailed(format!("Bastion key auth: {}", e)))?;
                 }
@@ -316,26 +335,10 @@ impl TransferProvider for SftpProvider {
 
         if let Some(key_data) = key_data_opt {
             let passphrase = config.options.get("private_key_passphrase").map(|s| s.as_str());
-            
-            let mut private_key = ssh_key::PrivateKey::from_openssh(&key_data)
-                .map_err(|e| ProviderError::AuthenticationFailed(format!("Parse key: {}", e)))?;
-            
-            if private_key.is_encrypted() {
-                if let Some(pass) = passphrase {
-                    private_key = private_key.decrypt(pass)
-                        .map_err(|e| ProviderError::AuthenticationFailed(format!("Decrypt key: {}", e)))?;
-                } else {
-                    return Err(ProviderError::AuthenticationFailed(
-                        "Private key is encrypted but no passphrase was provided".into(),
-                    ));
-                }
-            }
-            
-            let key_with_alg = russh::keys::key::PrivateKeyWithHashAlg::new(Arc::new(private_key), None)
-                .map_err(|e| ProviderError::AuthenticationFailed(format!("Key alg wrap: {}", e)))?;
-
-            authenticated = session
-                .authenticate_publickey(username, key_with_alg)
+            // OpenSSH, PEM (e.g. AWS .pem) or PuTTY .ppk, protected or not.
+            let private_key = crate::keyfile::parse_private_key(&key_data, passphrase)
+                .map_err(ProviderError::AuthenticationFailed)?;
+            authenticated = authenticate_with_key(&mut session, username, private_key)
                 .await
                 .map_err(|e| ProviderError::AuthenticationFailed(format!("Key auth: {}", e)))?;
             

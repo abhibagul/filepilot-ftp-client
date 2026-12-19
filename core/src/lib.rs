@@ -2,6 +2,7 @@ pub mod credentials;
 pub mod db;
 pub mod error;
 pub mod glob;
+pub mod keyfile;
 pub mod known_hosts;
 pub mod mcp;
 pub mod paths;
