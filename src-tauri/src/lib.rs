@@ -62,6 +62,7 @@ pub fn run() {
             commands::bin::bin_restore,
             commands::bin::bin_erase,
             commands::bin::move_to_recycle_bin,
+            commands::bin::measure_paths,
             commands::file_ops::rename_entry,
             commands::file_ops::get_system_drives,
             commands::file_ops::set_permissions,

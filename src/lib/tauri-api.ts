@@ -186,6 +186,11 @@ export async function binErase(connectionId: string, ids?: string[]): Promise<nu
   return invoke('bin_erase', { connectionId, ids: ids ?? null });
 }
 
+/** What paths cover (stops after 20,000 entries or 5 s: then not complete). */
+export async function measurePaths(connectionId: string, targets: { path: string; isDir: boolean }[]): Promise<{ files: number; folders: number; bytes: number; complete: boolean }> {
+  return invoke('measure_paths', { connectionId, targets: targets.map((t) => ({ path: t.path, is_dir: t.isDir })) });
+}
+
 /** Files on this computer to the system Recycle Bin. */
 export async function moveToRecycleBin(paths: string[]): Promise<void> {
   return invoke('move_to_recycle_bin', { paths });

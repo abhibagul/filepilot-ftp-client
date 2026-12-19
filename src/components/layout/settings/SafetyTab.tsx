@@ -1,5 +1,5 @@
 /** Settings → Safety: the safety nets, each on or off. */
-import { Trash2, ShieldCheck, KeyRound, Undo2 } from 'lucide-react';
+import { Trash2, ShieldCheck, KeyRound, Undo2, ListChecks } from 'lucide-react';
 import { useSafetyStore } from '../../../lib/safety';
 import { SettingRow, SettingsSection } from './PreferencesCards';
 import { Select } from '../../ui/Select';
@@ -34,6 +34,30 @@ export function SafetyTab() {
             />
           </div>
         )}
+      </SettingsSection>
+
+      <SettingsSection title="Before big changes" description="Knowing how much a change touches.">
+        <SettingRow
+          icon={<ListChecks size={14} />}
+          title="Say how much a delete covers"
+          description="Before deleting folders, or many files at once, count what that is on the server and say it in the question: “This covers 1,240 files (3.2 GB) in 3 folders.” Counting stops after 5 seconds on very large folders."
+          checked={s.preview}
+          onChange={(v) => void s.update({ preview: v })}
+        >
+          {s.preview && (
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[11px] text-text-secondary">Also for files without folders, from</span>
+              <Select
+                aria-label="Count from how many files"
+                value={s.previewFiles}
+                onChange={(v) => void s.update({ previewFiles: Number(v) })}
+                size="sm"
+                fullWidth={false}
+                options={[10, 25, 50, 100, 250].map((n) => ({ value: n, label: `${n} files` }))}
+              />
+            </div>
+          )}
+        </SettingRow>
       </SettingsSection>
 
       <SettingsSection title="Undo" description="Taking back a change to files.">

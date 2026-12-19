@@ -7,7 +7,7 @@ import { useConnectionStore } from '../stores/connectionStore';
 import { useModalStore } from '../stores/modalStore';
 import { useToastStore } from '../stores/toastStore';
 import { productionWarning } from './productionGuard';
-import { deleteQuestion } from './safeDelete';
+import { deleteQuestion, scopeLine } from './safeDelete';
 
 export type Pane = 'local' | 'remote';
 
@@ -33,7 +33,9 @@ export async function deleteSelection(pane: Pane): Promise<void> {
   const targets = Array.from(paths).map((p) => ({ path: p, isDir: entries.find((e) => e.path === p)?.entry_type === 'directory' }));
   // What will happen: to the bin, to the Recycle Bin, or erased (Settings → Safety).
   const q = deleteQuestion(connId, targets, !!warning);
-  const ok = await useModalStore.getState().confirm(q.title, `${q.message}${warning}`, { danger: q.danger, confirmLabel: q.confirmLabel });
+  // Folders or many items: say how much that is (counted on the server).
+  const scope = await scopeLine(connId, targets);
+  const ok = await useModalStore.getState().confirm(q.title, `${q.message}${scope ? `\n\n${scope}` : ''}${warning}`, { danger: q.danger, confirmLabel: q.confirmLabel });
   if (!ok) return;
   try {
     await fs.deleteSelected(connId);

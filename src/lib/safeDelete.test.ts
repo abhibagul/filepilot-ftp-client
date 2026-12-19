@@ -5,7 +5,7 @@ const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => invoke(cmd, args) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 
-import { announceDelete, deleteQuestion, deleteSafely } from './safeDelete';
+import { announceDelete, deleteQuestion, deleteSafely, scopeLine } from './safeDelete';
 import { useSafetyStore, SAFETY_DEFAULTS } from './safety';
 import { useModalStore } from '../stores/modalStore';
 import { useToastStore } from '../stores/toastStore';
@@ -84,5 +84,31 @@ describe('deleting safely', () => {
     toast.actions![0].onClick();
     await vi.waitFor(() => expect(restored).toHaveBeenCalled());
     expect(invoke).toHaveBeenCalledWith('bin_restore', { connectionId: 'c1', ids: ['1-/www/a.txt'] });
+  });
+});
+
+describe('saying how much a delete covers', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    useSafetyStore.setState({ ...SAFETY_DEFAULTS });
+  });
+
+  it('counts folders on the server and says it', async () => {
+    invoke.mockResolvedValue({ files: 1240, folders: 3, bytes: 3.2 * 1024 ** 3, complete: true });
+    const line = await scopeLine('c1', [{ path: '/www/img', isDir: true }]);
+    expect(invoke).toHaveBeenCalledWith('measure_paths', { connectionId: 'c1', targets: [{ path: '/www/img', is_dir: true }] });
+    expect(line).toBe('This covers 1,240 files (3.2 GB) in 3 folders.');
+  });
+
+  it('says "at least" when counting stopped', async () => {
+    invoke.mockResolvedValue({ files: 20000, folders: 400, bytes: 1024 ** 3, complete: false });
+    expect(await scopeLine('c1', [{ path: '/www', isDir: true }])).toMatch(/^This covers at least 20,000 files \(more than 1(\.0)? GB\) in 400 folders; counting stopped there\.$/);
+  });
+
+  it('is quiet for a few files, and when switched off', async () => {
+    expect(await scopeLine('c1', [{ path: '/www/a.txt', isDir: false }])).toBe('');
+    useSafetyStore.setState({ preview: false });
+    expect(await scopeLine('c1', [{ path: '/www/img', isDir: true }])).toBe('');
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

@@ -6,6 +6,7 @@ pub mod glob;
 pub mod keyfile;
 pub mod known_hosts;
 pub mod mcp;
+pub mod measure;
 pub mod paths;
 pub mod provider;
 pub mod saved;

@@ -165,3 +165,28 @@ pub async fn move_to_recycle_bin(app_handle: tauri::AppHandle, paths: Vec<String
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("Could not move to the Recycle Bin: {}", e))
 }
+
+#[derive(Debug, Deserialize)]
+pub struct MeasureTarget {
+    pub path: String,
+    pub is_dir: bool,
+}
+
+/// What files and folders cover, before a delete says so. Stops after 20,000
+/// entries or 5 seconds (then the numbers are "at least").
+#[tauri::command]
+pub async fn measure_paths(
+    state: State<'_, AppState>,
+    connection_id: String,
+    targets: Vec<MeasureTarget>,
+) -> Result<filepilot_core::measure::Measure, String> {
+    let targets: Vec<(String, bool)> = targets.into_iter().map(|t| (t.path, t.is_dir)).collect();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    if connection_id == "local" {
+        let local = filepilot_core::provider::local::LocalProvider::new();
+        return Ok(filepilot_core::measure::measure(&local, &targets, 20_000, deadline).await);
+    }
+    let conn = connection(&state, &connection_id).await?;
+    let provider = conn.provider.read().await;
+    Ok(filepilot_core::measure::measure(&**provider, &targets, 20_000, deadline).await)
+}

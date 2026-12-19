@@ -10,6 +10,7 @@ import type { BinItem } from './tauri-api';
 import { useSafetyStore } from './safety';
 import { useModalStore } from '../stores/modalStore';
 import { useToastStore } from '../stores/toastStore';
+import { formatBytes } from './formatters';
 
 export interface DeleteTarget {
   path: string;
@@ -31,6 +32,25 @@ export interface DeleteResult {
 export const inBin = (path: string) => /(^|\/)\.filepilot-bin(\/|$)/.test(path);
 
 const baseName = (p: string) => p.split(/[/\\]/).filter(Boolean).pop() || p;
+
+/**
+ * "This covers 1,240 files (3.2 GB) in 3 folders." when `targets` hold a
+ * folder or many items (Settings → Safety → preview); else "".
+ */
+export async function scopeLine(connectionId: string, targets: DeleteTarget[]): Promise<string> {
+  const { preview, previewFiles } = useSafetyStore.getState();
+  if (!preview || targets.length === 0) return '';
+  if (!targets.some((t) => t.isDir) && targets.length < previewFiles) return '';
+  try {
+    const m = await api.measurePaths(connectionId, targets);
+    const n = (k: number, one: string, many: string) => `${k.toLocaleString()} ${k === 1 ? one : many}`;
+    const size = formatBytes(m.bytes);
+    const what = `${n(m.files, 'file', 'files')} (${m.complete ? '' : 'more than '}${size})${m.folders ? ` in ${n(m.folders, 'folder', 'folders')}` : ''}`;
+    return m.complete ? `This covers ${what}.` : `This covers at least ${what}; counting stopped there.`;
+  } catch {
+    return '';
+  }
+}
 
 /** The question before deleting: what will happen to `targets` on `connectionId`. */
 export function deleteQuestion(connectionId: string, targets: DeleteTarget[], production = false): { title: string; message: string; confirmLabel: string; danger: boolean } {
