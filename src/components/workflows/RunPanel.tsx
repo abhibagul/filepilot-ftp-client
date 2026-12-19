@@ -3,7 +3,7 @@ import { CheckCircle2, XCircle, AlertTriangle, Ban, Loader2, MinusCircle, Chevro
 import type { RunStatus, StepResult, StepStatus, WorkflowRun } from '../../lib/workflows/types';
 import { formatAgo, formatDuration } from '../../lib/schedule';
 import { getUnresolvedConflicts, type SyncConflictRecord } from '../../lib/tauri-api';
-import { ConflictReview } from '../transfer/SchedulerTab';
+import { ConflictReview } from './ConflictReview';
 
 /** "3 conflicts — review" under a Sync folders step, while it has unresolved ones. */
 function SyncConflicts({ sync, name }: { sync: NonNullable<StepResult['sync']>; name: string }) {

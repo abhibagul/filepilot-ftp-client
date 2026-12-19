@@ -71,7 +71,7 @@ const FAQ: [string, string][] = [
   ['Do workflows run when FilePilot is closed?', 'No. They run while FilePilot is open (it can stay in the background). A scheduled run missed while it was closed can run once at the next start.'],
   [
     'Where did my macros, automations and scheduled jobs go?',
-    'They are workflows now, in the sidebar under Workflows, and run as before. The old ones are kept (scheduled jobs paused) in case you need them, under Transfers → Scheduler.',
+    'They are workflows now, in the sidebar under Workflows, and run as before. Your old scheduled jobs were turned into workflows with the same folders and times.',
   ],
   ['A step failed. What now?', 'Open the workflow: the step shows the error, and Runs → Log has the details. Fix the step and test-run again.'],
   [

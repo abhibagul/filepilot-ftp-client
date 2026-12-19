@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import {
   ChevronUp,
   ChevronDown,
@@ -15,7 +14,6 @@ import {
   Gauge,
   FolderInput,
   FolderOutput,
-  Calendar,
   Wifi,
   WifiOff,
   FileText,
@@ -31,7 +29,6 @@ import * as api from '../../lib/tauri-api';
 import { formatBytes, formatSpeed, formatEta } from '../../lib/formatters';
 import { useToastStore } from '../../stores/toastStore';
 import type { TransferProgress } from '../../types/transfer';
-import { SchedulerTab } from './SchedulerTab';
 import { MessageLogPanel } from '../layout/MessageLogPanel';
 import { TerminalPanel } from '../layout/TerminalPanel';
 import { SshTerminalPanel } from '../layout/SshTerminalPanel';
@@ -40,7 +37,7 @@ import { TransferReportModal } from './TransferReportModal';
 import { createPortal } from 'react-dom';
 import { Select } from '../ui/Select';
 
-type TabType = 'logs' | 'queued' | 'failed' | 'successful' | 'scheduler' | 'offline' | 'analytics' | 'terminal' | 'ssh' | 'sync';
+type TabType = 'logs' | 'queued' | 'failed' | 'successful' | 'offline' | 'analytics' | 'terminal' | 'ssh' | 'sync';
 
 const SPEED_LIMITS = [
   { label: 'No Limit', value: 0 },
@@ -104,22 +101,6 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
   const activeTransfers = Array.from(transfers.values());
   const failedTransfers = history.filter((t) => t.status === 'failed' || t.status === 'cancelled');
   const successfulTransfers = history.filter((t) => t.status === 'completed');
-
-  const [unresolvedConflictsCount, setUnresolvedConflictsCount] = useState(0);
-
-  useEffect(() => {
-    const fetchConflicts = async () => {
-      try {
-        const list = await invoke<any[]>('get_unresolved_conflicts');
-        setUnresolvedConflictsCount(list.length);
-      } catch (e) {
-        console.error('Failed to get unresolved conflicts:', e);
-      }
-    };
-    fetchConflicts();
-    const interval = setInterval(fetchConflicts, 5000);
-    return () => clearInterval(interval);
-  }, []);
 
   const handleExportAudit = async () => {
     const mappedHistory = history.map((h) => ({
@@ -401,27 +382,6 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
               </span>
             </button>
             <button
-              onClick={() => setActiveTab('scheduler')}
-              role="tab"
-              aria-selected={activeTab === 'scheduler'}
-              className={`px-2 @3xl:px-3 py-2 border-r border-border font-medium flex items-center gap-1 cursor-pointer border-none transition-colors whitespace-nowrap ${
-                activeTab === 'scheduler'
-                  ? 'bg-surface-1 text-brand-450 border-b-2 border-b-brand-500'
-                  : 'text-text-secondary bg-transparent hover:bg-surface-hover hover:text-text-primary'
-              }`}
-            >
-              <Calendar size={11} className="hidden @4xl:block shrink-0" />
-              <span title="Scheduled jobs">Scheduler</span>
-              {unresolvedConflictsCount > 0 && (
-                <span
-                  title={`${unresolvedConflictsCount} conflict(s) in scheduled jobs to review`}
-                  className="ml-1 px-1.5 py-0.5 text-[11px] font-bold text-white bg-amber-500 rounded-full min-w-[14px] text-center inline-block"
-                >
-                  {unresolvedConflictsCount}
-                </span>
-              )}
-            </button>
-            <button
               onClick={() => setActiveTab('sync')}
               role="tab"
               aria-selected={activeTab === 'sync'}
@@ -505,10 +465,6 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
               ) : (
                 successfulTransfers.map((t) => <TransferRow key={t.id} transfer={t} />)
               )
-            )}
-
-            {activeTab === 'scheduler' && (
-              <SchedulerTab />
             )}
 
             {activeTab === 'analytics' && (

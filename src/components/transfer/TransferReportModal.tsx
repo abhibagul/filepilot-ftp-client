@@ -59,7 +59,7 @@ export function TransferReportModal({ report, title, onClose }: Props) {
           )}
           {report.conflicts > 0 && (
             <p className="text-xs text-accent-amber">
-              {report.conflicts} file(s) were left out because they changed on both sides. Review them in Transfers → Scheduler.
+              {report.conflicts} file(s) were left out because they changed on both sides. Review them from the workflow's run (Runs, under its Sync folders step).
             </p>
           )}
 
