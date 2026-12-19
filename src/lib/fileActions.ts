@@ -66,7 +66,13 @@ export function transferSelection(pane: Pane): boolean {
 }
 
 /** Commands for a file list from elsewhere (global shortcuts, the palette). */
-export type FileListCommand = 'focus' | 'new-folder';
+export type FileListCommand =
+  | 'focus'
+  | 'new-folder'
+  | 'select-pattern'
+  | 'deselect-pattern'
+  | 'invert-selection'
+  | 'toggle-hidden';
 
 export function fileListCommand(pane: Pane, command: FileListCommand) {
   window.dispatchEvent(new CustomEvent('file-list-command', { detail: { pane, command } }));

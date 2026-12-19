@@ -535,6 +535,7 @@ fn search_local_rec<'a>(
                             modified: meta.modified().ok().map(chrono::DateTime::from),
                             permissions: None,
                             owner: None,
+                            group: None,
                         });
                     }
                 }

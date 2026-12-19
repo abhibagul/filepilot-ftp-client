@@ -592,6 +592,7 @@ impl TransferProvider for SftpProvider {
                     }),
                 },
                 owner: attrs.uid.map(|u| u.to_string()),
+                group: attrs.gid.map(|g| g.to_string()),
             });
         }
 
@@ -712,6 +713,7 @@ impl TransferProvider for SftpProvider {
                 }),
             },
             owner: attrs.uid.map(|u| u.to_string()),
+            group: attrs.gid.map(|g| g.to_string()),
         })
     }
 

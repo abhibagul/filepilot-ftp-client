@@ -3,8 +3,9 @@ import {
   Search, Command, FileCode, HelpCircle, Laptop, Server, HardDrive, 
   Settings, RefreshCw, Sliders, LogOut, Shuffle, ShieldCheck,
   Play, Workflow as WorkflowIcon, Puzzle,
-Trash2, Undo2, Compass, } from 'lucide-react';
+Trash2, Undo2, Compass, ListChecks, ArrowLeftRight, Eye, } from 'lucide-react';
 import { openBin } from '../file-browser/BinDialog';
+import { fileListCommand } from '../../lib/fileActions';
 import { useUndoStore } from '../../lib/undo';
 import { startTour } from './Tour';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
@@ -211,6 +212,29 @@ export function CommandPalette() {
         }
         openBin(conn);
       },
+    },
+    {
+      id: 'select-pattern',
+      name: 'Select files by pattern (*.php, *.log…)',
+      category: 'Files',
+      icon: ListChecks,
+      shortcut: 'Numpad +',
+      action: () => fileListCommand(activePane, 'select-pattern'),
+    },
+    {
+      id: 'invert-selection',
+      name: 'Invert the selection',
+      category: 'Files',
+      icon: ArrowLeftRight,
+      shortcut: 'Numpad *',
+      action: () => fileListCommand(activePane, 'invert-selection'),
+    },
+    {
+      id: 'toggle-hidden',
+      name: 'Show or hide hidden files (dotfiles)',
+      category: 'View',
+      icon: Eye,
+      action: () => fileListCommand(activePane, 'toggle-hidden'),
     },
     {
       id: 'create-file',

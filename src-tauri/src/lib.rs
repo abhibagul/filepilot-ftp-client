@@ -162,6 +162,7 @@ pub fn run() {
             commands::ssh::execute_ssh_command,
             commands::sudo::sudo_run,
             commands::sudo::sudo_temp_dir,
+            commands::server::id_names,
             commands::ssh::execute_ssh_terminal_command,
             commands::ssh::get_ssh_history,
             commands::ssh::clear_ssh_history,

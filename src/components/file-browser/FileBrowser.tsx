@@ -1,10 +1,13 @@
 import { useState, useEffect } from 'react';
-import { RefreshCw, HardDrive, Server, Eye, Search, X, ChevronDown, Trash2 } from 'lucide-react';
+import { RefreshCw, HardDrive, Server, Eye, Search, X, ChevronDown, Trash2, SlidersHorizontal } from 'lucide-react';
 import { openBin } from './BinDialog';
 import { useSafetyStore } from '../../lib/safety';
 import { PathBar } from './PathBar';
 import { NotConnected } from './NotConnected';
-import { FileList } from './FileList';
+import { FileList, columnMenuItems } from './FileList';
+import { ContextMenu } from '../layout/sidebar/ContextMenu';
+import { useViewPrefs } from '../../lib/viewPrefs';
+import { viewKeyFor } from '../../lib/viewKey';
 import type { RemoteEntry } from '../../types/file';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -55,6 +58,11 @@ export function FileBrowser({
 
   const currentConnId = icon === 'local' ? leftConnectionId : rightConnectionId;
   const binOn = useSafetyStore((s) => s.bin);
+  const viewKey = viewKeyFor(icon === 'local' ? (leftConnectionId || 'local') : rightConnectionId);
+  const showDotfiles = useViewPrefs((s) => !s.hideDotfiles.includes(viewKey));
+  const visibleColumns = useViewPrefs((s) => s.columns[icon]);
+  const unixPane = !(icon === 'local' && !leftConnectionId && navigator.userAgent.includes('Windows'));
+  const [viewMenu, setViewMenu] = useState<{ x: number; y: number } | null>(null);
 
   const loadActiveConns = async () => {
     try {
@@ -284,6 +292,41 @@ export function FileBrowser({
         >
           <Eye size={12} />
         </button>
+
+        {/* View: hidden files and columns */}
+        {!(icon === 'remote' && !rightConnectionId) && (
+          <button
+            type="button"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setViewMenu({ x: r.left, y: r.bottom + 4 });
+            }}
+            className="p-1 rounded hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors duration-100 shrink-0 border-none bg-transparent cursor-pointer mr-1"
+            title="View: hidden files and columns"
+            aria-label="View options"
+            aria-haspopup="menu"
+          >
+            <SlidersHorizontal size={12} />
+          </button>
+        )}
+        {viewMenu && (
+          <ContextMenu
+            x={viewMenu.x}
+            y={viewMenu.y}
+            onClose={() => setViewMenu(null)}
+            items={[
+              {
+                kind: 'item',
+                label: 'Show hidden files',
+                checked: showDotfiles,
+                hint: 'Names starting with a dot, such as .htaccess and .env. Remembered for this connection.',
+                onSelect: () => useViewPrefs.getState().setShowDotfiles(viewKey, !showDotfiles),
+              },
+              { kind: 'separator' },
+              ...columnMenuItems(icon, visibleColumns, unixPane),
+            ]}
+          />
+        )}
 
         {/* This server's bin: what was deleted here, to put back */}
         {binOn && currentConnId && (

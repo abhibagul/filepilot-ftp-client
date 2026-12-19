@@ -1,6 +1,6 @@
-import { useRef, useState, useEffect } from 'react';
+import { useRef, useState, useEffect, useMemo } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Loader2, FolderOpen, FolderPlus, FilePlus, RefreshCw, Info } from 'lucide-react';
+import { Loader2, FolderOpen, FolderPlus, FilePlus, RefreshCw, Info, Eye, ListChecks, ListX, ArrowLeftRight } from 'lucide-react';
 import type { RemoteEntry } from '../../types/file';
 import { FileRow } from './FileRow';
 import { BatchRenameModal } from './BatchRenameModal';
@@ -13,6 +13,12 @@ import { useModalStore } from '../../stores/modalStore';
 import * as api from '../../lib/tauri-api';
 import { ContextMenu } from '../layout/sidebar/ContextMenu';
 import { deleteSelection, rowAction, transferSelection, type FileListCommand } from '../../lib/fileActions';
+import { useViewPrefs, shownColumns, isDotfile, COLUMNS, UNIX_ONLY, clampWidth, type ColumnId } from '../../lib/viewPrefs';
+import { viewKeyFor } from '../../lib/viewKey';
+import { useIdNames } from '../../lib/idNames';
+import { patternMatcher } from '../../lib/pattern';
+import { compareBy, type SortColumn } from './columns';
+import type { MenuItem } from '../layout/sidebar/ContextMenu';
 
 interface FileListProps {
   pane: 'local' | 'remote';
@@ -41,6 +47,16 @@ export function FileList({
   // row): the column only matters for servers and Unix systems.
   const showPerms = !(pane === 'local' && !leftConnectionId && navigator.userAgent.includes('Windows'));
   const activeConnection = useConnectionStore((s) => s.activeConnection);
+  // View settings: dotfiles (per connection), columns and widths (per pane).
+  const paneConnId = pane === 'local' ? (leftConnectionId || 'local') : (activeConnection?.connection_id ?? null);
+  const viewKey = viewKeyFor(paneConnId);
+  const showDotfiles = useViewPrefs((s) => !s.hideDotfiles.includes(viewKey));
+  const visibleColumns = useViewPrefs((s) => s.columns[pane]);
+  const columnWidths = useViewPrefs((s) => s.widths[pane]);
+  const columns = useMemo(() => shownColumns(visibleColumns, columnWidths, showPerms), [visibleColumns, columnWidths, showPerms]);
+  const wantsNames = columns.some((c) => c.id === 'owner' || c.id === 'group');
+  const idNames = useIdNames(paneConnId, wantsNames);
+  const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number } | null>(null);
   const opposingEntries = useFileSystemStore((s) => pane === 'local' ? s.remoteEntries : s.localEntries);
 
   const [renamePaths, setRenamePaths] = useState<string[]>([]);
@@ -112,7 +128,7 @@ export function FileList({
     setIsPropertiesOpen(true);
   };
   const dragCounter = useRef(0);
-  const [sortColumn, setSortColumn] = useState<'name' | 'size' | 'modified' | 'perms'>('name');
+  const [sortColumn, setSortColumn] = useState<SortColumn>('name');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
 
   // Marquee selection states
@@ -269,7 +285,24 @@ export function FileList({
     }
   };
 
-  const handleHeaderClick = (column: 'name' | 'size' | 'modified' | 'perms') => {
+  /** Resize a column by dragging its left edge (wider to the left). */
+  const startResize = (e: React.MouseEvent, id: ColumnId, start: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x0 = e.clientX;
+    const setWidth = useViewPrefs.getState().setWidth;
+    const onMove = (ev: MouseEvent) => setWidth(pane, id, clampWidth(start + (x0 - ev.clientX)));
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = '';
+    };
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const handleHeaderClick = (column: SortColumn) => {
     if (sortColumn === column) {
       setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc');
     } else {
@@ -278,12 +311,12 @@ export function FileList({
     }
   };
 
-  const sortLabel = (column: 'name' | 'size' | 'modified' | 'perms', name: string) =>
+  const sortLabel = (column: SortColumn, name: string) =>
     sortColumn === column
       ? `${name}, sorted ${sortDirection === 'asc' ? 'ascending' : 'descending'}. Click to reverse.`
       : `Sort by ${name.toLowerCase()}`;
 
-  const renderSortArrow = (column: 'name' | 'size' | 'modified' | 'perms') => {
+  const renderSortArrow = (column: SortColumn) => {
     if (sortColumn !== column) return null;
     return (
       <span aria-hidden className="inline-block ml-1 text-brand-500 font-extrabold text-[11px]">
@@ -292,9 +325,20 @@ export function FileList({
     );
   };
 
+  const shownEntries = showDotfiles ? entries : entries.filter((e) => !isDotfile(e.name));
   const filteredEntries = filterText
-    ? entries.filter((e) => e.name.toLowerCase().includes(filterText.toLowerCase()))
-    : entries;
+    ? shownEntries.filter((e) => e.name.toLowerCase().includes(filterText.toLowerCase()))
+    : shownEntries;
+
+  // Hidden files must not stay selected: a delete would take what you cannot see.
+  useEffect(() => {
+    if (showDotfiles) return;
+    const store = useFileSystemStore.getState();
+    const current = pane === 'local' ? store.selectedLocalPaths : store.selectedRemotePaths;
+    const hidden = new Set(entries.filter((e) => isDotfile(e.name)).map((e) => e.path));
+    const keep = [...current].filter((p) => !hidden.has(p));
+    if (keep.length !== current.size) (pane === 'local' ? store.selectLocalPaths : store.selectRemotePaths)(keep, true);
+  }, [showDotfiles, entries, pane]);
 
   const sortedEntries = [...filteredEntries].sort((a, b) => {
     const aIsDir = a.entry_type === 'directory';
@@ -302,22 +346,7 @@ export function FileList({
     if (aIsDir && !bIsDir) return -1;
     if (!aIsDir && bIsDir) return 1;
 
-    let comparison = 0;
-    if (sortColumn === 'name') {
-      comparison = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-    } else if (sortColumn === 'size') {
-      const aSize = a.size || 0;
-      const bSize = b.size || 0;
-      comparison = aSize - bSize;
-    } else if (sortColumn === 'modified') {
-      const aTime = a.modified ? new Date(a.modified).getTime() : 0;
-      const bTime = b.modified ? new Date(b.modified).getTime() : 0;
-      comparison = aTime - bTime;
-    } else if (sortColumn === 'perms') {
-      const aPerm = a.permissions || '';
-      const bPerm = b.permissions || '';
-      comparison = aPerm.localeCompare(bPerm);
-    }
+    const comparison = compareBy(sortColumn, a, b, idNames);
 
     return sortDirection === 'asc' ? comparison : -comparison;
   });
@@ -380,6 +409,10 @@ export function FileList({
       if (target !== pane) return;
       if (command === 'focus') listRef.current?.focus();
       else if (command === 'new-folder') handleNewFolder();
+      else if (command === 'select-pattern') void selectByPattern(true);
+      else if (command === 'deselect-pattern') void selectByPattern(false);
+      else if (command === 'invert-selection') invertSelection();
+      else if (command === 'toggle-hidden') toggleDotfiles();
     };
     window.addEventListener('file-list-command', onCommand);
     return () => window.removeEventListener('file-list-command', onCommand);
@@ -397,6 +430,33 @@ export function FileList({
       .slice(Math.min(a, b), Math.max(a, b) + 1)
       .filter((en) => en.path !== 'PARENT_DIR')
       .map((en) => en.path);
+
+  /** Select (or deselect) the rows whose names match a pattern such as *.php. */
+  const selectByPattern = async (add: boolean) => {
+    setPaneMenuOpen(false);
+    const input = await prompt(
+      add ? 'Select by pattern' : 'Deselect by pattern',
+      'Names to match, for example *.php or *.log *.tmp (a plain word matches names containing it):'
+    );
+    const match = input ? patternMatcher(input) : null;
+    if (!match) return;
+    const sel = selection();
+    const hits = displayEntries.filter((en) => en.path !== 'PARENT_DIR' && match(en.name)).map((en) => en.path);
+    if (add) sel.many(hits, false);
+    else sel.many([...sel.paths].filter((p) => !hits.includes(p)), true);
+    if (add && hits.length === 0) useToastStore.getState().addToast(`Nothing here matches ${input}.`, 'info', 3000);
+  };
+
+  const invertSelection = () => {
+    setPaneMenuOpen(false);
+    const sel = selection();
+    sel.many(displayEntries.filter((en) => en.path !== 'PARENT_DIR' && !sel.paths.has(en.path)).map((en) => en.path), true);
+  };
+
+  const toggleDotfiles = () => {
+    setPaneMenuOpen(false);
+    useViewPrefs.getState().setShowDotfiles(viewKey, !showDotfiles);
+  };
 
   /** Move the cursor; plain keys select that row, Shift a range, Ctrl nothing. */
   const moveCursor = (index: number, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
@@ -504,6 +564,13 @@ export function FileList({
         handled = false;
     }
 
+    // Numpad + - * select by pattern, deselect, invert (the Commander habit).
+    if (!handled && !ctrl && !e.altKey) {
+      if (e.code === 'NumpadAdd') { void selectByPattern(true); handled = true; }
+      else if (e.code === 'NumpadSubtract') { void selectByPattern(false); handled = true; }
+      else if (e.code === 'NumpadMultiply') { invertSelection(); handled = true; }
+    }
+
     if (!handled && ctrl && !e.altKey) {
       const key = e.key.toLowerCase();
       if (key === 'a' && !e.shiftKey) {
@@ -555,6 +622,12 @@ export function FileList({
         { kind: 'item', label: 'New Folder…', icon: <FolderPlus size={13} />, onSelect: handleNewFolder },
         { kind: 'item', label: 'New File…', icon: <FilePlus size={13} />, onSelect: handleNewFile },
         { kind: 'item', label: 'Refresh', icon: <RefreshCw size={13} />, onSelect: handleRefresh },
+        { kind: 'separator' },
+        { kind: 'item', label: 'Select by pattern…', icon: <ListChecks size={13} />, hint: 'Numpad +', onSelect: () => void selectByPattern(true) },
+        { kind: 'item', label: 'Deselect by pattern…', icon: <ListX size={13} />, hint: 'Numpad −', onSelect: () => void selectByPattern(false) },
+        { kind: 'item', label: 'Invert selection', icon: <ArrowLeftRight size={13} />, hint: 'Numpad *', onSelect: invertSelection },
+        { kind: 'separator' },
+        { kind: 'item', label: 'Show hidden files', icon: <Eye size={13} />, checked: showDotfiles, hint: 'Names starting with a dot, such as .htaccess', onSelect: toggleDotfiles },
         { kind: 'separator' },
         { kind: 'item', label: 'Properties', icon: <Info size={13} />, onSelect: handleProperties },
       ]}
@@ -735,7 +808,15 @@ export function FileList({
       }`}
     >
       {/* Column headers */}
-      <div className={`flex items-center gap-2 px-3 py-2 bg-surface-2 border-b border-border sticky top-0 z-10 select-none ${isDragOver ? 'pointer-events-none' : ''}`}>
+      <div
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setHeaderMenu({ x: e.clientX, y: e.clientY });
+        }}
+        title="Right-click to choose columns"
+        className={`flex items-center gap-2 px-3 py-2 bg-surface-2 border-b border-border sticky top-0 z-10 select-none ${isDragOver ? 'pointer-events-none' : ''}`}
+      >
         <div className="w-[14px] shrink-0" aria-hidden /> {/* Icon spacer */}
         <button
           type="button"
@@ -745,30 +826,30 @@ export function FileList({
         >
           Name {renderSortArrow('name')}
         </button>
-        <button
-          type="button"
-          onClick={() => handleHeaderClick('size')}
-          aria-label={sortLabel('size', 'Size')}
-          className="w-20 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hover:text-text-primary cursor-pointer transition-colors flex items-center justify-end bg-transparent border-none p-0"
-        >
-          Size {renderSortArrow('size')}
-        </button>
-        <button
-          type="button"
-          onClick={() => handleHeaderClick('modified')}
-          aria-label={sortLabel('modified', 'Modified')}
-          className="w-36 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden lg:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors bg-transparent border-none p-0"
-        >
-          Modified {renderSortArrow('modified')}
-        </button>
-        {showPerms && <button
-          type="button"
-          onClick={() => handleHeaderClick('perms')}
-          aria-label={sortLabel('perms', 'Permissions')}
-          className="w-20 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden xl:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors bg-transparent border-none p-0"
-        >
-          Perms {renderSortArrow('perms')}
-        </button>}
+        {columns.map((c) => (
+          <div key={c.id} style={{ width: c.width }} className="relative shrink-0 flex items-center justify-end">
+            {/* Drag the left edge to resize (the name column takes what is left). */}
+            <span
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={`Resize the ${c.label} column`}
+              title="Drag to resize; double-click to reset"
+              onMouseDown={(e) => startResize(e, c.id, c.width)}
+              onDoubleClick={() => useViewPrefs.getState().setWidth(pane, c.id, COLUMNS.find((d) => d.id === c.id)!.width)}
+              className="absolute -left-1.5 top-[-4px] bottom-[-4px] w-2 cursor-col-resize group/resize flex justify-center"
+            >
+              <span className="w-px h-full bg-border group-hover/resize:bg-brand-500/60" />
+            </span>
+            <button
+              type="button"
+              onClick={() => handleHeaderClick(c.id)}
+              aria-label={sortLabel(c.id, c.label)}
+              className="w-full min-w-0 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider hover:text-text-primary cursor-pointer transition-colors flex items-center justify-end bg-transparent border-none p-0 truncate"
+            >
+              <span className="truncate">{c.id === 'perms' ? 'Perms' : c.label}</span> {renderSortArrow(c.id)}
+            </button>
+          </div>
+        ))}
       </div>
 
       {/* Virtualized rows */}
@@ -817,6 +898,8 @@ export function FileList({
                 compareActive={compareActive}
                 opposingEntries={opposingEntries}
                 onBatchRename={() => handleBatchRename(entry.path)}
+                columns={columns}
+                idNames={idNames}
               />
             </div>
           );
@@ -863,6 +946,10 @@ export function FileList({
 
       {paneMenu}
 
+      {headerMenu && (
+        <ContextMenu x={headerMenu.x} y={headerMenu.y} onClose={() => setHeaderMenu(null)} items={columnMenuItems(pane, visibleColumns, showPerms)} />
+      )}
+
       <PropertiesModal
         isOpen={isPropertiesOpen}
         onClose={() => setIsPropertiesOpen(false)}
@@ -872,4 +959,17 @@ export function FileList({
       />
     </div>
   );
+}
+
+/** Column checkboxes for a pane (also used by the pane's view menu). */
+export function columnMenuItems(pane: 'local' | 'remote', visible: ColumnId[], unix: boolean): MenuItem[] {
+  const prefs = useViewPrefs.getState();
+  return [
+    { kind: 'header', label: 'Columns' },
+    ...COLUMNS.filter((c) => unix || !UNIX_ONLY.includes(c.id)).map(
+      (c): MenuItem => ({ kind: 'item', label: c.label, checked: visible.includes(c.id), onSelect: () => prefs.toggleColumn(pane, c.id) })
+    ),
+    { kind: 'separator' },
+    { kind: 'item', label: 'Reset columns', onSelect: () => prefs.resetColumns(pane) },
+  ];
 }

@@ -368,6 +368,7 @@ impl FtpProvider {
                 modified,
                 permissions: Some("-rw-r--r--".to_string()),
                 owner: None,
+                group: None,
             });
         }
 
@@ -383,6 +384,7 @@ impl FtpProvider {
                 modified: None,
                 permissions: Some("drwxr-xr-x".to_string()),
                 owner: None,
+                group: None,
             });
         }
 
@@ -425,8 +427,23 @@ fn entry_from_listing(file: &FtpFile, line: &str, full_path: &str) -> RemoteEntr
         permissions: parse_ftp_permissions(line).or_else(|| {
             Some(if is_dir { "drwxr-xr-x".to_string() } else { "-rw-r--r--".to_string() })
         }),
-        owner: None,
+        owner: list_owner(line).map(|(o, _)| o),
+        group: list_owner(line).map(|(_, g)| g),
     }
+}
+
+/// Owner and group from a Unix-style LIST line:
+/// `-rw-r--r--   1 www-data www-data  1234 Dec 18 01:52 index.php`.
+fn list_owner(line: &str) -> Option<(String, String)> {
+    let mut fields = line.split_whitespace();
+    let mode = fields.next()?;
+    if mode.len() < 10 || !"-dlcbps".contains(&mode[..1]) {
+        return None;
+    }
+    let _links = fields.next()?.parse::<u64>().ok()?;
+    let owner = fields.next()?.to_string();
+    let group = fields.next()?.to_string();
+    Some((owner, group))
 }
 
 /// One line of an MLSD reply (RFC 3659), e.g.
@@ -440,6 +457,7 @@ fn parse_mlsd_line(line: &str, dir: &str) -> Option<RemoteEntry> {
         return None;
     }
     let (mut kind, mut size, mut modified, mut mode) = (None, None, None, None);
+    let (mut owner, mut group) = (None::<String>, None::<String>);
     for fact in facts.split(';') {
         let Some((key, value)) = fact.split_once('=') else { continue };
         match key.to_ascii_lowercase().as_str() {
@@ -452,6 +470,11 @@ fn parse_mlsd_line(line: &str, dir: &str) -> Option<RemoteEntry> {
                     .map(|t| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(t, chrono::Utc))
             }
             "unix.mode" => mode = u32::from_str_radix(value, 8).ok(),
+            // Names win over ids (ProFTPD sends both).
+            "unix.ownername" => owner = Some(value.to_string()),
+            "unix.owner" | "unix.uid" if owner.is_none() => owner = Some(value.to_string()),
+            "unix.groupname" => group = Some(value.to_string()),
+            "unix.group" | "unix.gid" if group.is_none() => group = Some(value.to_string()),
             _ => {}
         }
     }
@@ -474,7 +497,8 @@ fn parse_mlsd_line(line: &str, dir: &str) -> Option<RemoteEntry> {
             None if is_dir => "drwxr-xr-x".to_string(),
             None => "-rw-r--r--".to_string(),
         }),
-        owner: None,
+        owner,
+        group,
     })
 }
 
@@ -1022,6 +1046,22 @@ mod tests {
         assert!(parse_mlsd_line("garbage", "/").is_none());
         let link = parse_mlsd_line("type=OS.unix=slink:/etc;modify=20240101000000; etc", "/").unwrap();
         assert_eq!(link.entry_type, EntryType::Symlink);
+    }
+
+    #[test]
+    fn reads_owners_from_listings() {
+        let f = parse_mlsd_line("type=file;unix.owner=33;unix.ownername=www-data;unix.group=33;unix.groupname=www; a", "/").unwrap();
+        assert_eq!((f.owner.as_deref(), f.group.as_deref()), (Some("www-data"), Some("www")));
+        let ids = parse_mlsd_line("type=file;UNIX.uid=1000;UNIX.gid=100; a", "/").unwrap();
+        assert_eq!((ids.owner.as_deref(), ids.group.as_deref()), (Some("1000"), Some("100")));
+        let none = parse_mlsd_line("type=file;size=1; a", "/").unwrap();
+        assert_eq!((none.owner, none.group), (None, None));
+
+        assert_eq!(
+            list_owner("-rw-r--r--   1 deploy www-data  1234 Dec 18 01:52 index.php"),
+            Some(("deploy".to_string(), "www-data".to_string()))
+        );
+        assert_eq!(list_owner("12-18-24  01:52AM       <DIR>          css"), None);
     }
 
     #[test]

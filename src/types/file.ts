@@ -8,4 +8,5 @@ export interface RemoteEntry {
   modified?: string;
   permissions?: string;
   owner?: string;
+  group?: string;
 }

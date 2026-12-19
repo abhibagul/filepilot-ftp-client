@@ -972,6 +972,7 @@ fn dir_entry(name: &str, path: &str) -> RemoteEntry {
         modified: None,
         permissions: Some("drwxr-xr-x".to_string()),
         owner: None,
+        group: None,
     }
 }
 
@@ -984,6 +985,7 @@ fn file_entry(name: &str, path: &str, meta: &opendal::Metadata) -> RemoteEntry {
         modified: meta.last_modified(),
         permissions: Some("-rw-r--r--".to_string()),
         owner: None,
+        group: None,
     }
 }
 

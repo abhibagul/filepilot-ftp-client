@@ -116,6 +116,7 @@ impl TransferProvider for LocalProvider {
                 modified,
                 permissions: get_permissions_string(&metadata),
                 owner: None,
+                group: None,
             });
         }
 
@@ -192,6 +193,7 @@ impl TransferProvider for LocalProvider {
             modified,
             permissions: get_permissions_string(&metadata),
             owner: None,
+            group: None,
         })
     }
 

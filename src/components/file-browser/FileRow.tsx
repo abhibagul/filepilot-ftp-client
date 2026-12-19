@@ -38,6 +38,8 @@ import * as api from '../../lib/tauri-api';
 import { FileEditorModal } from './FileEditorModal';
 import { useModalStore } from '../../stores/modalStore';
 import { DiffViewerModal } from './DiffViewerModal';
+import { cellText, DEFAULT_COLUMNS, type IdNames } from './columns';
+import type { ShownColumn } from '../../lib/viewPrefs';
 import { ChangePermissionsModal } from './ChangePermissionsModal';
 import { ImagePreviewModal } from './ImagePreviewModal';
 import { SinglePropertiesModal } from './SinglePropertiesModal';
@@ -75,6 +77,10 @@ interface FileRowProps {
   compareActive?: boolean;
   opposingEntries?: RemoteEntry[];
   onBatchRename?: () => void;
+  /** The columns after the name, with their widths. */
+  columns?: ShownColumn[];
+  /** User and group names by id (SFTP lists ids only). */
+  idNames?: IdNames;
 }
 
 export function FileRow({
@@ -90,6 +96,8 @@ export function FileRow({
   compareActive,
   opposingEntries,
   onBatchRename,
+  columns = DEFAULT_COLUMNS,
+  idNames,
 }: FileRowProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuPos, setMenuPos] = useState({ x: 0, y: 0 });
@@ -657,28 +665,16 @@ export function FileRow({
           )}
         </div>
 
-        {/* Size */}
-        <div className="w-20 text-right shrink-0 truncate">
-          <span className="text-[11px] text-text-muted">
-            {entry.entry_type === 'file' ? formatBytes(entry.size) : '—'}
-          </span>
-        </div>
-
-        {/* Modified */}
-        <div className="w-36 text-right shrink-0 hidden lg:block truncate" title={formatDate(entry.modified)}>
-          <span className="text-[11px] text-text-muted tabular-nums">
-            {formatDate(entry.modified)}
-          </span>
-        </div>
-
-        {/* Permissions (not shown for the local disk on Windows) */}
-        {!(isLocalFs && navigator.userAgent.includes('Windows')) && (
-          <div className="w-20 text-right shrink-0 hidden xl:block truncate">
-            <span className="text-[11px] text-text-muted font-mono">
-              {entry.permissions || '—'}
-            </span>
-          </div>
-        )}
+        {columns.map((c) => {
+          const text = entry.path === 'PARENT_DIR' ? '' : cellText(c.id, entry, idNames);
+          return (
+            <div key={c.id} style={{ width: c.width }} className="text-right shrink-0 truncate" title={text}>
+              <span className={`text-[11px] text-text-muted ${c.id === 'perms' ? 'font-mono' : c.id === 'modified' ? 'tabular-nums' : ''}`}>
+                {text}
+              </span>
+            </div>
+          );
+        })}
       </div>
 
       {/* Context Menu Portal (Simplified absolute layout) */}

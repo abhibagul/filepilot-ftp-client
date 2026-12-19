@@ -52,12 +52,46 @@ mod exec_tests {
         assert_eq!(parse_sha256(""), None);
         assert_eq!(shell_quote("/var/www/it's here"), "'/var/www/it'\\''s here'");
     }
+
+    #[test]
+    fn reads_user_and_group_names() {
+        let out = "root:x:0:0:root:/root:/bin/bash\nwww-data:x:33:33::/var/www:/usr/sbin/nologin\nbad line\n@@@\nroot:x:0:\nwww-data:x:33:\n";
+        let (users, groups) = parse_id_names(out);
+        assert_eq!(users.get("33").map(String::as_str), Some("www-data"));
+        assert_eq!(users.get("0").map(String::as_str), Some("root"));
+        assert_eq!(users.len(), 2);
+        assert_eq!(groups.get("33").map(String::as_str), Some("www-data"));
+        assert!(parse_id_names("").0.is_empty());
+    }
 }
 
 /// Quote `s` as one POSIX shell word: inside single quotes nothing is
 /// interpreted, so only the single quote itself needs care.
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The command that prints the server's users, a `@@@` line, then its groups.
+pub const ID_NAMES_COMMAND: &str =
+    "getent passwd 2>/dev/null || cat /etc/passwd; echo @@@; getent group 2>/dev/null || cat /etc/group";
+
+/// Users and groups by id, from what [`ID_NAMES_COMMAND`] printed
+/// (`name:x:id:...` lines).
+pub fn parse_id_names(out: &str) -> (std::collections::HashMap<String, String>, std::collections::HashMap<String, String>) {
+    let (users, groups) = out.split_once("@@@").unwrap_or((out, ""));
+    let read = |text: &str| {
+        let mut map = std::collections::HashMap::new();
+        for line in text.lines() {
+            let mut f = line.trim().split(':');
+            if let (Some(name), Some(_), Some(id)) = (f.next(), f.next(), f.next()) {
+                if !name.is_empty() && id.parse::<u32>().is_ok() {
+                    map.entry(id.to_string()).or_insert_with(|| name.to_string());
+                }
+            }
+        }
+        map
+    };
+    (read(users), read(groups))
 }
 
 // ── Data types ──────────────────────────────────────────────────────────
@@ -74,8 +108,11 @@ pub struct RemoteEntry {
     pub modified: Option<chrono::DateTime<chrono::Utc>>,
     /// Human-readable permissions string (e.g., "rwxr-xr-x").
     pub permissions: Option<String>,
-    /// Owner user name.
+    /// Owner user name (or the numeric id when the name is unknown).
     pub owner: Option<String>,
+    /// Group name (or the numeric id when the name is unknown).
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

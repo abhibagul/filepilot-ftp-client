@@ -26,6 +26,7 @@ export const DURABLE_KEYS = [
   'filepilot_automations_moved',
   'filepilot_dev_plugins',
   'filepilot_panel_tab_order',
+  'filepilot_view_prefs',
 ] as const;
 
 export type DurableKey = (typeof DURABLE_KEYS)[number];
