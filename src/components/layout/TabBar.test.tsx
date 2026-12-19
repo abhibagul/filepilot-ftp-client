@@ -80,6 +80,11 @@ describe('the places bar', () => {
     expect(titles).toEqual(['This computer', 'Shop', 'Backups', 'Nightly backup']);
     // The production server says so.
     expect(host.querySelector('[aria-label="Production server"]')).toBeTruthy();
+    // The strip takes the row: tabs sized by their own width have none to give it,
+    // and without this a lone tab shrank to its icon (its name gone).
+    expect(host.querySelector('[role="tablist"]')?.className).toMatch(/(^| )flex-1( |$)/);
+    // The tab in front always keeps room for its name.
+    expect(tabEl('This computer').className).toContain('min-w-[140px]');
   });
 
   it('a tool opens as a sheet over the place in front, which stays active', async () => {

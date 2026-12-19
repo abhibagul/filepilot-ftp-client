@@ -458,7 +458,9 @@ export const TabBar: React.FC = () => {
         ref={scrollRef}
         role="tablist"
         aria-label="Open tabs"
-        className="flex items-end h-full min-w-0 overflow-x-auto overflow-y-hidden scrollbar-none pl-2"
+        // Takes the whole row: tabs that size themselves by their own width
+        // (to drop their titles when narrow) have no width of their own to give it.
+        className="flex-1 flex items-end h-full min-w-0 overflow-x-auto overflow-y-hidden scrollbar-none pl-2"
         style={{ gap: GAP }}
         onWheel={(e) => {
           if (scrollRef.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) scrollRef.current.scrollLeft += e.deltaY;
@@ -519,7 +521,7 @@ export const TabBar: React.FC = () => {
                 transition: dragging ? 'none' : 'transform 150ms ease',
                 zIndex: dragging ? 20 : raised ? 10 : undefined,
               }}
-              className={`@container group relative flex items-center h-[33px] shrink basis-[190px] min-w-[46px] max-w-[220px] rounded-t-[10px] text-xs cursor-default ${
+              className={`@container group relative flex items-center h-[33px] shrink basis-[190px] ${isFront ? 'min-w-[140px]' : 'min-w-[46px]'} max-w-[220px] rounded-t-[10px] text-xs cursor-default ${
                 raised
                   ? 'bg-surface-1 text-text-primary font-semibold'
                   : isFront
@@ -627,17 +629,16 @@ export const TabBar: React.FC = () => {
             </div>
           );
         })}
+        <button
+          type="button"
+          onClick={() => addTab()}
+          title="New tab (Ctrl+T)"
+          aria-label="New tab"
+          className="self-center ml-1 p-1 rounded-md text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer shrink-0"
+        >
+          <Plus size={14} />
+        </button>
       </div>
-      <button
-        type="button"
-        onClick={() => addTab()}
-        title="New tab (Ctrl+T)"
-        aria-label="New tab"
-        className="mb-1.5 p-1 rounded-md text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer shrink-0"
-      >
-        <Plus size={14} />
-      </button>
-      <div className="flex-1 self-stretch" onDoubleClick={() => addTab()} />
 
       {/* Peek: the folder of a place, without switching to it */}
       {peek && peekTab && <PlacePeek tab={peekTab} title={titleOf(peekTab)} left={peek.left} top={peek.top} down={isDown(peekTab)} share={transferShare(peekTab, transfers.values())} />}
