@@ -39,6 +39,7 @@ import { FileEditorModal } from './FileEditorModal';
 import { useModalStore } from '../../stores/modalStore';
 import { DiffViewerModal } from './DiffViewerModal';
 import { openTerminalHere } from '../../lib/terminalHere';
+import { createLink } from '../../lib/links';
 import { cellText, DEFAULT_COLUMNS, type IdNames } from './columns';
 import type { ShownColumn } from '../../lib/viewPrefs';
 import { ChangePermissionsModal } from './ChangePermissionsModal';
@@ -759,6 +760,22 @@ export function FileRow({
             >
               <GitCompare size={12} />
               <span>Compare / View Diff</span>
+            </button>
+          )}
+
+          {isSftpSupported && entry.path !== 'PARENT_DIR' && (
+            <button
+              role="menuitem"
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                void createLink(pane, entry);
+              }}
+              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
+              title="A symbolic link that opens this, for example current → releases/42"
+            >
+              <Link2 size={12} />
+              <span>Create Link…</span>
             </button>
           )}
 

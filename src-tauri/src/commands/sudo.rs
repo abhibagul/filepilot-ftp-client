@@ -48,6 +48,23 @@ pub enum SudoOp {
     Chmod { path: String, mode: String },
     /// Delete to the bin: `path` into `bin_dir` (a new folder of the bin).
     ToBin { path: String, bin_dir: String },
+    /// A symbolic link at `link` to `target`; `replace` swaps an existing link.
+    Symlink { target: String, link: String, #[serde(default)] replace: bool },
+}
+
+/// Make the link `$2` to `$1`. With `$3` = replace, an existing link is
+/// swapped (`ln -sfn`), but never a real file or folder.
+pub const SYMLINK: &str = r#"if [ -L "$2" ]; then [ "$3" = replace ] || { echo "A link named $(basename -- "$2") is already there" >&2; exit 1; }
+elif [ -e "$2" ]; then echo "$(basename -- "$2") already exists and is not a link" >&2; exit 1; fi
+ln -sfn -- "$1" "$2" && [ -L "$2" ]"#;
+
+/// Check a link's target: any path, but one line.
+pub fn valid_link_target(target: &str) -> Result<(), String> {
+    if target.is_empty() || target.contains('\n') || target.contains('\0') {
+        Err("Not a link target".into())
+    } else {
+        Ok(())
+    }
 }
 
 fn absolute(p: &str) -> Result<(), String> {
@@ -95,6 +112,13 @@ fn script(op: &SudoOp) -> Result<(String, Vec<String>, String), String> {
                 return Err(format!("Not a permission mode: {}", mode));
             }
             (r#"chmod -- "$2" "$1""#.into(), vec![path.clone(), mode.clone()], format!("set permissions {} on {}", mode, path))
+        }
+        SudoOp::Symlink { target, link, replace } => {
+            valid_link_target(target)?;
+            absolute(link)?;
+            let script = format!("{}{}[ -n \"$SUDO_USER\" ] && chown -h -- \"$SUDO_USER\" \"$2\" 2>/dev/null; exit 0", SYMLINK, " || exit 1\n");
+            let mode = if *replace { "replace" } else { "new" };
+            (script, vec![target.clone(), link.clone(), mode.into()], format!("make the link {} to {}", link, target))
         }
         SudoOp::ToBin { path, bin_dir } => {
             absolute(path)?;
@@ -211,6 +235,12 @@ mod tests {
         assert!(script(&SudoOp::Remove { path: "/var/www/old".into() }).is_ok());
         assert!(script(&SudoOp::Chmod { path: "/var/www/a".into(), mode: "755; rm -rf /".into() }).is_err());
         assert!(script(&SudoOp::ToBin { path: "/var/www/a".into(), bin_dir: "/home/u/elsewhere".into() }).is_err());
+        // A link may point anywhere (relative too), but lives at a full path.
+        assert!(script(&SudoOp::Symlink { target: "releases/42".into(), link: "/var/www/current".into(), replace: true }).is_ok());
+        assert!(script(&SudoOp::Symlink { target: "releases/42".into(), link: "current".into(), replace: false }).is_err());
+        assert!(script(&SudoOp::Symlink { target: "a\nrm -rf /".into(), link: "/var/www/x".into(), replace: false }).is_err());
+        let (_, args, _) = script(&SudoOp::Symlink { target: "/srv/r/1".into(), link: "/var/www/current".into(), replace: false }).unwrap();
+        assert_eq!(args, vec!["/srv/r/1", "/var/www/current", "new"]);
     }
 
     #[test]

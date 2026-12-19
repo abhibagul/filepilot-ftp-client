@@ -28,7 +28,8 @@ export type SudoOp =
   | { op: 'remove'; path: string }
   | { op: 'mkdir'; path: string }
   | { op: 'chmod'; path: string; mode: string }
-  | { op: 'to_bin'; path: string; bin_dir: string };
+  | { op: 'to_bin'; path: string; bin_dir: string }
+  | { op: 'symlink'; target: string; link: string; replace: boolean };
 
 export interface SudoItem {
   connectionId: string;
