@@ -51,7 +51,7 @@ pub enum SudoOp {
 }
 
 fn absolute(p: &str) -> Result<(), String> {
-    if p.starts_with('/') && !p.split('/').any(|c| c == "..") && p.trim_end_matches('/') != "" {
+    if p.starts_with('/') && !p.split('/').any(|c| c == "..") && !p.trim_end_matches('/').is_empty() {
         Ok(())
     } else {
         Err(format!("Not a full path on the server: {}", p))

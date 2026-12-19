@@ -266,7 +266,7 @@ mod ppk {
                         return Err("Could not read the .ppk private key (bad ECDSA size)".into());
                     }
                     let mut v = (size as u32).to_be_bytes().to_vec();
-                    v.extend(std::iter::repeat(0).take(size - scalar.len()));
+                    v.extend(std::iter::repeat_n(0, size - scalar.len()));
                     v.extend_from_slice(scalar);
                     Ok(v)
                 };
