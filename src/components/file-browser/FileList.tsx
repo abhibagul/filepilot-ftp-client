@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect, useMemo } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Loader2, FolderOpen, FolderPlus, FilePlus, RefreshCw, Info, Eye, ListChecks, ListX, ArrowLeftRight, SquareTerminal } from 'lucide-react';
+import { Loader2, FolderOpen, FolderPlus, FilePlus, RefreshCw, Info, Eye, ListChecks, ListX, ArrowLeftRight, SquareTerminal, History } from 'lucide-react';
 import type { RemoteEntry } from '../../types/file';
 import { FileRow } from './FileRow';
 import { BatchRenameModal } from './BatchRenameModal';
@@ -18,6 +18,7 @@ import { viewKeyFor } from '../../lib/viewKey';
 import { useIdNames } from '../../lib/idNames';
 import { patternMatcher } from '../../lib/pattern';
 import { openTerminalHere } from '../../lib/terminalHere';
+import { openChanged } from './ChangedDialog';
 import { compareBy, type SortColumn } from './columns';
 import type { MenuItem } from '../layout/sidebar/ContextMenu';
 
@@ -625,6 +626,9 @@ export function FileList({
         { kind: 'item', label: 'Refresh', icon: <RefreshCw size={13} />, onSelect: handleRefresh },
         ...(pane === 'remote' && activeConnection?.protocol.toLowerCase() === 'sftp'
           ? [{ kind: 'item', label: 'Open terminal here', icon: <SquareTerminal size={13} />, hint: 'The SSH tab, in this folder', onSelect: () => openTerminalHere(remotePath) } as MenuItem]
+          : []),
+        ...(paneConnId
+          ? [{ kind: 'item', label: 'Find what changed…', icon: <History size={13} />, hint: 'Files changed recently in this folder and the ones in it', onSelect: () => openChanged({ pane, connectionId: paneConnId, root: currentPath }) } as MenuItem]
           : []),
         { kind: 'separator' },
         { kind: 'item', label: 'Select by pattern…', icon: <ListChecks size={13} />, hint: 'Numpad +', onSelect: () => void selectByPattern(true) },

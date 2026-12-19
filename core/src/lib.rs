@@ -1,4 +1,5 @@
 pub mod bin;
+pub mod changed;
 pub mod credentials;
 pub mod db;
 pub mod error;

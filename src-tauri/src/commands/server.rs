@@ -117,3 +117,23 @@ fn local_symlink(target: &str, link: &str, replace: bool) -> Result<(), String> 
         })
     }
 }
+
+/// Files under `root` changed in the last `minutes`, newest first (at most
+/// 2,000; a walk stops after 100,000 entries or 30 seconds).
+#[tauri::command]
+pub async fn find_changed(
+    state: State<'_, AppState>,
+    connection_id: String,
+    root: String,
+    minutes: u64,
+) -> Result<filepilot_core::changed::Changed, String> {
+    use filepilot_core::changed::changed_since;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    if connection_id == "local" {
+        let local = filepilot_core::provider::local::LocalProvider::new();
+        return Ok(changed_since(&local, &root, minutes, 2000, 100_000, deadline).await);
+    }
+    let conn = connection(&state, &connection_id).await?;
+    let provider = conn.provider.read().await;
+    Ok(changed_since(&**provider, &root, minutes, 2000, 100_000, deadline).await)
+}

@@ -40,6 +40,7 @@ import { useModalStore } from '../../stores/modalStore';
 import { DiffViewerModal } from './DiffViewerModal';
 import { openTerminalHere } from '../../lib/terminalHere';
 import { createLink } from '../../lib/links';
+import { openChanged } from './ChangedDialog';
 import { cellText, DEFAULT_COLUMNS, type IdNames } from './columns';
 import type { ShownColumn } from '../../lib/viewPrefs';
 import { ChangePermissionsModal } from './ChangePermissionsModal';
@@ -51,7 +52,7 @@ import { deleteQuestion, scopeLine } from '../../lib/safeDelete';
 import { useExternalEditStore } from '../../stores/externalEditStore';
 import { webUrlFor } from '../../lib/connectionMeta';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { Workflow as WorkflowIcon, Puzzle, SquareTerminal } from 'lucide-react';
+import { Workflow as WorkflowIcon, Puzzle, SquareTerminal, History } from 'lucide-react';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { usePluginStore } from '../../stores/pluginStore';
 import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
@@ -776,6 +777,22 @@ export function FileRow({
             >
               <Link2 size={12} />
               <span>Create Link…</span>
+            </button>
+          )}
+
+          {entry.entry_type === 'directory' && entry.path !== 'PARENT_DIR' && (isLocalFs || connectionId) && (
+            <button
+              role="menuitem"
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                openChanged({ pane, connectionId: isLocalFs ? 'local' : connectionId, root: entry.path });
+              }}
+              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
+              title="Files changed recently in this folder and the ones in it"
+            >
+              <History size={12} />
+              <span>Find What Changed…</span>
             </button>
           )}
 

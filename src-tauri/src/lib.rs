@@ -164,6 +164,7 @@ pub fn run() {
             commands::sudo::sudo_temp_dir,
             commands::server::id_names,
             commands::server::create_symlink,
+            commands::server::find_changed,
             commands::ssh::execute_ssh_terminal_command,
             commands::ssh::get_ssh_history,
             commands::ssh::clear_ssh_history,

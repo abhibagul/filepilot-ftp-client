@@ -21,6 +21,7 @@ import { restoreSession } from './lib/sessionRestore';
 import { watchRefusedUploads } from './lib/sudoUpload';
 import { SudoDialog } from './components/layout/SudoDialog';
 import { BinDialog } from './components/file-browser/BinDialog';
+import { ChangedDialog } from './components/file-browser/ChangedDialog';
 import { useSafetyStore } from './lib/safety';
 import { installUndoKey } from './lib/undo';
 import { startTourOnce } from './components/layout/Tour';
@@ -216,6 +217,7 @@ export default function App() {
       <CustomModalContainer />
       <SudoDialog />
       <BinDialog />
+      <ChangedDialog />
       <ConnectionTestDialog />
       <SshKeySetupDialog />
       <PasswordPromptDialog />

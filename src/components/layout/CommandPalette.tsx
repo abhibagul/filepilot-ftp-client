@@ -3,8 +3,9 @@ import {
   Search, Command, FileCode, HelpCircle, Laptop, Server, HardDrive, 
   Settings, RefreshCw, Sliders, LogOut, Shuffle, ShieldCheck,
   Play, Workflow as WorkflowIcon, Puzzle,
-Trash2, Undo2, Compass, ListChecks, ArrowLeftRight, Eye, } from 'lucide-react';
+Trash2, Undo2, Compass, ListChecks, ArrowLeftRight, Eye, History, } from 'lucide-react';
 import { openBin } from '../file-browser/BinDialog';
+import { openChanged } from '../file-browser/ChangedDialog';
 import { fileListCommand } from '../../lib/fileActions';
 import { useUndoStore } from '../../lib/undo';
 import { startTour } from './Tour';
@@ -228,6 +229,21 @@ export function CommandPalette() {
       icon: ArrowLeftRight,
       shortcut: 'Numpad *',
       action: () => fileListCommand(activePane, 'invert-selection'),
+    },
+    {
+      id: 'find-changed',
+      name: 'Find what changed (files changed recently in this folder)',
+      category: 'Files',
+      icon: History,
+      action: () => {
+        const fs = useFileSystemStore.getState();
+        const conn = activePane === 'local' ? (leftConnectionId || 'local') : activeConnection?.connection_id;
+        if (!conn) {
+          notify('Connect to a server first.', 'info');
+          return;
+        }
+        openChanged({ pane: activePane, connectionId: conn, root: activePane === 'local' ? fs.localPath : fs.remotePath });
+      },
     },
     {
       id: 'toggle-hidden',
