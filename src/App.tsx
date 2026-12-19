@@ -23,6 +23,7 @@ import { SudoDialog } from './components/layout/SudoDialog';
 import { BinDialog } from './components/file-browser/BinDialog';
 import { useSafetyStore } from './lib/safety';
 import { installUndoKey } from './lib/undo';
+import { startTourOnce } from './components/layout/Tour';
 
 installProductionGuard();
 
@@ -58,6 +59,8 @@ export default function App() {
   useEffect(() => void useSafetyStore.getState().load().catch(() => {}), []);
   // Ctrl+Z: undo the last rename or delete.
   useEffect(() => installUndoKey(), []);
+  // The first-run tour, once.
+  useEffect(() => startTourOnce(), []);
 
   useEffect(() => {
     // Initialize Plugin system

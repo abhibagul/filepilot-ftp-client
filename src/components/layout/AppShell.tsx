@@ -7,7 +7,7 @@ import { DualPaneView } from '../../views/DualPaneView';
 import { ConnectionModal } from '../connection/ConnectionModal';
 import { SplitPane } from './SplitPane';
 import { TransferPanel } from '../transfer/TransferPanel';
-import { OnboardingModal } from './OnboardingModal';
+import { Tour } from './Tour';
 import { MasterPasswordModal } from '../connection/MasterPasswordModal';
 import { useSecurityStore } from '../../stores/securityStore';
 import { SettingsModal } from './SettingsModal';
@@ -399,7 +399,8 @@ export function AppShell() {
       )}
 
       {/* Onboarding info flow */}
-      <OnboardingModal />
+      {/* The first-run tour (replaces the old welcome slides). */}
+      <Tour />
 
       {/* Master Password unlock prompt on startup */}
       {isMasterSet && !isUnlocked && !checking && (

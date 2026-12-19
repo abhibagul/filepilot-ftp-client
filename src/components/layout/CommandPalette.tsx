@@ -3,9 +3,10 @@ import {
   Search, Command, FileCode, HelpCircle, Laptop, Server, HardDrive, 
   Settings, RefreshCw, Sliders, LogOut, Shuffle, ShieldCheck,
   Play, Workflow as WorkflowIcon, Puzzle,
-Trash2, Undo2, } from 'lucide-react';
+Trash2, Undo2, Compass, } from 'lucide-react';
 import { openBin } from '../file-browser/BinDialog';
 import { useUndoStore } from '../../lib/undo';
+import { startTour } from './Tour';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useModalStore } from '../../stores/modalStore';
@@ -180,6 +181,13 @@ export function CommandPalette() {
           notify('Failed to create directory: ' + err, 'error', 8000);
         }
       },
+    },
+    {
+      id: 'take-tour',
+      name: 'Take the tour (a quick look around FilePilot)',
+      category: 'Help',
+      icon: Compass,
+      action: () => startTour(),
     },
     {
       id: 'undo-file-change',
