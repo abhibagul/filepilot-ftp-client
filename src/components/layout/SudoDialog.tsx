@@ -1,20 +1,21 @@
 /**
- * "Use sudo to finish the upload?": shown when uploads to an SSH server were
- * refused for lack of permission. See lib/sudoUpload.
+ * "Become superuser to …?": shown when an SSH server refused an upload,
+ * rename, new folder, delete, save or permission change for lack of
+ * permission. See lib/sudoUpload.
  */
 import { useEffect, useRef, useState } from 'react';
-import { ShieldCheck, KeyRound, Loader2, X, FileUp } from 'lucide-react';
+import { ShieldCheck, KeyRound, Loader2, X, FileText } from 'lucide-react';
 import { serverName, useSudoStore } from '../../lib/sudoUpload';
 
 const btn = 'h-8 px-3 rounded-lg text-[11px] font-semibold cursor-pointer transition-all inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-default';
 
 export function SudoDialog() {
-  const { pending, ask, busy, error, run, dismiss } = useSudoStore();
+  const { queue, ask, busy, error, run, dismiss } = useSudoStore();
   const [password, setPassword] = useState('');
   const [always, setAlways] = useState(false);
   const passwordRef = useRef<HTMLInputElement>(null);
-  const server = pending[0]?.connectionId;
-  const items = pending.filter((i) => i.connectionId === server);
+  const current = queue[0];
+  const server = current?.connectionId;
   const needsPassword = ask !== 'confirm';
 
   useEffect(() => {
@@ -28,10 +29,11 @@ export function SudoDialog() {
     }
   }, [server]);
 
-  if (!server) return null;
+  if (!current || !server) return null;
 
   const name = serverName(server);
-  const folder = items[0].destPath.replace(/\/[^/]*$/, '') || '/';
+  const paths = current.paths;
+  const folder = (paths[0] ?? '/').replace(/\/[^/]*$/, '') || '/';
   const go = () => {
     if (busy || (needsPassword && !password)) return;
     void run({ password: needsPassword ? password : undefined, always });
@@ -60,24 +62,25 @@ export function SudoDialog() {
             </div>
             <div className="min-w-0">
               <h3 id="sudo-title" className="m-0 text-sm font-bold text-text-primary">
-                Become superuser to finish {items.length === 1 ? 'this upload' : `these ${items.length} uploads`}?
+                Become superuser to {current.verb}?
               </h3>
               <p className="m-0 mt-1 text-xs text-text-secondary leading-relaxed">
-                Your login on <span className="font-semibold text-text-primary">{name}</span> may not write to{' '}
-                <span className="font-mono text-[11px] text-text-primary break-all">{folder}</span>. FilePilot can upload to a private temporary folder, then move{' '}
-                {items.length === 1 ? 'it' : 'them'} into place with <span className="font-mono text-[11px]">sudo</span>, keeping the owner of the file{items.length === 1 ? '' : 's'} replaced.
+                Your login on <span className="font-semibold text-text-primary">{name}</span> may not change{' '}
+                <span className="font-mono text-[11px] text-text-primary break-all">{folder}</span>. FilePilot can do it with <span className="font-mono text-[11px]">sudo</span>; files it
+                replaces keep their owner and permissions.
+                {queue.length > 1 && <span className="text-text-muted"> ({queue.length - 1} more after this.)</span>}
               </p>
             </div>
           </div>
 
           <ul className="m-0 p-0 list-none max-h-28 overflow-y-auto rounded-lg border border-border bg-surface-2/60 divide-y divide-border">
-            {items.slice(0, 20).map((i) => (
-              <li key={i.destPath} className="flex items-center gap-2 px-3 h-7 text-[11.5px] text-text-primary">
-                <FileUp size={12} className="text-text-muted shrink-0" />
-                <span className="truncate font-mono text-[11px]">{i.destPath}</span>
+            {paths.slice(0, 20).map((p) => (
+              <li key={p} className="flex items-center gap-2 px-3 h-7 text-[11.5px] text-text-primary">
+                <FileText size={12} className="text-text-muted shrink-0" />
+                <span className="truncate font-mono text-[11px]">{p}</span>
               </li>
             ))}
-            {items.length > 20 && <li className="px-3 h-7 flex items-center text-[11px] text-text-muted">and {items.length - 20} more</li>}
+            {paths.length > 20 && <li className="px-3 h-7 flex items-center text-[11px] text-text-muted">and {paths.length - 20} more</li>}
           </ul>
 
           {needsPassword ? (

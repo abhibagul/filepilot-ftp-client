@@ -48,7 +48,7 @@ describe('the transfers list', () => {
         c2: { profileId: 'p2', info: { host: 's3' }, request: { protocol: 's3', host: 's3', options: {} } },
       } as never,
     });
-    useSudoStore.setState({ pending: [] });
+    useSudoStore.setState({ queue: [] });
     useTransferStore.setState({
       transfers: new Map([
         ['run', tr('run', 'inprogress')],
@@ -97,7 +97,7 @@ describe('the transfers list', () => {
 
   it('offers sudo for an upload refused for permission on an SSH server', async () => {
     await click(button('Sudo'));
-    expect(useSudoStore.getState().pending).toEqual([{ connectionId: 'c1', localPath: 'C:\\work\\denied.txt', destPath: '/var/www/denied.txt' }]);
+    expect(useSudoStore.getState().queue[0]).toMatchObject({ connectionId: 'c1', paths: ['/var/www/denied.txt'] });
   });
 
   it('retries exactly as it was started: a copy between servers stays one', async () => {

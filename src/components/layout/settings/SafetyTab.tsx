@@ -93,7 +93,7 @@ export function SafetyTab() {
         <SettingRow
           icon={<KeyRound size={14} />}
           title="Offer to use sudo"
-          description="When an SFTP server refuses an upload for lack of permission, offer to finish it as superuser with your saved password. Off: the transfer just fails."
+          description="When an SFTP server refuses an upload, rename, new folder, delete, save or permission change for lack of permission, offer to do it as superuser with your saved password (it goes to sudo over the encrypted connection, never in a command or the logs). Off: it just fails."
           checked={s.sudo}
           onChange={(v) => void s.update({ sudo: v })}
         />

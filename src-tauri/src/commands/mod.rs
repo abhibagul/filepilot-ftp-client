@@ -9,6 +9,7 @@ pub mod queue;
 pub mod scheduler;
 pub mod security_sync;
 pub mod ssh;
+pub mod sudo;
 pub mod ssh_pty;
 pub mod crypto;
 pub mod sync;

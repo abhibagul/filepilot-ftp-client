@@ -1,25 +1,34 @@
 /**
- * Uploads refused for lack of permission, finished with sudo.
+ * Doing as superuser what an SSH server refused for lack of permission
+ * (Settings → Safety → "Offer to use sudo"): uploads, renames, new folders,
+ * deletes, saving an edited file, permissions.
  *
- * When an upload to an SSH server fails because the login user may not write
- * there, FilePilot offers to finish it as root: the file goes to a fresh
- * private folder in /tmp (which the user can write), then is moved into place
- * with sudo, keeping the owner and mode of the file it replaces. The password
- * is the connection's saved one (or one typed in the dialog) and goes to sudo
- * on the SSH channel's input, never in a command line, a log or the page.
+ * Each refusal becomes a request in one dialog ("Become superuser to …?").
+ * The work runs on the file browser's own SSH connection (sudo_run); copies
+ * (uploads, saves) first go to a fresh private folder in /tmp, then are moved
+ * into place keeping the owner and mode of the file they replace. The
+ * password is the connection's saved one (or one typed in the dialog) and
+ * goes to sudo on the command's input, never in a command line, a log or the page.
  */
 import { invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 import * as api from './tauri-api';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useTransferStore } from '../stores/transferStore';
-import { useFileSystemStore } from '../stores/fileSystemStore';
 import { useToastStore } from '../stores/toastStore';
 import type { TransferProgress } from '../types/transfer';
 import { useSafetyStore } from './safety';
 
-/** Where uploads finished with sudo wait (the backend moves nothing else). */
+/** Where copies finished with sudo wait (the backend moves nothing else). */
 export const SUDO_TEMP_PREFIX = '/tmp/.filepilot-';
+
+export type SudoOp =
+  | { op: 'move_into_place'; temp: string; dest: string }
+  | { op: 'rename'; from: string; to: string }
+  | { op: 'remove'; path: string }
+  | { op: 'mkdir'; path: string }
+  | { op: 'chmod'; path: string; mode: string }
+  | { op: 'to_bin'; path: string; bin_dir: string };
 
 export interface SudoItem {
   connectionId: string;
@@ -29,12 +38,35 @@ export interface SudoItem {
   tempPath?: string;
 }
 
-/** Did this transfer fail because the login user may not write there? */
-export function isPermissionFailure(t: TransferProgress): boolean {
-  return t.status === 'failed' && t.is_upload && /permission denied|access denied|eacces|operation not permitted|not permitted|insufficient permission/i.test(t.error ?? '');
+/** One thing to do as superuser, as the dialog shows it. */
+export interface SudoRequest {
+  connectionId: string;
+  /** "finish 2 uploads", "rename “a.txt” to “b.txt”". */
+  verb: string;
+  /** What it is about (shown as a list). */
+  paths: string[];
+  /** Do it, with a typed password (else the saved one). Throws sudo's refusals. */
+  run: (password?: string) => Promise<void>;
+  /** Said no: undo any preparation (temporary copies). */
+  cleanup?: () => void;
+  /** Settled: done (true) or not (false). */
+  settle?: (done: boolean) => void;
 }
 
-const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+/** Did this fail because the login user may not do it? */
+export const isPermissionError = (e: unknown) =>
+  /permission denied|access denied|eacces|operation not permitted|not permitted|insufficient permission/i.test(String(e instanceof Error ? e.message : e));
+
+/** Did this transfer fail because the login user may not write there? */
+export function isPermissionFailure(t: TransferProgress): boolean {
+  return t.status === 'failed' && t.is_upload && isPermissionError(t.error ?? '');
+}
+
+/** Can a refusal on this connection be offered as superuser (SSH, and switched on)? */
+export const canSudo = (connectionId: string | null | undefined) =>
+  !!connectionId && connectionId !== 'local' && useSafetyStore.getState().sudo && !!useConnectionStore.getState().sshCredentials(connectionId);
+
+const quote = (s: string) => `“${s.split('/').filter(Boolean).pop() ?? s}”`;
 const baseName = (p: string) => p.split(/[/\\]/).filter(Boolean).pop() ?? 'file';
 const parentOf = (p: string) => p.replace(/\/[^/]*$/, '') || '/';
 
@@ -45,67 +77,33 @@ export function serverName(connectionId: string): string {
   return (s?.profileId && profiles.find((p) => p.id === s.profileId)?.name) || s?.info.host || 'this server';
 }
 
+/** Run one operation as superuser on the connection. */
+export async function sudoRun(connectionId: string, op: SudoOp, password?: string): Promise<void> {
+  const credentials = useConnectionStore.getState().sshCredentials(connectionId);
+  if (!credentials) throw new Error('SUDO_NOT_ALLOWED: sudo works only on SFTP (SSH) connections');
+  await invoke('sudo_run', { connectionId, credentials, op, password: password || null });
+}
+
 // ── The dialog's state ────────────────────────────────────────────────
 
 export type SudoAsk = 'confirm' | 'password' | 'wrong-password';
 
 interface SudoState {
-  /** Uploads waiting for an answer, by server. */
-  pending: SudoItem[];
+  /** Waiting for an answer; the first is shown. */
+  queue: SudoRequest[];
   ask: SudoAsk;
   busy: boolean;
   error: string | null;
-  /** Servers the user said to finish with sudo without asking (until FilePilot closes). */
+  /** Servers the user said to do as superuser without asking (until FilePilot closes). */
   always: Set<string>;
-  offer: (items: SudoItem[]) => void;
+  request: (req: SudoRequest) => void;
   dismiss: () => void;
   run: (opts: { password?: string; always?: boolean }) => Promise<void>;
+  /** Uploads refused for permission (one request per server). */
+  offer: (items: SudoItem[]) => void;
 }
 
-export const useSudoStore = create<SudoState>((set, get) => ({
-  pending: [],
-  ask: 'confirm',
-  busy: false,
-  error: null,
-  always: new Set(),
-
-  offer: (items) => {
-    // Settings → Safety → Offer to use sudo.
-    if (!useSafetyStore.getState().sudo) return;
-    const auto = items.filter((i) => get().always.has(i.connectionId));
-    const askFor = items.filter((i) => !get().always.has(i.connectionId));
-    // Said "don't ask" for this server: go ahead; if sudo says no, ask after all.
-    if (auto.length) void finish(auto).catch((e) => set((s) => ({ pending: [...s.pending, ...auto], ...refusal(e) })));
-    if (!askFor.length) return;
-    set((s) => ({ pending: [...s.pending, ...askFor], ...(s.pending.length ? {} : { ask: 'confirm' as const, error: null }) }));
-  },
-
-  dismiss: () => {
-    // Uploaded copies not moved: remove them (and their folders).
-    for (const i of get().pending) {
-      const credentials = i.tempPath ? useConnectionStore.getState().sshCredentials(i.connectionId) : null;
-      if (credentials && i.tempPath) void api.executeSshCommand(credentials, `rm -rf -- ${quote(parentOf(i.tempPath))}`).catch(() => {});
-    }
-    set({ pending: [], ask: 'confirm', busy: false, error: null });
-  },
-
-  run: async ({ password, always }) => {
-    // One server at a time (one password).
-    const server = get().pending[0]?.connectionId;
-    const items = get().pending.filter((i) => i.connectionId === server);
-    if (!items.length) return;
-    if (always) set((s) => ({ always: new Set([...s.always, server!]) }));
-    set({ busy: true, error: null });
-    try {
-      await finish(items, password);
-      set({ ask: 'confirm', busy: false });
-    } catch (e) {
-      set({ busy: false, ...refusal(e) });
-    }
-  },
-}));
-
-/** What the dialog asks next after sudo (or the upload) said no. */
+/** What the dialog asks next after sudo (or the work) said no. */
 function refusal(e: unknown): { ask?: SudoAsk; error: string | null } {
   const msg = String(e instanceof Error ? e.message : e);
   if (msg.startsWith('SUDO_PASSWORD_NEEDED')) return { ask: 'password', error: null };
@@ -113,7 +111,103 @@ function refusal(e: unknown): { ask?: SudoAsk; error: string | null } {
   return { error: msg.replace(/^SUDO_NOT_ALLOWED:\s*/, '') };
 }
 
-// ── Doing it ──────────────────────────────────────────────────────────
+export const useSudoStore = create<SudoState>((set, get) => ({
+  queue: [],
+  ask: 'confirm',
+  busy: false,
+  error: null,
+  always: new Set(),
+
+  request: (req) => {
+    // Settings → Safety → Offer to use sudo.
+    if (!useSafetyStore.getState().sudo) {
+      req.cleanup?.();
+      req.settle?.(false);
+      return;
+    }
+    // Said "don't ask" for this server: go ahead; if sudo says no, ask after all.
+    if (get().always.has(req.connectionId)) {
+      void req
+        .run()
+        .then(() => req.settle?.(true))
+        .catch((e) => set((s) => ({ queue: [...s.queue, req], ...(s.queue.length ? {} : { ask: 'confirm' as const }), ...refusal(e) })));
+      return;
+    }
+    set((s) => ({ queue: [...s.queue, req], ...(s.queue.length ? {} : { ask: 'confirm' as const, error: null }) }));
+  },
+
+  dismiss: () => {
+    const [current, ...rest] = get().queue;
+    current?.cleanup?.();
+    current?.settle?.(false);
+    set({ queue: rest, ask: 'confirm', busy: false, error: null });
+  },
+
+  run: async ({ password, always }) => {
+    const current = get().queue[0];
+    if (!current) return;
+    if (always) set((s) => ({ always: new Set([...s.always, current.connectionId]) }));
+    set({ busy: true, error: null });
+    try {
+      await current.run(password);
+      set((s) => ({ queue: s.queue.slice(1), ask: 'confirm', busy: false }));
+      current.settle?.(true);
+    } catch (e) {
+      set({ busy: false, ...refusal(e) });
+    }
+  },
+
+  offer: (items) => {
+    for (const connectionId of [...new Set(items.map((i) => i.connectionId))]) {
+      get().request(uploadRequest(connectionId, items.filter((i) => i.connectionId === connectionId)));
+    }
+  },
+}));
+
+/** Ask to do `ops` as superuser; resolves true once done, false if not. */
+export function askSudo(connectionId: string, verb: string, paths: string[], ops: SudoOp[] | ((password?: string) => Promise<void>)): Promise<boolean> {
+  return new Promise((resolve) => {
+    useSudoStore.getState().request({
+      connectionId,
+      verb,
+      paths,
+      run:
+        typeof ops === 'function'
+          ? ops
+          : async (password) => {
+              for (const op of ops) await sudoRun(connectionId, op, password);
+            },
+      settle: resolve,
+    });
+  });
+}
+
+export const sudoRename = (connectionId: string, pairs: { from: string; to: string }[]) =>
+  askSudo(
+    connectionId,
+    pairs.length === 1 ? `rename ${quote(pairs[0].from)} to ${quote(pairs[0].to)}` : `rename ${pairs.length} items`,
+    pairs.map((p) => p.from),
+    pairs.map((p) => ({ op: 'rename' as const, from: p.from, to: p.to })),
+  );
+
+export const sudoMkdir = (connectionId: string, path: string) => askSudo(connectionId, `make the folder ${quote(path)}`, [path], [{ op: 'mkdir', path }]);
+
+export const sudoChmod = (connectionId: string, paths: string[], mode: string) =>
+  askSudo(connectionId, `set permissions ${mode} on ${paths.length === 1 ? quote(paths[0]) : `${paths.length} items`}`, paths, paths.map((path) => ({ op: 'chmod' as const, path, mode })));
+
+export const sudoRemove = (connectionId: string, paths: string[]) =>
+  askSudo(connectionId, `delete ${paths.length === 1 ? quote(paths[0]) : `${paths.length} items`} permanently`, paths, paths.map((path) => ({ op: 'remove' as const, path })));
+
+/** Save `content` to `dest` as superuser: a private copy, moved into place keeping owner and mode. */
+export const sudoSave = (connectionId: string, dest: string, content: string) =>
+  askSudo(connectionId, `save ${quote(dest)}`, [dest], async (password) => {
+    const dir = await invoke<string>('sudo_temp_dir', { connectionId });
+    const temp = `${dir}/${baseName(dest)}`;
+    await api.writeFileContent(connectionId, temp, content);
+    await sudoRun(connectionId, { op: 'move_into_place', temp, dest }, password);
+  });
+
+// ── Uploads ───────────────────────────────────────────────────────────
 
 /** Resolve when transfer `id` finishes; reject if it fails or is cancelled. */
 export function waitForTransfer(id: string): Promise<void> {
@@ -132,43 +226,34 @@ export function waitForTransfer(id: string): Promise<void> {
   });
 }
 
-/**
- * Upload each file to its own private temporary folder (once), then move it
- * into place with sudo. Throws on the first refusal, keeping what is done:
- * items already in place are dropped from the dialog, uploaded ones keep their
- * temporary path so a retry only moves them.
- */
-async function finish(items: SudoItem[], password?: string): Promise<void> {
-  const conn = useConnectionStore.getState();
-  const refreshed = new Set<string>();
-  for (const item of [...items]) {
-    const credentials = conn.sshCredentials(item.connectionId);
-    if (!credentials) throw new Error('SUDO_NOT_ALLOWED: sudo works only on SFTP (SSH) connections');
-    if (!item.tempPath) {
-      const dir = `${SUDO_TEMP_PREFIX}${crypto.randomUUID()}`;
-      // Private to the user until it is moved.
-      await api.executeSshCommand(credentials, `mkdir -m 700 -- ${quote(dir)}`);
-      const tempPath = `${dir}/${baseName(item.destPath)}`;
-      await waitForTransfer(await api.uploadFile(item.connectionId, item.localPath, tempPath));
-      item.tempPath = tempPath;
-    }
-    await invoke('sudo_move_into_place', { credentials, tempPath: item.tempPath, destPath: item.destPath, password: password || null });
-    // Done: out of the dialog.
-    useSudoStore.setState((s) => ({ pending: s.pending.filter((p) => p !== item) }));
-    refreshed.add(`${item.connectionId}\n${parentOf(item.destPath)}`);
-  }
-  // Show the new files where they landed.
-  const fs = useFileSystemStore.getState();
-  const front = fs.tabs.find((t) => t.id === fs.activeTabId);
-  for (const key of refreshed) {
-    const [connId, folder] = key.split('\n');
-    if (front?.connectionId === connId && fs.remotePath === folder) void fs.refreshRemote(connId);
-  }
+/** Uploads refused on one server: upload each to its private folder (once), then move it into place. */
+function uploadRequest(connectionId: string, items: SudoItem[]): SudoRequest {
   const n = items.length;
-  useToastStore.getState().addToast(`${n === 1 ? baseName(items[0].destPath) : `${n} files`} uploaded with sudo`, 'success', 3000);
+  return {
+    connectionId,
+    verb: n === 1 ? 'finish this upload' : `finish these ${n} uploads`,
+    paths: items.map((i) => i.destPath),
+    run: async (password) => {
+      for (const item of items) {
+        if (!item.tempPath) {
+          const dir = await invoke<string>('sudo_temp_dir', { connectionId });
+          const tempPath = `${dir}/${baseName(item.destPath)}`;
+          await waitForTransfer(await api.uploadFile(connectionId, item.localPath, tempPath));
+          item.tempPath = tempPath;
+        }
+        await sudoRun(connectionId, { op: 'move_into_place', temp: item.tempPath, dest: item.destPath }, password);
+      }
+      void import('./undo').then((m) => m.refreshConnection(connectionId));
+      useToastStore.getState().addToast(`${n === 1 ? baseName(items[0].destPath) : `${n} files`} uploaded as superuser`, 'success', 3000);
+    },
+    // Uploaded copies not moved: remove them (and their folders).
+    cleanup: () => {
+      for (const i of items) {
+        if (i.tempPath) void api.deleteEntry(connectionId, parentOf(i.tempPath), true).catch(() => {});
+      }
+    },
+  };
 }
-
-// ── Watching uploads ──────────────────────────────────────────────────
 
 /** Offer sudo for uploads refused for permission (several at once: one question). */
 export function watchRefusedUploads(): () => void {
@@ -180,8 +265,7 @@ export function watchRefusedUploads(): () => void {
       if (seen.has(t.id)) continue;
       seen.add(t.id);
       if (!isPermissionFailure(t) || !t.connection_id || t.dest_path.startsWith(SUDO_TEMP_PREFIX)) continue;
-      // SSH servers only: sudo needs a shell.
-      if (!useConnectionStore.getState().sshCredentials(t.connection_id)) continue;
+      if (!canSudo(t.connection_id)) continue;
       batch.push({ connectionId: t.connection_id, localPath: t.source_path, destPath: t.dest_path });
     }
     if (batch.length) {

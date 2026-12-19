@@ -11,6 +11,7 @@ import { useSafetyStore } from './safety';
 import { useModalStore } from '../stores/modalStore';
 import { useToastStore } from '../stores/toastStore';
 import { formatBytes } from './formatters';
+import { askSudo, canSudo, isPermissionError, sudoRemove, sudoRun } from './sudoUpload';
 
 export interface DeleteTarget {
   path: string;
@@ -71,14 +72,41 @@ export function deleteQuestion(connectionId: string, targets: DeleteTarget[], pr
 }
 
 async function erase(connectionId: string, targets: DeleteTarget[], result: DeleteResult): Promise<void> {
+  const refused: { t: DeleteTarget; e: unknown }[] = [];
   for (const t of targets) {
     try {
       await api.deleteEntry(connectionId, t.path, t.isDir);
       result.erased++;
     } catch (e) {
-      result.failures.push(`${baseName(t.path)}: ${e}`);
+      if (canSudo(connectionId) && isPermissionError(e)) refused.push({ t, e });
+      else result.failures.push(`${baseName(t.path)}: ${e}`);
     }
   }
+  // Refused for permission on an SSH server: offer to delete as superuser.
+  if (refused.length) {
+    if (await sudoRemove(connectionId, refused.map((r) => r.t.path))) result.erased += refused.length;
+    else result.failures.push(...refused.map((r) => `${baseName(r.t.path)}: ${r.e}`));
+  }
+}
+
+/** Move to the bin as superuser what the server refused to move: then the item is given back to the user. */
+async function binAsSuperuser(connectionId: string, targets: DeleteTarget[], result: DeleteResult): Promise<boolean> {
+  const { root } = await api.binList(connectionId);
+  const now = Math.floor(Date.now() / 1000);
+  const moved: BinItem[] = [];
+  const ok = await askSudo(connectionId, `move ${targets.length === 1 ? `“${baseName(targets[0].path)}”` : `${targets.length} items`} to the bin`, targets.map((t) => t.path), async (password) => {
+    for (const t of targets.filter((x) => !moved.some((m) => m.original_path === x.path))) {
+      const id = `${now}-${Math.random().toString(36).slice(2, 8)}`;
+      const binDir = `${root}/${id}`;
+      await sudoRun(connectionId, { op: 'to_bin', path: t.path, bin_dir: binDir }, password);
+      const item: BinItem = { id, name: baseName(t.path), original_path: t.path, deleted_at: now, is_dir: t.isDir, size: null };
+      // Its note, so it can be put back (the folder is the user's again).
+      await api.writeFileContent(connectionId, `${binDir}/.filepilot-item.json`, JSON.stringify(item)).catch(() => {});
+      moved.push(item);
+    }
+  });
+  result.binned.push(...moved);
+  return ok;
 }
 
 /** Delete `targets` on `connectionId` (after the caller asked), the safe way when switched on. */
@@ -120,6 +148,11 @@ export async function deleteSafely(connectionId: string, targets: DeleteTarget[]
     for (const o of outcomes) {
       if (o.item) result.binned.push(o.item);
       else notMoved.push(toBin.find((t) => t.path === o.path) ?? { path: o.path, isDir: false });
+    }
+    // Refused for permission on an SSH server: offer to move them as superuser.
+    const permission = notMoved.filter((t) => isPermissionError(outcomes.find((o) => o.path === t.path)?.error ?? ''));
+    if (permission.length && canSudo(connectionId) && (await binAsSuperuser(connectionId, permission, result).catch(() => false))) {
+      notMoved.splice(0, notMoved.length, ...notMoved.filter((t) => !permission.includes(t)));
     }
     if (notMoved.length) {
       const why = outcomes.find((o) => !o.item)?.error ?? 'the server refused';

@@ -112,3 +112,32 @@ describe('saying how much a delete covers', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 });
+
+describe('deleting what the server refuses to move', () => {
+  it('offers to move it to the bin as superuser, and notes where it came from', async () => {
+    const { useConnectionStore } = await import('../stores/connectionStore');
+    const { useSudoStore } = await import('./sudoUpload');
+    useSafetyStore.setState({ ...SAFETY_DEFAULTS });
+    useSudoStore.setState({ queue: [], ask: 'confirm', busy: false, error: null, always: new Set() });
+    useConnectionStore.setState({ sessions: { c1: { profileId: null, info: { host: 'shop' }, request: { protocol: 'sftp', host: 'shop', options: {} } } } as never });
+    invoke.mockReset();
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'bin_delete') return [{ path: '/var/www/a.txt', item: null, error: 'Permission denied: /var/www/a.txt' }];
+      if (cmd === 'bin_list') return { root: '/home/u/.filepilot-bin', items: [] };
+      return undefined;
+    });
+    const pending = deleteSafely('c1', [{ path: '/var/www/a.txt', isDir: false }]);
+    await vi.waitFor(() => expect(useSudoStore.getState().queue).toHaveLength(1));
+    expect(useSudoStore.getState().queue[0].verb).toBe('move “a.txt” to the bin');
+    await useSudoStore.getState().run({});
+    const r = await pending;
+    const toBin = invoke.mock.calls.find((c) => c[0] === 'sudo_run')![1] as { op: { op: string; path: string; bin_dir: string } };
+    expect(toBin.op).toMatchObject({ op: 'to_bin', path: '/var/www/a.txt' });
+    expect(toBin.op.bin_dir).toMatch(/^\/home\/u\/\.filepilot-bin\/\d+-\w+$/);
+    const note = invoke.mock.calls.find((c) => c[0] === 'write_file_content')![1] as { path: string; content: string };
+    expect(note.path).toBe(`${toBin.op.bin_dir}/.filepilot-item.json`);
+    expect(JSON.parse(note.content)).toMatchObject({ name: 'a.txt', original_path: '/var/www/a.txt' });
+    expect(r.binned).toHaveLength(1);
+    expect(confirm).not.toHaveBeenCalledWith('Delete permanently?', expect.anything(), expect.anything());
+  });
+});

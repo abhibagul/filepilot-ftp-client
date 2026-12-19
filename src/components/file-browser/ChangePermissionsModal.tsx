@@ -3,6 +3,7 @@ import { ShieldCheck, X } from 'lucide-react';
 import * as api from '../../lib/tauri-api';
 import type { RemoteEntry } from '../../types/file';
 import { Select } from '../ui/Select';
+import { canSudo, isPermissionError, sudoChmod } from '../../lib/sudoUpload';
 
 interface ChangePermissionsModalProps {
   isOpen: boolean;
@@ -119,7 +120,12 @@ export function ChangePermissionsModal({
     setSaving(true);
     setError(null);
     try {
-      await api.setPermissions(connectionId, entry.path, octal);
+      try {
+        await api.setPermissions(connectionId, entry.path, octal);
+      } catch (err) {
+        // Refused for permission on an SSH server: offer sudo (Settings → Safety).
+        if (!canSudo(connectionId) || !isPermissionError(err) || !(await sudoChmod(connectionId, [entry.path], octal))) throw err;
+      }
       onSuccess();
       onClose();
     } catch (err: any) {

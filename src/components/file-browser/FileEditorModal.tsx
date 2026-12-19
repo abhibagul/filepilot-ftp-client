@@ -5,6 +5,7 @@ import * as api from '../../lib/tauri-api';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useThemeStore } from '../../stores/themeStore';
+import { canSudo, isPermissionError, sudoSave } from '../../lib/sudoUpload';
 
 interface FileEditorModalProps {
   isOpen: boolean;
@@ -222,7 +223,12 @@ export function FileEditorModal({
     setSaving(true);
     setError(null);
     try {
-      await api.writeFileContent(connectionId, filePath, content);
+      try {
+        await api.writeFileContent(connectionId, filePath, content);
+      } catch (err) {
+        // Refused for permission on an SSH server: offer to save as superuser (Settings → Safety).
+        if (!canSudo(connectionId) || !isPermissionError(err) || !(await sudoSave(connectionId, filePath, content))) throw err;
+      }
 
       try {
         // Only files on a vault-managed connection are versioned in that

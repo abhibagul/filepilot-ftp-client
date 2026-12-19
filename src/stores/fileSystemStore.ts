@@ -767,7 +767,13 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     const isLocal = connectionId === 'local';
     const currentPath = isLeft ? get().localPath : get().remotePath;
     const fullPath = joinPath(currentPath, name, isLocal);
-    await api.createDirectory(connectionId, fullPath, true);
+    try {
+      await api.createDirectory(connectionId, fullPath, true);
+    } catch (err) {
+      // Refused for permission on an SSH server: offer sudo (Settings → Safety).
+      const sudo = await import('../lib/sudoUpload');
+      if (!sudo.canSudo(connectionId) || !sudo.isPermissionError(err) || !(await sudo.sudoMkdir(connectionId, fullPath))) throw err;
+    }
     if (isLeft) {
       await get().refreshLocal();
     } else {
@@ -827,7 +833,13 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
 
   renameEntry: async (connectionId, oldPath, newPath) => {
     const isLeft = connectionId === 'local' || connectionId === get().leftConnectionId;
-    await api.renameEntry(connectionId, oldPath, newPath);
+    try {
+      await api.renameEntry(connectionId, oldPath, newPath);
+    } catch (err) {
+      // Refused for permission on an SSH server: offer sudo (Settings → Safety).
+      const sudo = await import('../lib/sudoUpload');
+      if (!sudo.canSudo(connectionId) || !sudo.isPermissionError(err) || !(await sudo.sudoRename(connectionId, [{ from: oldPath, to: newPath }]))) throw err;
+    }
     // Ctrl+Z puts the old name back (Settings → Safety).
     void import('../lib/undo').then((m) => m.recordRenames(connectionId, [{ from: oldPath, to: newPath }]));
     if (isLeft) {

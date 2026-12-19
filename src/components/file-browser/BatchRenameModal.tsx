@@ -4,6 +4,7 @@ import { Type, ShieldAlert, Loader2, RefreshCw } from 'lucide-react';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import * as api from '../../lib/tauri-api';
+import { canSudo, isPermissionError, sudoRename } from '../../lib/sudoUpload';
 
 interface BatchRenameModalProps {
   isOpen: boolean;
@@ -125,14 +126,21 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
 
     const failures: string[] = [];
     const done: { from: string; to: string }[] = [];
+    const refused: { from: string; to: string; name: string; err: unknown }[] = [];
     for (const item of previewItems) {
       if (item.originalName === item.newName) continue;
       try {
         await api.renameEntry(connectionId, item.originalPath, item.newPath);
         done.push({ from: item.originalPath, to: item.newPath });
       } catch (err) {
-        failures.push(`${item.originalName}: ${err}`);
+        if (canSudo(connectionId) && isPermissionError(err)) refused.push({ from: item.originalPath, to: item.newPath, name: item.originalName, err });
+        else failures.push(`${item.originalName}: ${err}`);
       }
+    }
+    // Refused for permission on an SSH server: one offer of sudo for all of them.
+    if (refused.length) {
+      if (await sudoRename(connectionId, refused)) done.push(...refused.map(({ from, to }) => ({ from, to })));
+      else failures.push(...refused.map((r) => `${r.name}: ${r.err}`));
     }
     // Ctrl+Z puts the old names back (Settings → Safety).
     recordRenames(connectionId, done);
