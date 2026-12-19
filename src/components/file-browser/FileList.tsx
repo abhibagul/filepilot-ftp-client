@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect, useMemo } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Loader2, FolderOpen, FolderPlus, FilePlus, RefreshCw, Info, Eye, ListChecks, ListX, ArrowLeftRight } from 'lucide-react';
+import { Loader2, FolderOpen, FolderPlus, FilePlus, RefreshCw, Info, Eye, ListChecks, ListX, ArrowLeftRight, SquareTerminal } from 'lucide-react';
 import type { RemoteEntry } from '../../types/file';
 import { FileRow } from './FileRow';
 import { BatchRenameModal } from './BatchRenameModal';
@@ -17,6 +17,7 @@ import { useViewPrefs, shownColumns, isDotfile, COLUMNS, UNIX_ONLY, clampWidth, 
 import { viewKeyFor } from '../../lib/viewKey';
 import { useIdNames } from '../../lib/idNames';
 import { patternMatcher } from '../../lib/pattern';
+import { openTerminalHere } from '../../lib/terminalHere';
 import { compareBy, type SortColumn } from './columns';
 import type { MenuItem } from '../layout/sidebar/ContextMenu';
 
@@ -622,6 +623,9 @@ export function FileList({
         { kind: 'item', label: 'New Folder…', icon: <FolderPlus size={13} />, onSelect: handleNewFolder },
         { kind: 'item', label: 'New File…', icon: <FilePlus size={13} />, onSelect: handleNewFile },
         { kind: 'item', label: 'Refresh', icon: <RefreshCw size={13} />, onSelect: handleRefresh },
+        ...(pane === 'remote' && activeConnection?.protocol.toLowerCase() === 'sftp'
+          ? [{ kind: 'item', label: 'Open terminal here', icon: <SquareTerminal size={13} />, hint: 'The SSH tab, in this folder', onSelect: () => openTerminalHere(remotePath) } as MenuItem]
+          : []),
         { kind: 'separator' },
         { kind: 'item', label: 'Select by pattern…', icon: <ListChecks size={13} />, hint: 'Numpad +', onSelect: () => void selectByPattern(true) },
         { kind: 'item', label: 'Deselect by pattern…', icon: <ListX size={13} />, hint: 'Numpad −', onSelect: () => void selectByPattern(false) },

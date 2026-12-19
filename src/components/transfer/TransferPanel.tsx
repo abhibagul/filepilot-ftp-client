@@ -5,6 +5,7 @@
  * small live graph), the speed limit, and a ⋯ menu (import and export the
  * queue, the audit log, clearing the history).
  */
+import { TERMINAL_HERE_EVENT } from '../../lib/terminalHere';
 import { useEffect, useRef, useState } from 'react';
 import {
   ChevronUp,
@@ -124,6 +125,13 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
     setView(v);
     if (!expanded) setExpanded(true);
   };
+
+  // "Open terminal here" from a folder: show the SSH tab.
+  useEffect(() => {
+    const show = () => open('ssh');
+    window.addEventListener(TERMINAL_HERE_EVENT, show);
+    return () => window.removeEventListener(TERMINAL_HERE_EVENT, show);
+  });
 
   const exportAudit = async () => {
     if (history.length === 0) {

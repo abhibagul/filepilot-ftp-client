@@ -38,6 +38,7 @@ import * as api from '../../lib/tauri-api';
 import { FileEditorModal } from './FileEditorModal';
 import { useModalStore } from '../../stores/modalStore';
 import { DiffViewerModal } from './DiffViewerModal';
+import { openTerminalHere } from '../../lib/terminalHere';
 import { cellText, DEFAULT_COLUMNS, type IdNames } from './columns';
 import type { ShownColumn } from '../../lib/viewPrefs';
 import { ChangePermissionsModal } from './ChangePermissionsModal';
@@ -49,7 +50,7 @@ import { deleteQuestion, scopeLine } from '../../lib/safeDelete';
 import { useExternalEditStore } from '../../stores/externalEditStore';
 import { webUrlFor } from '../../lib/connectionMeta';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { Workflow as WorkflowIcon, Puzzle } from 'lucide-react';
+import { Workflow as WorkflowIcon, Puzzle, SquareTerminal } from 'lucide-react';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { usePluginStore } from '../../stores/pluginStore';
 import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
@@ -758,6 +759,22 @@ export function FileRow({
             >
               <GitCompare size={12} />
               <span>Compare / View Diff</span>
+            </button>
+          )}
+
+          {pane === 'remote' && isSftpSupported && entry.entry_type === 'directory' && entry.name !== '..' && entry.name !== '.' && (
+            <button
+              role="menuitem"
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                openTerminalHere(entry.path);
+              }}
+              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
+              title="Opens the SSH tab in this folder"
+            >
+              <SquareTerminal size={12} />
+              <span>Open Terminal Here</span>
             </button>
           )}
 

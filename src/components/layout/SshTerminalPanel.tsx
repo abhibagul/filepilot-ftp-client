@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { takeTerminalDir, cdCommand, TERMINAL_HERE_EVENT } from '../../lib/terminalHere';
 import { Terminal } from 'xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import { SearchAddon } from 'xterm-addon-search';
@@ -808,6 +809,27 @@ export function SshTerminalPanel() {
     tabsRef.current = tabs;
   }, [tabs]);
 
+  // "Open terminal here": cd the connected terminal into the folder. A
+  // terminal still connecting takes the folder when it starts.
+  useEffect(() => {
+    const goThere = () => {
+      const tab = tabsRef.current.find((t) => t.id === activeTabId);
+      if (!tab || tab.connectionStatus !== 'connected') return;
+      const dir = takeTerminalDir();
+      if (!dir) return;
+      const paneId = tab.activePaneId || tab.id;
+      const sshTarget = translateSftpToSsh(dir, tab.user, tab.homeDir, tab.sftpHomeDir);
+      updateTabDirectory(tab.id, sshTarget);
+      lastSyncPathRef.current = dir;
+      invoke('write_ssh_input', { tabId: paneId, data: Array.from(new TextEncoder().encode(cdCommand(sshTarget))) }).catch(() => {});
+      terminalsRef.current[paneId]?.term.focus();
+    };
+    goThere();
+    window.addEventListener(TERMINAL_HERE_EVENT, goThere);
+    return () => window.removeEventListener(TERMINAL_HERE_EVENT, goThere);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTabId, tabs]);
+
   // Sync directory from SFTP panel to active SSH terminal PTY (Bi-directional follow)
   useEffect(() => {
     if (!syncSftpToSsh || !activeTabId || !remotePath) return;
@@ -1291,7 +1313,8 @@ export function SshTerminalPanel() {
 
         // Auto-align directory on connection and force shell profile and color aliases
         setTimeout(() => {
-          const currentRemotePath = useFileSystemStore.getState().remotePath;
+          // "Open terminal here" wins over the folder the pane shows.
+          const currentRemotePath = takeTerminalDir() ?? useFileSystemStore.getState().remotePath;
           const tabSftpHome = currentRemotePath || '/';
           setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, sftpHomeDir: tabSftpHome } : t));
 
