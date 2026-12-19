@@ -7,7 +7,8 @@ import { useModalStore } from '../stores/modalStore';
 import { useTransferStore, waitForTransfer } from '../stores/transferStore';
 import { useToastStore } from '../stores/toastStore';
 import type { RemoteEntry } from '../types/file';
-import { AlertTriangle, X, File, ArrowRight } from 'lucide-react';
+import { AlertTriangle, X, File, ArrowRight, GitCompare } from 'lucide-react';
+import { DiffViewerModal } from '../components/file-browser/DiffViewerModal';
 import * as api from '../lib/tauri-api';
 import { formatBytes } from '../lib/formatters';
 import { guardProduction } from '../lib/productionGuard';
@@ -45,6 +46,8 @@ export function DualPaneView() {
   } | null>(null);
   const [conflictAction, setConflictAction] = useState<'overwrite' | 'newer' | 'differentSize' | 'differentSizeOrNewer' | 'rename' | 'skip'>('overwrite');
   const [applyToAll, setApplyToAll] = useState(false);
+  /** The conflicting pair open side by side (this computer's copy left). */
+  const [conflictDiff, setConflictDiff] = useState<{ local: string; remote: string; name: string } | null>(null);
 
   const executeTransfer = async (isUpload: boolean, files: { name: string; action: 'copy' | 'overwrite'; path: string; size: number; renameDestName?: string }[]) => {
     const leftConnectionId = useFileSystemStore.getState().leftConnectionId;
@@ -503,7 +506,9 @@ export function DualPaneView() {
                 const srcNewer = srcTime > targetTime;
                 const targetNewer = targetTime > srcTime;
 
+                const comparable = !!targetEntry && srcSize <= 5 * 1024 * 1024 && !/\.(png|jpe?g|gif|webp|ico|bmp|zip|gz|tgz|rar|7z|pdf|mp[34]|mov|avi|woff2?|ttf|otf|exe|dll|so|bin|iso|sqlite|db)$/i.test(conflictQueue.currentConflict.name);
                 return (
+                  <>
                   <div className="flex items-center gap-3">
                     {/* Source File */}
                     <div className={`flex-1 p-4 bg-surface-2 border rounded-xl space-y-2 text-left relative transition-all ${srcNewer ? 'border-brand-500 shadow-sm shadow-brand-500/10' : 'border-border'}`}>
@@ -570,6 +575,24 @@ export function DualPaneView() {
                       </div>
                     </div>
                   </div>
+                  {comparable && targetEntry && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const src = conflictQueue.currentConflict.path;
+                        setConflictDiff(
+                          conflictQueue.isUpload
+                            ? { local: src, remote: targetEntry.path, name: conflictQueue.currentConflict.name }
+                            : { local: targetEntry.path, remote: src, name: conflictQueue.currentConflict.name }
+                        );
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-surface-2 hover:bg-surface-hover text-text-primary text-[11px] font-semibold cursor-pointer"
+                      title="See the two files side by side before choosing"
+                    >
+                      <GitCompare size={12} /> Compare contents
+                    </button>
+                  )}
+                  </>
                 );
               })()}
 
@@ -715,6 +738,16 @@ export function DualPaneView() {
             </div>
           </div>
         </div>
+      )}
+
+      {conflictDiff && (
+        <DiffViewerModal
+          isOpen
+          onClose={() => setConflictDiff(null)}
+          localFilePath={conflictDiff.local}
+          remoteFilePath={conflictDiff.remote}
+          fileName={conflictDiff.name}
+        />
       )}
     </div>
   );
