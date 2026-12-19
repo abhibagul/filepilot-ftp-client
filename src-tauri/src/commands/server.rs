@@ -137,3 +137,209 @@ pub async fn find_changed(
     let provider = conn.provider.read().await;
     Ok(changed_since(&**provider, &root, minutes, 2000, 100_000, deadline).await)
 }
+
+// ── Download packed ─────────────────────────────────────────────────────
+//
+// A folder of many small files downloads much faster as one archive: the
+// server packs it (tar + gzip) into a private temporary folder, the normal
+// transfer engine downloads that one file (progress, pause, resume), and it
+// is unpacked here. Both temporary copies are removed afterwards.
+
+/// Pack `$2` (in folder `$1`) into a fresh private temporary folder; print
+/// the archive's path and size. tar's exit 1 ("a file changed while it was
+/// read") still gives a usable archive.
+const PACK: &str = r#"command -v tar >/dev/null 2>&1 || { echo "This server has no tar command" >&2; exit 3; }
+d=$(mktemp -d "${TMPDIR:-/tmp}/.filepilot-pack-XXXXXXXX") || exit 4
+chmod 700 "$d"
+tar -czf "$d/$2.tar.gz" --exclude=.filepilot-bin -C "$1" -- "$2"; s=$?
+if [ "$s" -gt 1 ]; then rm -rf -- "$d"; exit "$s"; fi
+echo "$d/$2.tar.gz"; wc -c < "$d/$2.tar.gz"; exit "$s""#;
+
+#[derive(Debug, Serialize)]
+pub struct Packed {
+    /// The archive on the server.
+    pub archive: String,
+    pub bytes: u64,
+    /// Packed, but some files changed meanwhile.
+    pub warning: Option<String>,
+}
+
+/// Is `archive` one of ours (so removing its folder is safe)?
+fn is_pack_archive(archive: &str) -> bool {
+    archive.starts_with('/')
+        && !archive.split('/').any(|c| c == "..")
+        && archive.rsplit('/').nth(1).is_some_and(|dir| dir.starts_with(".filepilot-pack-"))
+        && archive.ends_with(".tar.gz")
+}
+
+#[tauri::command]
+pub async fn pack_remote(state: State<'_, AppState>, connection_id: String, folder: String) -> Result<Packed, String> {
+    let folder = folder.trim_end_matches('/').to_string();
+    if !folder.starts_with('/') || folder.split('/').any(|c| c == "..") || folder.is_empty() {
+        return Err(format!("Not a folder that can be packed: {}", folder));
+    }
+    let (parent, name) = folder.rsplit_once('/').map(|(p, n)| (if p.is_empty() { "/" } else { p }, n)).unwrap_or(("/", folder.as_str()));
+    let cmd = format!("sh -c {} sh {} {}", shell_quote(PACK), shell_quote(parent), shell_quote(name));
+    let conn = connection(&state, &connection_id).await?;
+    let provider = conn.provider.read().await;
+    let out = provider
+        .exec(&cmd, None)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Packing needs an SFTP (SSH) server".to_string())?;
+    if out.exit_status > 1 {
+        let msg = out.stderr.trim();
+        return Err(if msg.is_empty() { format!("Packing failed (tar exit {})", out.exit_status) } else { msg.to_string() });
+    }
+    let mut lines = out.stdout.lines();
+    let archive = lines.next().unwrap_or("").trim().to_string();
+    let bytes = lines.next().and_then(|l| l.trim().parse().ok()).unwrap_or(0);
+    if !is_pack_archive(&archive) {
+        return Err("The server did not say where the archive is".into());
+    }
+    Ok(Packed {
+        archive,
+        bytes,
+        warning: (out.exit_status == 1).then(|| "Some files changed while they were packed; the copy may not have their latest version".to_string()),
+    })
+}
+
+/// Remove a packed archive's temporary folder on the server.
+#[tauri::command]
+pub async fn cleanup_pack(state: State<'_, AppState>, connection_id: String, archive: String) -> Result<(), String> {
+    if !is_pack_archive(&archive) {
+        return Err("Not a FilePilot archive".into());
+    }
+    let dir = archive.rsplit_once('/').map(|(d, _)| d).unwrap_or(&archive);
+    let conn = connection(&state, &connection_id).await?;
+    let provider = conn.provider.read().await;
+    let _ = provider.exec(&format!("rm -rf -- {}", shell_quote(dir)), None).await;
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Default)]
+pub struct Unpacked {
+    pub files: u64,
+    /// `(name in the archive, name used here)`.
+    pub renamed: Vec<(String, String)>,
+    /// Links in the archive, which are not made here.
+    pub links_skipped: u64,
+}
+
+/// Unpack a .tar.gz into `dest_dir`: never outside it, links left out, names
+/// this computer cannot hold changed (see filepilot_core::winname).
+pub fn unpack_into(archive: &std::path::Path, dest_dir: &std::path::Path) -> Result<Unpacked, String> {
+    use filepilot_core::winname::{windows_safe_name, STRICT_CHARS};
+    use std::path::Component;
+    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    let root = dest_dir.canonicalize().map_err(|e| e.to_string())?;
+    let mut out = Unpacked::default();
+    for entry in tar.entries().map_err(|e| e.to_string())? {
+        let mut entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.header().entry_type();
+        if kind.is_symlink() || kind.is_hard_link() {
+            out.links_skipped += 1;
+            continue;
+        }
+        if !(kind.is_file() || kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path().map_err(|e| e.to_string())?.into_owned();
+        let mut target = root.clone();
+        let mut changed = false;
+        let mut ok = true;
+        for c in path.components() {
+            match c {
+                Component::Normal(part) => {
+                    let part = part.to_string_lossy();
+                    let safe = if STRICT_CHARS { windows_safe_name(&part) } else { part.to_string() };
+                    changed |= safe != part;
+                    target.push(safe);
+                }
+                Component::CurDir => {}
+                _ => ok = false,
+            }
+        }
+        if !ok || target == root {
+            continue;
+        }
+        if kind.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+            continue;
+        }
+        let parent = target.parent().ok_or("bad path")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        // A link already in the folder must not lead the file elsewhere.
+        if !parent.canonicalize().map_err(|e| e.to_string())?.starts_with(&root) {
+            continue;
+        }
+        entry.unpack(&target).map_err(|e| format!("{}: {}", path.display(), e))?;
+        out.files += 1;
+        if changed {
+            out.renamed.push((path.to_string_lossy().to_string(), target.strip_prefix(&root).unwrap_or(&target).to_string_lossy().to_string()));
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn unpack_packed(archive: String, dest_dir: String) -> Result<Unpacked, String> {
+    tokio::task::spawn_blocking(move || unpack_into(std::path::Path::new(&archive), std::path::Path::new(&dest_dir)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_our_archives_are_cleaned_up() {
+        assert!(is_pack_archive("/tmp/.filepilot-pack-AbC123/site.tar.gz"));
+        assert!(is_pack_archive("/home/u/tmp/.filepilot-pack-x/my site.tar.gz"));
+        assert!(!is_pack_archive("/var/www/site.tar.gz"));
+        assert!(!is_pack_archive("/tmp/.filepilot-pack-x/../../etc/x.tar.gz"));
+        assert!(!is_pack_archive("tmp/.filepilot-pack-x/a.tar.gz"));
+        assert!(!is_pack_archive("/tmp/.filepilot-pack-x/a.zip"));
+    }
+
+    #[test]
+    fn unpacks_safely() {
+        let dir = std::env::temp_dir().join(format!("fp-unpack-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("a.tar.gz");
+        {
+            let gz = flate2::write::GzEncoder::new(std::fs::File::create(&archive).unwrap(), flate2::Compression::fast());
+            let mut b = tar::Builder::new(gz);
+            let mut add = |path: &str, data: &[u8]| {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(data.len() as u64);
+                h.set_mode(0o644);
+                h.set_entry_type(tar::EntryType::Regular);
+                // Write the name raw, so "../" survives into the archive.
+                h.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+                h.set_cksum();
+                b.append(&h, data).unwrap();
+            };
+            add("site/index.php", b"<?php");
+            add("site/css/a.css", b"body{}");
+            add("../escape.txt", b"no");
+            let mut link = tar::Header::new_gnu();
+            link.set_entry_type(tar::EntryType::Symlink);
+            link.set_size(0);
+            b.append_link(&mut link, "site/evil", "/etc/passwd").unwrap();
+            b.into_inner().unwrap().finish().unwrap();
+        }
+        let dest = dir.join("out");
+        let r = unpack_into(&archive, &dest).unwrap();
+        assert_eq!(r.files, 2);
+        assert_eq!(r.links_skipped, 1);
+        assert_eq!(std::fs::read_to_string(dest.join("site/index.php")).unwrap(), "<?php");
+        assert!(dest.join("site/css/a.css").exists());
+        assert!(!dir.join("escape.txt").exists());
+        assert!(!dest.join("site/evil").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

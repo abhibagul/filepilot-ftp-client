@@ -40,6 +40,7 @@ import { useModalStore } from '../../stores/modalStore';
 import { DiffViewerModal } from './DiffViewerModal';
 import { openTerminalHere } from '../../lib/terminalHere';
 import { createLink } from '../../lib/links';
+import { downloadPacked } from '../../lib/packedDownload';
 import { openChanged } from './ChangedDialog';
 import { cellText, DEFAULT_COLUMNS, type IdNames } from './columns';
 import type { ShownColumn } from '../../lib/viewPrefs';
@@ -52,7 +53,7 @@ import { deleteQuestion, scopeLine } from '../../lib/safeDelete';
 import { useExternalEditStore } from '../../stores/externalEditStore';
 import { webUrlFor } from '../../lib/connectionMeta';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { Workflow as WorkflowIcon, Puzzle, SquareTerminal, History } from 'lucide-react';
+import { Workflow as WorkflowIcon, Puzzle, SquareTerminal, History, PackageOpen } from 'lucide-react';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { usePluginStore } from '../../stores/pluginStore';
 import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
@@ -761,6 +762,22 @@ export function FileRow({
             >
               <GitCompare size={12} />
               <span>Compare / View Diff</span>
+            </button>
+          )}
+
+          {pane === 'remote' && isSftpSupported && !leftConnectionId && entry.entry_type === 'directory' && entry.path !== 'PARENT_DIR' && (
+            <button
+              role="menuitem"
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                void downloadPacked(connectionId, entry, useFileSystemStore.getState().localPath);
+              }}
+              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
+              title="The server packs the folder, it downloads as one file and is unpacked here: much faster for folders of many small files"
+            >
+              <PackageOpen size={12} />
+              <span>Download Packed (Faster)</span>
             </button>
           )}
 
