@@ -1,7 +1,7 @@
 /** Settings → Safety: the safety nets, each on or off. */
 import { Trash2, ShieldCheck, KeyRound, Undo2, ListChecks } from 'lucide-react';
 import { useSafetyStore } from '../../../lib/safety';
-import { SettingRow, SettingsSection } from './PreferencesCards';
+import { SettingRow, SettingsSection, Switch } from './PreferencesCards';
 import { Select } from '../../ui/Select';
 
 const KEEP_DAYS = [7, 14, 30, 60, 90];
@@ -74,10 +74,19 @@ export function SafetyTab() {
         <SettingRow
           icon={<ShieldCheck size={14} />}
           title="Verify every transfer"
-          description="After each upload or download, compare SHA-256 checksums of the source and the copy; a mismatch fails the transfer. Today it reads the copy back in full, so large transfers take about twice as long."
+          description="After each upload or download, compare SHA-256 checksums of the original and the copy; a mismatch fails the transfer (with Retry). SFTP servers compute the checksum themselves, so this costs no download; files on this computer are read locally."
           checked={s.verify}
           onChange={(v) => void s.update({ verify: v })}
-        />
+        >
+          {s.verify && (
+            <label className="flex items-start justify-between gap-3 cursor-pointer">
+              <span className="text-[11px] text-text-secondary leading-normal">
+                <span className="font-semibold text-text-primary">Also on FTP and cloud storage.</span> They cannot compute checksums, so the copy is read back: large transfers take about twice as long.
+              </span>
+              <Switch checked={s.verifyReadBack} onChange={(v) => void s.update({ verifyReadBack: v })} label="Also verify on FTP and cloud storage" />
+            </label>
+          )}
+        </SettingRow>
       </SettingsSection>
 
       <SettingsSection title="Permissions" description="When a server says no.">

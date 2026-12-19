@@ -11,6 +11,9 @@ pub struct TransferController {
     /// every transfer that runs.
     pub global_limiter: std::sync::Mutex<Option<Arc<RateLimiter>>>,
     pub integrity_check_active: AtomicBool,
+    /// With integrity checks on: also read a copy back to hash it where the
+    /// server cannot compute the checksum itself (FTP, cloud storage).
+    pub integrity_read_back: AtomicBool,
     /// Compare the uploaded file's size on the server with what was sent.
     pub verify_size_active: AtomicBool,
     pub sqlite_pool: std::sync::Mutex<Option<sqlx::SqlitePool>>,
@@ -28,6 +31,7 @@ impl Default for TransferController {
             limiter: RateLimiter::new(0),
             global_limiter: std::sync::Mutex::new(None),
             integrity_check_active: AtomicBool::new(false),
+            integrity_read_back: AtomicBool::new(false),
             verify_size_active: AtomicBool::new(true),
             sqlite_pool: std::sync::Mutex::new(None),
             job_id: std::sync::Mutex::new(None),

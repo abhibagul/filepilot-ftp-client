@@ -631,8 +631,13 @@ impl TransferEngine {
                     0,
                     Some("Verifying checksum integrity (SHA-256)...".to_string()),
                 );
-                let src_hash = self.compute_provider_sha256(source, source_path).await?;
-                let dest_hash = self.compute_provider_sha256(dest, write_target).await?;
+                let read_back = ctrl.integrity_read_back.load(Ordering::Relaxed);
+                let src_hash = self.hash_of(source, source_path, read_back).await?;
+                let dest_hash = match src_hash {
+                    Some(_) => self.hash_of(dest, write_target, read_back).await?,
+                    None => None,
+                };
+                if let (Some(src_hash), Some(dest_hash)) = (&src_hash, &dest_hash) {
                 if src_hash != dest_hash {
                     let _ = dest.delete_file(write_target).await;
                     return Err(FilePilotError::Transfer(
@@ -640,6 +645,9 @@ impl TransferEngine {
                     ));
                 }
                 info!("Integrity check passed! Hash matches: {}", src_hash);
+                } else {
+                    info!("Not verified by checksum: the server cannot compute one, and reading the copy back is off");
+                }
             }
         }
 
@@ -1104,6 +1112,20 @@ impl TransferEngine {
         Ok(report)
     }
 
+    /// The SHA-256 of a file: computed by the server itself where it can
+    /// (SSH: `sha256sum`, no download); on this computer by reading it; on
+    /// other servers by reading it back only when `read_back`. None: not
+    /// checked (that would mean downloading the copy).
+    async fn hash_of(&self, provider: &dyn TransferProvider, path: &str, read_back: bool) -> Result<Option<String>, FilePilotError> {
+        if let Ok(Some(hash)) = provider.sha256(path).await {
+            return Ok(Some(hash));
+        }
+        if provider.protocol() == crate::provider::Protocol::Local || read_back {
+            return self.compute_provider_sha256(provider, path).await.map(Some);
+        }
+        Ok(None)
+    }
+
     async fn compute_provider_sha256(
         &self,
         provider: &dyn TransferProvider,
@@ -1377,8 +1399,13 @@ impl TransferEngine {
                     0,
                     Some("Verifying checksum integrity (SHA-256)...".to_string()),
                 );
-                let src_hash = self.compute_provider_sha256(source, source_path).await?;
-                let dest_hash = self.compute_provider_sha256(dest, temp_path).await?;
+                let read_back = ctrl.integrity_read_back.load(Ordering::Relaxed);
+                let src_hash = self.hash_of(source, source_path, read_back).await?;
+                let dest_hash = match src_hash {
+                    Some(_) => self.hash_of(dest, temp_path, read_back).await?,
+                    None => None,
+                };
+                if let (Some(src_hash), Some(dest_hash)) = (&src_hash, &dest_hash) {
                 if src_hash != dest_hash {
                     return Err(FilePilotError::Transfer(format!(
                         "Integrity check failed: checksum mismatch (source: {}, dest: {})",
@@ -1386,6 +1413,9 @@ impl TransferEngine {
                     )));
                 }
                 info!("Integrity check passed! Hash matches: {}", src_hash);
+                } else {
+                    info!("Not verified by checksum: the server cannot compute one, and reading the copy back is off");
+                }
             }
         }
 

@@ -16,14 +16,15 @@ export interface SafetySettings {
   preview: boolean;
   /** From how many files the preview shows. */
   previewFiles: number;
-  /** Compare checksums after each transfer. */
+  /** Compare checksums after each transfer, where the server computes them (SSH) or on this computer. */
   verify: boolean;
+  /** Also where the server cannot: by reading the copy back (slower). */
+  verifyReadBack: boolean;
   /** Offer to finish as superuser what the server refused for permission. */
   sudo: boolean;
 }
 
-// verify stays off by default for now: it reads each copied file back in full.
-export const SAFETY_DEFAULTS: SafetySettings = { bin: true, binDays: 30, undo: true, preview: true, previewFiles: 50, verify: false, sudo: true };
+export const SAFETY_DEFAULTS: SafetySettings = { bin: true, binDays: 30, undo: true, preview: true, previewFiles: 50, verify: true, verifyReadBack: false, sudo: true };
 
 /** Setting keys; verify is the transfer engine's own `integrity_check`. */
 const KEYS: Record<keyof SafetySettings, string> = {
@@ -33,6 +34,7 @@ const KEYS: Record<keyof SafetySettings, string> = {
   preview: 'safety_preview',
   previewFiles: 'safety_preview_files',
   verify: 'integrity_check',
+  verifyReadBack: 'integrity_read_back',
   sudo: 'safety_sudo',
 };
 

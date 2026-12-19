@@ -7,7 +7,7 @@ use tokio::sync::Mutex;
 use tracing::{debug, info, instrument, warn};
 
 use super::{
-    ConnectionConfig, EntryType, Protocol, ProviderCapabilities, ProviderError, ReadStream,
+    ConnectionConfig, EntryType, ExecOutput, Protocol, ProviderCapabilities, ProviderError, ReadStream,
     RemoteEntry, TransferProvider, WriteStream,
 };
 
@@ -31,6 +31,43 @@ impl SftpProvider {
 
     fn sftp(&self) -> Result<&Arc<SftpSession>, ProviderError> {
         self.sftp.as_ref().ok_or(ProviderError::NotConnected)
+    }
+
+    /// Run `command` on a new channel of the connection, `input` on its stdin.
+    async fn run(&self, command: &str, input: Option<&[u8]>) -> Result<ExecOutput, ProviderError> {
+        use russh::ChannelMsg;
+        let session = self.session.as_ref().ok_or(ProviderError::NotConnected)?.clone();
+        let mut channel = {
+            let handle = session.lock().await;
+            handle
+                .channel_open_session()
+                .await
+                .map_err(|e| ProviderError::Protocol(format!("open a command channel: {}", e)))?
+        };
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|e| ProviderError::Protocol(format!("run a command: {}", e)))?;
+        if let Some(input) = input {
+            channel
+                .data(input)
+                .await
+                .map_err(|e| ProviderError::Protocol(format!("send to the command: {}", e)))?;
+        }
+        let _ = channel.eof().await;
+        let mut out = ExecOutput { exit_status: -1, ..Default::default() };
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => stdout.extend_from_slice(&data),
+                ChannelMsg::ExtendedData { data, ext: 1 } => stderr.extend_from_slice(&data),
+                ChannelMsg::ExitStatus { exit_status } => out.exit_status = exit_status as i32,
+                _ => {}
+            }
+        }
+        out.stdout = String::from_utf8_lossy(&stdout).into_owned();
+        out.stderr = String::from_utf8_lossy(&stderr).into_owned();
+        Ok(out)
     }
 }
 
@@ -446,6 +483,10 @@ impl TransferProvider for SftpProvider {
 
     async fn is_connected(&self) -> bool {
         self.sftp.is_some()
+    }
+
+    async fn exec(&self, command: &str, input: Option<&[u8]>) -> Result<Option<ExecOutput>, ProviderError> {
+        self.run(command, input).await.map(Some)
     }
 
     async fn resolve_path(&self, path: &str) -> Result<String, ProviderError> {

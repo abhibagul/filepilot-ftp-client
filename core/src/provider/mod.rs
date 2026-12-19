@@ -23,6 +23,43 @@ pub type ReadStream = Pin<Box<dyn AsyncRead + Send + Unpin>>;
 /// A boxed async byte stream for writing file content.
 pub type WriteStream = Pin<Box<dyn AsyncWrite + Send + Unpin>>;
 
+/// What a command run on the server said.
+#[derive(Debug, Clone, Default)]
+pub struct ExecOutput {
+    pub exit_status: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// The hash in `sha256sum` / `shasum -a 256` output ("<hex>  <file>").
+pub fn parse_sha256(stdout: &str) -> Option<String> {
+    stdout
+        .split_whitespace()
+        .next()
+        .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|h| h.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod exec_tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_hash_and_quotes_paths() {
+        let h = "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855";
+        assert_eq!(parse_sha256(&format!("{h}  /var/www/a b.txt\n")), Some(h.to_ascii_lowercase()));
+        assert_eq!(parse_sha256("sha256sum: x: No such file or directory"), None);
+        assert_eq!(parse_sha256(""), None);
+        assert_eq!(shell_quote("/var/www/it's here"), "'/var/www/it'\\''s here'");
+    }
+}
+
+/// Quote `s` as one POSIX shell word: inside single quotes nothing is
+/// interpreted, so only the single quote itself needs care.
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 // ── Data types ──────────────────────────────────────────────────────────
 
 /// Metadata for a remote file or directory entry.
@@ -319,6 +356,25 @@ pub trait TransferProvider: Send + Sync {
 
     /// Rename / move a file or directory within the same remote.
     async fn rename(&self, from: &str, to: &str) -> Result<(), ProviderError>;
+
+    /// Run a shell command on the server (SSH only; others return None),
+    /// giving it `input` on its standard input. Used to hash files where they
+    /// are, and for sudo (the password goes on the input, never in the command).
+    async fn exec(&self, _command: &str, _input: Option<&[u8]>) -> Result<Option<ExecOutput>, ProviderError> {
+        Ok(None)
+    }
+
+    /// The SHA-256 of a file, computed by the server itself (no download):
+    /// with `sha256sum` (or `shasum -a 256`) where commands can run. None:
+    /// not possible here, read the file instead.
+    async fn sha256(&self, path: &str) -> Result<Option<String>, ProviderError> {
+        let q = shell_quote(path);
+        let cmd = format!("sha256sum -- {q} 2>/dev/null || shasum -a 256 -- {q} 2>/dev/null");
+        Ok(match self.exec(&cmd, None).await? {
+            Some(out) if out.exit_status == 0 => parse_sha256(&out.stdout),
+            _ => None,
+        })
+    }
 
     /// Server-side copy (if supported). Default returns Unsupported.
     async fn copy(&self, _from: &str, _to: &str) -> Result<(), ProviderError> {

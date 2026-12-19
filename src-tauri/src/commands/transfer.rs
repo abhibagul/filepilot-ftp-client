@@ -19,6 +19,8 @@ struct TransferSettings {
     sched_start: u32,
     sched_end: u32,
     integrity_enabled: bool,
+    /// Hash copies by reading them back where the server cannot.
+    integrity_read_back: bool,
     /// Check uploaded sizes (on unless turned off in Settings).
     verify_enabled: bool,
 }
@@ -32,7 +34,9 @@ impl Default for TransferSettings {
             sched_limit: 0,
             sched_start: 9,
             sched_end: 17,
-            integrity_enabled: false,
+            // On by default: it only checks where that is cheap (see integrity_read_back).
+            integrity_enabled: true,
+            integrity_read_back: false,
             verify_enabled: true,
         }
     }
@@ -42,7 +46,7 @@ async fn load_transfer_settings(pool: Option<&sqlx::SqlitePool>) -> TransferSett
     let mut s = TransferSettings::default();
     let Some(pool) = pool else { return s };
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT key, value FROM app_settings WHERE key IN ('enable_parallel_transfers','parallel_threads','bandwidth_scheduling_active','bandwidth_scheduled_limit','bandwidth_scheduled_start_hour','bandwidth_scheduled_end_hour','integrity_check','verify_uploads')",
+        "SELECT key, value FROM app_settings WHERE key IN ('enable_parallel_transfers','parallel_threads','bandwidth_scheduling_active','bandwidth_scheduled_limit','bandwidth_scheduled_start_hour','bandwidth_scheduled_end_hour','integrity_check','integrity_read_back','verify_uploads')",
     )
     .fetch_all(pool)
     .await
@@ -55,7 +59,8 @@ async fn load_transfer_settings(pool: Option<&sqlx::SqlitePool>) -> TransferSett
             "bandwidth_scheduled_limit" => s.sched_limit = value.parse().unwrap_or(0),
             "bandwidth_scheduled_start_hour" => s.sched_start = value.parse::<u32>().unwrap_or(9).min(23),
             "bandwidth_scheduled_end_hour" => s.sched_end = value.parse::<u32>().unwrap_or(17).min(24),
-            "integrity_check" => s.integrity_enabled = value == "true",
+            "integrity_check" => s.integrity_enabled = value != "false",
+            "integrity_read_back" => s.integrity_read_back = value == "true",
             "verify_uploads" => s.verify_enabled = value != "false",
             _ => {}
         }
@@ -96,6 +101,7 @@ pub async fn new_background_controller(state: &AppState) -> TransferController {
     apply_bandwidth_window(state, &settings);
     let controller = TransferController::with_global_limiter(state.global_limiter.clone());
     controller.integrity_check_active.store(settings.integrity_enabled, Ordering::Relaxed);
+    controller.integrity_read_back.store(settings.integrity_read_back, Ordering::Relaxed);
     controller.verify_size_active.store(settings.verify_enabled, Ordering::Relaxed);
     controller
 }
@@ -107,6 +113,7 @@ async fn register_controller(state: &AppState, transfer_id: &str, settings: &Tra
     apply_bandwidth_window(state, settings);
     let controller = Arc::new(TransferController::with_global_limiter(state.global_limiter.clone()));
     controller.integrity_check_active.store(settings.integrity_enabled, Ordering::Relaxed);
+    controller.integrity_read_back.store(settings.integrity_read_back, Ordering::Relaxed);
     controller.verify_size_active.store(settings.verify_enabled, Ordering::Relaxed);
 
     state
