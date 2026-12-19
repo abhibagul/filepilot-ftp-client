@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { rememberOrigin } from './transferOrigins';
 import type { ConnectRequest, ConnectionInfo, ConnectionProfile } from '../types/connection';
 import type { RemoteEntry } from '../types/file';
 import { useConnectionStore } from '../stores/connectionStore';
@@ -191,11 +192,15 @@ export async function searchFiles(connectionId: string, basePath: string, query:
 
 export async function uploadFile(connectionId: string, localPath: string, remotePath: string): Promise<string> {
   checkWriteLock(connectionId);
-  return invoke('upload_file', { connectionId, localPath, remotePath });
+  const id = await invoke<string>('upload_file', { connectionId, localPath, remotePath });
+  rememberOrigin(id, { kind: 'upload', connectionId, localPath, remotePath });
+  return id;
 }
 
 export async function downloadFile(connectionId: string, remotePath: string, localPath: string): Promise<string> {
-  return invoke('download_file', { connectionId, remotePath, localPath });
+  const id = await invoke<string>('download_file', { connectionId, remotePath, localPath });
+  rememberOrigin(id, { kind: 'download', connectionId, remotePath, localPath });
+  return id;
 }
 
 export async function pauseTransfer(id: string): Promise<void> {
@@ -243,7 +248,7 @@ export async function migrateFolders(
   if (deleteSource) {
     checkWriteLock(srcConnId);
   }
-  return invoke('migrate_folders', {
+  const id = await invoke<string>('migrate_folders', {
     srcConnId,
     srcPath,
     destConnId,
@@ -253,6 +258,8 @@ export async function migrateFolders(
     concurrency: options.concurrency ?? 4,
     exclude: options.exclude ?? [],
   });
+  rememberOrigin(id, { kind: 'migrate', srcConnId, srcPath, destConnId, destPath, deleteSource, options });
+  return id;
 }
 
 /** What a folder copy would do (counts only; nothing is changed). */

@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { TransferProgress } from '../types/transfer';
 import * as api from '../lib/tauri-api';
 import type { FolderTransferReport } from '../lib/tauri-api';
+import { forgetOrigin, originOf } from '../lib/transferOrigins';
 import { useConnectionStore } from './connectionStore';
 import { useToastStore } from './toastStore';
 
@@ -60,6 +61,10 @@ interface TransferState {
   updateTransfer: (progress: TransferProgress) => void;
   removeTransfer: (id: string) => void;
   clearHistory: () => void;
+  /** Drop finished transfers from the history: the done ones, or the failed (and cancelled) ones. */
+  clearFinished: (which: 'done' | 'failed') => void;
+  /** Start a failed or cancelled transfer again (it leaves the history). False: it cannot be retried here. */
+  retryTransfer: (id: string) => Promise<boolean>;
   pauseTransfer: (id: string) => Promise<void>;
   resumeTransfer: (id: string) => Promise<void>;
   cancelTransfer: (id: string) => Promise<void>;
@@ -181,7 +186,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
       }
 
       const filteredHistory = isFinishing
-        ? [progress, ...state.history.filter((h) => h.id !== progress.id)].slice(0, 100)
+        ? [{ ...progress, finished_at: Date.now() }, ...state.history.filter((h) => h.id !== progress.id)].slice(0, 100)
         : state.history;
 
       return {
@@ -204,6 +209,31 @@ export const useTransferStore = create<TransferState>((set, get) => ({
   },
 
   clearHistory: () => set({ history: [], successfulCount: 0, failedCount: 0, reports: {} }),
+
+  clearFinished: (which) =>
+    set((s) => {
+      const gone = (h: TransferProgress) => (which === 'done' ? h.status === 'completed' : h.status === 'failed' || h.status === 'cancelled');
+      const reports = { ...s.reports };
+      for (const h of s.history) if (gone(h)) delete reports[h.id];
+      return {
+        history: s.history.filter((h) => !gone(h)),
+        reports,
+        ...(which === 'done' ? { successfulCount: 0 } : { failedCount: 0 }),
+      };
+    }),
+
+  retryTransfer: async (id) => {
+    const t = get().history.find((h) => h.id === id);
+    const origin = originOf(id);
+    // Only what failed, and only when we know how it was started.
+    if (!t || !origin || (t.status !== 'failed' && t.status !== 'cancelled')) return false;
+    set((s) => ({ history: s.history.filter((h) => h.id !== id) }));
+    forgetOrigin(id);
+    if (origin.kind === 'upload') await api.uploadFile(origin.connectionId, origin.localPath, origin.remotePath);
+    else if (origin.kind === 'download') await api.downloadFile(origin.connectionId, origin.remotePath, origin.localPath);
+    else await api.migrateFolders(origin.srcConnId, origin.srcPath, origin.destConnId, origin.destPath, origin.deleteSource, origin.options);
+    return true;
+  },
 
   pauseTransfer: async (id: string) => {
     try {

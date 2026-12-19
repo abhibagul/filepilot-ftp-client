@@ -13,4 +13,6 @@ export interface TransferProgress {
   error?: string;
   /** The server the transfer runs on (from transfer events), if any. */
   connection_id?: string | null;
+  /** When it finished (ms since 1970), set by the app for its history. */
+  finished_at?: number;
 }

@@ -305,11 +305,11 @@ export function SyncTab() {
 
   const actionPill = (d: SyncDifference) => {
     const map: Record<Action, [string, string, typeof ArrowUpRight]> = {
-      upload: ['Upload', 'text-emerald-400 bg-emerald-500/10 border-emerald-500/25', ArrowUpRight],
-      download: ['Download', 'text-cyan-400 bg-cyan-500/10 border-cyan-500/25', ArrowDownLeft],
-      delete_local: ['Delete here', 'text-red-400 bg-red-500/10 border-red-500/25', Trash2],
-      delete_remote: ['Delete on server', 'text-red-400 bg-red-500/10 border-red-500/25', Trash2],
-      conflict: ['Conflict', 'text-amber-400 bg-amber-500/10 border-amber-500/25', AlertTriangle],
+      upload: ['Upload', 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border-emerald-500/25', ArrowUpRight],
+      download: ['Download', 'text-cyan-700 dark:text-cyan-300 bg-cyan-500/10 border-cyan-500/25', ArrowDownLeft],
+      delete_local: ['Delete here', 'text-red-700 dark:text-red-300 bg-red-500/10 border-red-500/25', Trash2],
+      delete_remote: ['Delete on server', 'text-red-700 dark:text-red-300 bg-red-500/10 border-red-500/25', Trash2],
+      conflict: ['Conflict', 'text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25', AlertTriangle],
       in_sync: ['In sync', 'text-text-muted bg-surface-3 border-border', ArrowLeftRight],
     };
     const [label, cls, Icon] = map[d.action];
@@ -337,7 +337,7 @@ export function SyncTab() {
         type="button"
         onClick={() => setFilter(key)}
         className={`h-6 px-2 rounded-full text-[11px] border cursor-pointer ${
-          filter === key ? 'bg-brand-500/15 border-brand-500 text-brand-400 font-semibold' : 'bg-surface-1 border-border text-text-secondary'
+          filter === key ? 'bg-brand-500/15 border-brand-500 text-brand-600 dark:text-brand-300 font-semibold' : 'bg-surface-1 border-border text-text-secondary'
         }`}
       >
         {label} {n}
@@ -497,7 +497,7 @@ export function SyncTab() {
               <span className="ml-auto flex items-center gap-2">
                 <button
                   type="button"
-                  className="text-[11px] text-brand-400 hover:underline bg-transparent border-none cursor-pointer"
+                  className="text-[11px] text-brand-600 dark:text-brand-300 hover:underline bg-transparent border-none cursor-pointer"
                   onClick={() => setSelected(new Set(differences.filter((d) => d.action !== 'conflict' || choices[d.path]).map((d) => d.path)))}
                 >
                   Select all
