@@ -131,3 +131,51 @@ describe('the bottom panel', () => {
     el.remove();
   });
 });
+
+describe('arranging the bottom panel tabs', () => {
+  const tabNames = (el: HTMLElement) => Array.from(el.querySelectorAll('[role="tab"]')).map((t) => t.textContent?.replace(/\d+/g, '').trim());
+  const mount = async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    useTransferStore.setState({ transfers: new Map(), history: [], offlineQueue: [] });
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const r = createRoot(el);
+    await act(async () => r.render(<TransferPanel />));
+    return { el, r };
+  };
+
+  it('moves a tab by dragging it, and keeps the order for next time', async () => {
+    localStorage.removeItem('filepilot_panel_tab_order');
+    const { el, r } = await mount();
+    const tabs = Array.from(el.querySelectorAll<HTMLElement>('[role="tab"]'));
+    // Five tabs side by side, 100 px each.
+    tabs.forEach((t, i) => (t.getBoundingClientRect = () => ({ left: i * 100, width: 100, right: i * 100 + 100, top: 0, bottom: 40, height: 40, x: i * 100, y: 0, toJSON: () => ({}) })));
+    const ssh = tabs[4];
+    await act(async () => void ssh.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 450 })));
+    await act(async () => void ssh.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 30 })));
+    await act(async () => void ssh.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 30 })));
+    expect(tabNames(el)).toEqual(['SSH', 'Transfers', 'Sync', 'Logs', 'Console']);
+    expect(JSON.parse(localStorage.getItem('filepilot_panel_tab_order')!)).toEqual(['ssh', 'transfers', 'sync', 'logs', 'terminal']);
+    await act(async () => r.unmount());
+    el.remove();
+    // Opened again: the same order.
+    const again = await mount();
+    expect(tabNames(again.el)).toEqual(['SSH', 'Transfers', 'Sync', 'Logs', 'Console']);
+    await act(async () => again.r.unmount());
+    again.el.remove();
+  });
+
+  it('can move a tab from its menu, and go back to the usual order', async () => {
+    localStorage.removeItem('filepilot_panel_tab_order');
+    const { el, r } = await mount();
+    const menuItem = (label: string) => Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+    await act(async () => void el.querySelector('[role="tab"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 10 })));
+    await act(async () => menuItem('Move right').click());
+    expect(tabNames(el)).toEqual(['Sync', 'Transfers', 'Logs', 'Console', 'SSH']);
+    await act(async () => void el.querySelector('[role="tab"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 10 })));
+    await act(async () => menuItem('Reset tab order').click());
+    expect(tabNames(el)).toEqual(['Transfers', 'Sync', 'Logs', 'Console', 'SSH']);
+    await act(async () => r.unmount());
+    el.remove();
+  });
+});

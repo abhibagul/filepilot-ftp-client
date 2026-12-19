@@ -5,7 +5,7 @@
  * small live graph), the speed limit, and a ⋯ menu (import and export the
  * queue, the audit log, clearing the history).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronUp,
   ChevronDown,
@@ -23,7 +23,11 @@ import {
   FolderOutput,
   FileText,
   Trash2,
+  ArrowLeft,
+  ArrowRight,
+  RotateCcw,
 } from 'lucide-react';
+import { loadPanelOrder, moveTo, savePanelOrder } from '../../lib/panelTabOrder';
 import { useTransferStore } from '../../stores/transferStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import * as api from '../../lib/tauri-api';
@@ -73,6 +77,17 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
     onExpandedChange?.(v);
   };
   const [view, setView] = useState<PanelView>('transfers');
+  // The tabs in the order the user dragged them to (saved).
+  const [order, setOrder] = useState<PanelView[]>(() => loadPanelOrder(VIEWS.map((v) => v.id)));
+  const reorder = (next: PanelView[]) => {
+    setOrder(next);
+    savePanelOrder(next);
+  };
+  const tabRefs = useRef<Partial<Record<PanelView, HTMLButtonElement | null>>>({});
+  /** A tab being dragged: where it started, and where it would land (an index in `order`, or its length for the end). */
+  const [drag, setDrag] = useState<{ id: PanelView; startX: number; active: boolean; to: number } | null>(null);
+  const dragged = useRef(false);
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: PanelView } | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
@@ -135,18 +150,67 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
       <div className="flex items-stretch h-10 bg-surface-2 border-b border-border shrink-0">
         {/* Boxy tabs: the one open is the panel's colour, with a green line under it */}
         <div role="tablist" aria-label="Bottom panel" className="flex items-stretch min-w-0 overflow-x-auto scrollbar-none">
-          {VIEWS.map((v) => {
+          {order.map((id, index) => {
+            const v = VIEWS.find((x) => x.id === id)!;
             const on = expanded && view === v.id;
             const Icon = v.icon;
+            const lifting = drag?.active && drag.id === v.id;
+            // Where the dragged tab would land: a green line before this tab (or after the last).
+            const dropBefore = drag?.active && drag.to === index && drag.id !== v.id && order[index - 1] !== drag.id;
+            const dropAfter = drag?.active && index === order.length - 1 && drag.to === order.length && drag.id !== v.id;
             return (
               <button
                 key={v.id}
+                ref={(el) => {
+                  tabRefs.current[v.id] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={on}
-                title={v.title}
-                onClick={() => (on ? setExpanded(false) : open(v.id))}
-                className={`h-full px-3 @3xl:px-4 inline-flex items-center gap-1.5 text-xs cursor-pointer border-0 border-r border-r-border border-b-2 transition-colors whitespace-nowrap ${
+                title={`${v.title} (drag to move)`}
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  dragged.current = false;
+                  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+                  setDrag({ id: v.id, startX: e.clientX, active: false, to: index });
+                }}
+                onPointerMove={(e) => {
+                  if (!drag || drag.id !== v.id) return;
+                  if (!drag.active && Math.abs(e.clientX - drag.startX) < 5) return;
+                  // The first tab whose middle is right of the pointer: it lands before that one.
+                  let to = order.length;
+                  for (let i = 0; i < order.length; i++) {
+                    const r = tabRefs.current[order[i]]?.getBoundingClientRect();
+                    if (r && e.clientX < r.left + r.width / 2) {
+                      to = i;
+                      break;
+                    }
+                  }
+                  setDrag({ ...drag, active: true, to });
+                }}
+                onPointerUp={() => {
+                  if (drag?.active) {
+                    dragged.current = true;
+                    const from = order.indexOf(drag.id);
+                    if (drag.to !== from && drag.to !== from + 1) reorder(moveTo(order, from, drag.to));
+                  }
+                  setDrag(null);
+                }}
+                onPointerCancel={() => setDrag(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setTabMenu({ x: e.clientX, y: e.clientY, id: v.id });
+                }}
+                onClick={() => {
+                  // The end of a drag is not a click.
+                  if (dragged.current) {
+                    dragged.current = false;
+                    return;
+                  }
+                  if (on) setExpanded(false);
+                  else open(v.id);
+                }}
+                className={`relative h-full px-3 @3xl:px-4 inline-flex items-center gap-1.5 text-xs cursor-pointer border-0 border-r border-r-border border-b-2 transition-colors whitespace-nowrap ${lifting ? 'opacity-50 cursor-grabbing' : ''} ${
                   on
                     ? 'bg-surface-1 text-text-primary font-semibold border-b-brand-500'
                     : 'bg-transparent text-text-secondary border-b-transparent hover:bg-surface-hover hover:text-text-primary font-medium'
@@ -160,6 +224,8 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
                 {v.id === 'transfers' && counts.failed > 0 && (
                   <span className="w-1.5 h-1.5 rounded-full bg-accent-red" aria-label={`${counts.failed} failed`} />
                 )}
+                {dropBefore && <span aria-hidden className="absolute left-0 top-1.5 bottom-1.5 w-[3px] -ml-[2px] rounded-full bg-brand-500" />}
+                {dropAfter && <span aria-hidden className="absolute right-0 top-1.5 bottom-1.5 w-[3px] -mr-[2px] rounded-full bg-brand-500" />}
               </button>
             );
           })}
@@ -231,6 +297,23 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
       )}
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
+      {tabMenu && (
+        <ContextMenu
+          x={tabMenu.x}
+          y={tabMenu.y}
+          onClose={() => setTabMenu(null)}
+          items={(() => {
+            const i = order.indexOf(tabMenu.id);
+            const isDefault = order.every((id, n) => id === VIEWS[n].id);
+            return [
+              { kind: 'item', label: 'Move left', icon: <ArrowLeft size={12} />, disabled: i === 0, onSelect: () => reorder(moveTo(order, i, i - 1)) },
+              { kind: 'item', label: 'Move right', icon: <ArrowRight size={12} />, disabled: i === order.length - 1, onSelect: () => reorder(moveTo(order, i, i + 2)) },
+              { kind: 'separator' },
+              { kind: 'item', label: 'Reset tab order', icon: <RotateCcw size={12} />, disabled: isDefault, onSelect: () => reorder(VIEWS.map((x) => x.id)) },
+            ] as MenuItem[];
+          })()}
+        />
+      )}
     </div>
   );
 }
