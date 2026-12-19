@@ -132,8 +132,9 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
       }`}
     >
       {/* Header: the views, then what is about all transfers */}
-      <div className="flex items-center gap-2 px-2 h-10 bg-surface-1 border-b border-border shrink-0">
-        <div role="tablist" aria-label="Bottom panel" className="flex items-center gap-0.5 p-0.5 rounded-lg bg-surface-2 border border-border min-w-0 overflow-x-auto scrollbar-none">
+      <div className="flex items-stretch h-10 bg-surface-2 border-b border-border shrink-0">
+        {/* Boxy tabs: the one open is the panel's colour, with a green line under it */}
+        <div role="tablist" aria-label="Bottom panel" className="flex items-stretch min-w-0 overflow-x-auto scrollbar-none">
           {VIEWS.map((v) => {
             const on = expanded && view === v.id;
             const Icon = v.icon;
@@ -145,8 +146,10 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
                 aria-selected={on}
                 title={v.title}
                 onClick={() => (on ? setExpanded(false) : open(v.id))}
-                className={`h-7 px-2.5 rounded-md inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer border-none transition-colors whitespace-nowrap ${
-                  on ? 'bg-surface-1 text-text-primary font-semibold shadow-sm' : 'bg-transparent text-text-secondary hover:text-text-primary font-medium'
+                className={`h-full px-3 @3xl:px-4 inline-flex items-center gap-1.5 text-xs cursor-pointer border-0 border-r border-r-border border-b-2 transition-colors whitespace-nowrap ${
+                  on
+                    ? 'bg-surface-1 text-text-primary font-semibold border-b-brand-500'
+                    : 'bg-transparent text-text-secondary border-b-transparent hover:bg-surface-hover hover:text-text-primary font-medium'
                 }`}
               >
                 <Icon size={12} className={on ? 'text-brand-500' : ''} />
@@ -162,6 +165,7 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
           })}
         </div>
 
+        <div className="flex-1 min-w-0 flex items-center gap-2 pl-2 pr-2">
         {!isOnline && (
           <span className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 text-[11px] font-semibold whitespace-nowrap" title="Transfers wait and start when the network is back">
             <WifiOff size={11} /> Offline<span className="hidden @3xl:inline"> · {offline.length} waiting</span>
@@ -209,6 +213,7 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
         >
           {expanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
         </button>
+        </div>
       </div>
 
       {expanded && (
