@@ -9,7 +9,8 @@
  * - Alt+1…9 go to a place (hold Alt to see the numbers; Ctrl+1 and Ctrl+2
  *   stay the left and right file lists), Ctrl+Tab back to the last tab (keep
  *   Ctrl down and press Tab again to go further back);
- * - hovering a place shows its folder without switching;
+ * - hovering a tab shows a card: for a place, its server, state and folders
+ *   (and the files of one behind); for a tool, what it is and how it is doing;
  * - files dropped on a place are copied there; holding them over it opens it;
  * - Alt+click shows a place in the other pane of the tab in front.
  */
@@ -33,8 +34,6 @@ import {
   ArrowRightToLine,
   Puzzle,
   RotateCcw,
-  Folder,
-  File as FileIcon,
 } from 'lucide-react';
 import { useFileSystemStore, type FileSystemTab } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -47,12 +46,15 @@ import { cycle, isPlace, placeForNumber, touch, transferShare } from '../../lib/
 import { canDropOnPlace, dropOnPlace } from '../../lib/placesDrop';
 import { ContextMenu, type MenuItem } from './sidebar/ContextMenu';
 import { tabActions } from './tabMenu';
+import { CARD_WIDTH, PlaceCard, ToolCard } from './TabCard';
 
 const GAP = 2;
 /** Pointer movement before a press becomes a drag. */
 const DRAG_THRESHOLD = 5;
-/** Hover this long on a place to peek into it. */
+/** Hover this long on a tab to see its card. */
 const PEEK_DELAY = 450;
+/** A card closed this recently: the next tab's card shows at once. */
+const WARM_FOR = 500;
 /** Hold dragged files over a place this long to open it. */
 const DWELL_DELAY = 800;
 /** Hold Alt alone this long to see the places' numbers. */
@@ -93,6 +95,7 @@ export const TabBar: React.FC = () => {
   const placeRefs = useRef<(HTMLDivElement | null)[]>([]);
   const focusRefs = useRef<Record<string, HTMLElement | null>>({});
   const peekTimer = useRef<number | undefined>(undefined);
+  const peekClosedAt = useRef(0);
   const dwellTimer = useRef<number | undefined>(undefined);
 
   const places = tabs.filter(isPlace);
@@ -102,7 +105,8 @@ export const TabBar: React.FC = () => {
 
   const profileOf = (tab: FileSystemTab) => {
     const conn = tab.connectionId ?? tab.leftConnectionId;
-    const id = conn ? sessions[conn]?.profileId : null;
+    // A dropped server still has its profile, waiting to reconnect.
+    const id = (conn ? sessions[conn]?.profileId : null) ?? pending[tab.id]?.profileId;
     return id ? profiles.find((p) => p.id === id) : undefined;
   };
   const titleOf = (tab: FileSystemTab) => {
@@ -353,7 +357,7 @@ export const TabBar: React.FC = () => {
         return <Workflow {...props} />;
       default: {
         const p = profileOf(tab);
-        if (p && ['s3', 'gdrive', 'dropbox', 'onedrive', 'azure', 'gcs', 'b2'].includes(String(p.protocol).toLowerCase())) return <Cloud {...props} />;
+        if (p && ['s3', 'oss', 'cos', 'obs', 'gcs', 'azureblob', 'googledrive', 'dropbox', 'onedrive', 'gdrive', 'azure', 'b2'].includes(String(p.protocol).toLowerCase())) return <Cloud {...props} />;
         return tab.connectionId || tab.leftConnectionId || pending[tab.id] ? <Server {...props} /> : <HardDrive {...props} />;
       }
     }
@@ -362,15 +366,19 @@ export const TabBar: React.FC = () => {
   // ── Peek ──────────────────────────────────────────────────────────────
   const startPeek = (e: React.PointerEvent, tab: FileSystemTab) => {
     window.clearTimeout(peekTimer.current);
-    if (tab.id === activeTabId || drag || e.buttons) return;
+    if (drag || e.buttons || menu) return;
     const el = e.currentTarget as HTMLElement;
-    peekTimer.current = window.setTimeout(() => {
+    const show = () => {
       const r = el.getBoundingClientRect();
-      setPeek({ id: tab.id, left: Math.min(r.left, window.innerWidth - 330), top: r.bottom + 6 });
-    }, PEEK_DELAY);
+      setPeek({ id: tab.id, left: Math.max(8, Math.min(r.left, window.innerWidth - CARD_WIDTH - 8)), top: r.bottom + 6 });
+    };
+    // Moving along the tabs with a card open: the next card shows at once.
+    if (Date.now() - peekClosedAt.current < WARM_FOR) show();
+    else peekTimer.current = window.setTimeout(show, PEEK_DELAY);
   };
   const endPeek = () => {
     window.clearTimeout(peekTimer.current);
+    if (peek) peekClosedAt.current = Date.now();
     setPeek(null);
   };
 
@@ -446,6 +454,37 @@ export const TabBar: React.FC = () => {
 
   const peekTab = peek ? tabs.find((t) => t.id === peek.id) : undefined;
 
+  const placeCard = (tab: FileSystemTab, at: { left: number; top: number }) => {
+    const profile = profileOf(tab);
+    const index = places.findIndex((t) => t.id === tab.id);
+    return (
+      <PlaceCard
+        tab={tab}
+        title={titleOf(tab)}
+        icon={iconOf(tab, 17)}
+        profile={profile}
+        production={isProduction(profile)}
+        accent={labelColor(profile)}
+        front={tab.id === activeTabId && !sheetTabId}
+        down={isDown(tab)}
+        share={transferShare(tab, transfers.values())}
+        number={index < 8 ? index + 1 : index === places.length - 1 ? 9 : null}
+        left={at.left}
+        top={at.top}
+      />
+    );
+  };
+  const toolCard = (tab: FileSystemTab, at: { left: number; top: number }) => (
+    <ToolCard
+      tab={tab}
+      icon={iconOf(tab, 17)}
+      front={tab.id === front}
+      running={tab.type === 'workflow-editor' && !!tab.workflowId && !!live[tab.workflowId]}
+      left={at.left}
+      top={at.top}
+    />
+  );
+
   return (
     <div
       data-region="Tabs"
@@ -481,14 +520,6 @@ export const TabBar: React.FC = () => {
           const divider = !isFront && next && next.id !== activeTabId;
           const dragging = drag?.active && drag.index === index;
           const number = index < 8 ? index + 1 : index === places.length - 1 ? 9 : null;
-          const tooltip = [
-            title,
-            profile ? `${tab.connectionId ? tab.remotePath || '/' : tab.localPath}${prod ? ' (production)' : ''}` : tab.localPath,
-            down ? 'Disconnected: click to reconnect' : null,
-            number ? `Alt+${number}` : null,
-          ]
-            .filter(Boolean)
-            .join(' · ');
           return (
             <div
               key={tab.id}
@@ -496,7 +527,6 @@ export const TabBar: React.FC = () => {
                 placeRefs.current[index] = el;
               }}
               role="presentation"
-              title={peek ? undefined : tooltip}
               onPointerDown={(e) => onPointerDown(e, index, tab)}
               onPointerMove={onPointerMove}
               onPointerUp={endDrag}
@@ -592,8 +622,10 @@ export const TabBar: React.FC = () => {
             <div
               key={tab.id}
               role="presentation"
-              title={`${tab.title}${running ? ' · running' : ''}`}
+              onPointerEnter={(e) => startPeek(e, tab)}
+              onPointerLeave={endPeek}
               onPointerDown={(e) => {
+                window.clearTimeout(peekTimer.current);
                 if (e.button === 0 && !(e.target as HTMLElement).closest('button')) select(tab);
               }}
               onAuxClick={(e) => {
@@ -640,63 +672,10 @@ export const TabBar: React.FC = () => {
         </button>
       </div>
 
-      {/* Peek: the folder of a place, without switching to it */}
-      {peek && peekTab && <PlacePeek tab={peekTab} title={titleOf(peekTab)} left={peek.left} top={peek.top} down={isDown(peekTab)} share={transferShare(peekTab, transfers.values())} />}
+      {/* The hovered tab's card */}
+      {peek && peekTab && (isPlace(peekTab) ? placeCard(peekTab, peek) : toolCard(peekTab, peek))}
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
     </div>
   );
 };
-
-/** What a place shows when hovered: its folder and state. Peeking only: the tab in front stays. */
-function PlacePeek({
-  tab,
-  title,
-  left,
-  top,
-  down,
-  share,
-}: {
-  tab: FileSystemTab;
-  title: string;
-  left: number;
-  top: number;
-  down: boolean;
-  share: { percent: number; count: number } | null;
-}) {
-  const remote = !!tab.connectionId;
-  const path = remote ? tab.remotePath : tab.localPath;
-  const entries = (remote ? tab.remoteEntries : tab.localEntries).filter((e) => e.path !== 'PARENT_DIR');
-  const shown = [...entries].sort((a, b) => Number(b.entry_type === 'directory') - Number(a.entry_type === 'directory')).slice(0, 7);
-  return (
-    <div
-      role="tooltip"
-      className="fixed z-[80] w-[320px] rounded-xl border border-border-hover bg-surface-1 shadow-[0_18px_50px_rgba(0,0,0,0.45)] overflow-hidden text-xs pointer-events-none animate-fade-in"
-      style={{ left, top }}
-    >
-      <div className="px-3.5 pt-3 pb-2">
-        <div className="flex items-center gap-2">
-          <span className={`w-2 h-2 rounded-full ${down ? 'bg-text-muted' : remote || tab.leftConnectionId ? 'bg-brand-500' : 'bg-transparent'}`} />
-          <span className="font-semibold text-text-primary truncate">{title}</span>
-          <span className="ml-auto shrink-0 text-[11px] text-text-muted">{down ? 'Disconnected' : share ? `${share.count} transfer${share.count === 1 ? '' : 's'} · ${share.percent}%` : remote ? 'Connected' : 'This computer'}</span>
-        </div>
-        <div className="mt-0.5 font-mono text-[11px] text-text-secondary truncate">{path || '/'}</div>
-      </div>
-      <div className="border-t border-border py-1">
-        {shown.length === 0 ? (
-          <p className="m-0 px-3.5 py-2 text-[11px] text-text-muted">{down ? 'Click the tab to reconnect.' : 'Not listed yet: open it once to see its files here.'}</p>
-        ) : (
-          shown.map((e) => (
-            <div key={e.path} className="h-6 flex items-center gap-2 px-3.5 text-[11.5px] text-text-primary">
-              {e.entry_type === 'directory' ? <Folder size={12} className="text-brand-500 shrink-0" /> : <FileIcon size={12} className="text-text-muted shrink-0" />}
-              <span className="truncate">{e.name}</span>
-            </div>
-          ))
-        )}
-        {entries.length > shown.length && <div className="px-3.5 pt-0.5 pb-1 text-[11px] text-text-muted">and {entries.length - shown.length} more</div>}
-      </div>
-      <div className="px-3.5 py-1.5 border-t border-border text-[10.5px] text-text-muted">Click to switch · drop files here to copy them · Alt+click: other pane</div>
-    </div>
-  );
-}
-

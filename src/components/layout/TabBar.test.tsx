@@ -48,7 +48,7 @@ describe('the places bar', () => {
     useModalStore.setState({ confirm } as never);
     useConnectionStore.setState({
       profiles: [
-        { id: 'p-prod', name: 'Shop', protocol: 'sftp', host: 'shop', options: { ui_production: 'true' }, tags: [] },
+        { id: 'p-prod', name: 'Shop', protocol: 'sftp', host: 'shop.example.com', port: 2222, username: 'deploy', options: { ui_production: 'true' }, tags: [] },
         { id: 'p-s3', name: 'Backups', protocol: 's3', host: 's3', options: {}, tags: [] },
       ] as never,
       sessions: { c1: { profileId: 'p-prod', info: { host: 'shop' } }, c2: { profileId: 'p-s3', info: { host: 's3' } } } as never,
@@ -151,6 +151,35 @@ describe('the places bar', () => {
     expect(peek?.textContent).toContain('/backups');
     expect(peek?.textContent).toContain('old.zip');
     expect(useFileSystemStore.getState().activeTabId).toBe('pc');
+  });
+
+  it('hovering the tab in front shows which server it is, and where', async () => {
+    vi.useFakeTimers();
+    await act(async () => useFileSystemStore.getState().setActiveTabId('shop'));
+    await act(async () => tabEl('Shop').dispatchEvent(new PointerEvent('pointerover', { bubbles: true })));
+    await act(async () => void vi.advanceTimersByTime(500));
+    const card = host.querySelector('[role="tooltip"]')!;
+    expect(card.textContent).toContain('SFTP · deploy@shop.example.com:2222');
+    expect(card.textContent).toContain('Production');
+    expect(card.textContent).toContain('Connected');
+    expect(card.textContent).toContain('/var/www');
+    expect(card.textContent).toContain('You are here');
+    // No browser tooltip on top of it.
+    expect(tabEl('Shop').getAttribute('title')).toBeNull();
+    // Moving on to the next tab: its card shows at once.
+    // (React makes enter and leave from over and out.)
+    await act(async () => tabEl('Shop').dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: tabEl('Backups') })));
+    await act(async () => tabEl('Backups').dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: tabEl('Shop') })));
+    expect(host.querySelector('[role="tooltip"]')?.textContent).toContain('Backups');
+  });
+
+  it('hovering a tool says what it is', async () => {
+    vi.useFakeTimers();
+    await act(async () => tabEl('Nightly backup').dispatchEvent(new PointerEvent('pointerover', { bubbles: true })));
+    await act(async () => void vi.advanceTimersByTime(500));
+    const card = host.querySelector('[role="tooltip"]')!;
+    expect(card.textContent).toContain('Workflow');
+    expect(card.textContent).toContain('Click to open it over your files');
   });
 
   it('shows transfers on the place they run on', async () => {
