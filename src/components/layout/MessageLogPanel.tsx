@@ -65,8 +65,8 @@ export const MessageLogPanel: React.FC = () => {
               <span className="text-text-muted select-none text-[11px] shrink-0 font-mono tabular-nums">
                 {new Date(log.timestamp).toLocaleTimeString()}
               </span>
-              {/* One width for every label, so the messages line up */}
-              <span className={`w-[74px] text-center font-sans text-[10px] font-bold tracking-wider px-1.5 py-px rounded-md border ${getLevelClass(log.level)} shrink-0`}>
+              {/* A square-cornered box, one width for every label, so the messages line up */}
+              <span className={`w-[78px] text-center text-[11px] font-extrabold tracking-wider px-1.5 py-0.5 rounded-[3px] border ${getLevelClass(log.level)} shrink-0`}>
                 {getLevelPrefix(log.level)}
               </span>
               <span className={`whitespace-pre-wrap font-mono flex-1 min-w-0 break-words ${log.level === 'error' ? 'text-accent-red' : 'text-text-primary'}`}>{log.message}</span>
