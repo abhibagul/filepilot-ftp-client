@@ -33,6 +33,27 @@ impl SftpProvider {
         self.sftp.as_ref().ok_or(ProviderError::NotConnected)
     }
 
+    /// An interactive shell with a terminal of `cols` × `rows` (xterm-256color).
+    pub async fn open_shell(&self, cols: u32, rows: u32) -> Result<russh::Channel<client::Msg>, ProviderError> {
+        let session = self.session.as_ref().ok_or(ProviderError::NotConnected)?.clone();
+        let channel = {
+            let handle = session.lock().await;
+            handle
+                .channel_open_session()
+                .await
+                .map_err(|e| ProviderError::Protocol(format!("open a terminal channel: {}", e)))?
+        };
+        channel
+            .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
+            .await
+            .map_err(|e| ProviderError::Protocol(format!("request a terminal: {}", e)))?;
+        channel
+            .request_shell(true)
+            .await
+            .map_err(|e| ProviderError::Protocol(format!("start a shell: {}", e)))?;
+        Ok(channel)
+    }
+
     /// Run `command` on a new channel of the connection, `input` on its stdin.
     async fn run(&self, command: &str, input: Option<&[u8]>) -> Result<ExecOutput, ProviderError> {
         use russh::ChannelMsg;
@@ -418,6 +439,14 @@ impl TransferProvider for SftpProvider {
                     "No credentials provided and none-auth rejected".into(),
                 ));
             }
+        }
+
+        // A terminal needs only the SSH connection (option ssh_only): no SFTP.
+        if config.options.get("ssh_only").map(|v| v == "true").unwrap_or(false) {
+            self.session = Some(Arc::new(Mutex::new(session)));
+            self.bastion_session = bastion_session_handle;
+            self.tunnel_shutdown = tunnel_shutdown;
+            return Ok(());
         }
 
         // Open SFTP subsystem

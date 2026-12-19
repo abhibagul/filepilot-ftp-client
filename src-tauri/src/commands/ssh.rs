@@ -1,7 +1,13 @@
+//! Commands on a server over SSH (the SSH tab's command mode, remote search,
+//! workflows and plugins), on the same SSH library (russh) and connection
+//! settings as the file browser: same key formats, algorithms, host-key
+//! checks, jump hosts and proxies. One connection per server (user@host:port)
+//! is kept for them. (They used libssh2, which failed on some servers.)
+
 use crate::AppState;
+use filepilot_core::provider::sftp::SftpProvider;
+use filepilot_core::provider::{ConnectionConfig, ExecOutput, Protocol, TransferProvider};
 use serde::Deserialize;
-use ssh2::Session;
-use std::net::TcpStream;
 use std::sync::Arc;
 use tauri::State;
 use tokio::sync::Mutex;
@@ -26,7 +32,7 @@ impl SshCredentials {
         self.port.filter(|p| *p != 0).unwrap_or(22)
     }
 
-    /// Cache key for the shared exec session.
+    /// Cache key for the shared command connection.
     fn session_key(&self) -> String {
         session_key(self.username(), self.host.trim(), self.port())
     }
@@ -42,244 +48,80 @@ pub struct SshTerminalResult {
     pub new_dir: String,
 }
 
-/// Connection details with every secret resolved, ready for the blocking
-/// ssh2 connect.
-struct ResolvedSsh {
-    host: String,
-    port: u16,
-    username: String,
-    password: Option<String>,
-    private_key: Option<String>,
-    private_key_path: Option<String>,
-    passphrase: Option<String>,
-    accept_any_host_key: bool,
-}
-
-/// The saved password of a connection (for sudo), resolved from its secret.
-pub(crate) async fn saved_password(state: &AppState, creds: &SshCredentials) -> Result<Option<String>, String> {
-    Ok(resolve_credentials(state, creds).await?.password)
-}
-
-async fn resolve_credentials(state: &AppState, creds: &SshCredentials) -> Result<ResolvedSsh, String> {
+/// The connection settings of `creds` with every secret resolved (password,
+/// keys from the vault or keychain), for an SSH-only connection.
+async fn config_for(state: &AppState, creds: &SshCredentials) -> Result<ConnectionConfig, String> {
     let mut options = creds.options.clone().unwrap_or_default();
     let password = match state.get_db().await {
         Ok(pool) => {
-            crate::secrets::hydrate_options(state, &pool, creds.profile_id.as_deref(), creds.password.as_deref(), &mut options)
-                .await?;
+            crate::secrets::hydrate_options(state, &pool, creds.profile_id.as_deref(), creds.password.as_deref(), &mut options).await?;
             crate::secrets::resolve_request_secret(state, &pool, creds.password.as_deref()).await?
         }
         Err(_) => creds.password.clone(),
     };
-    let non_empty = |k: &str| options.get(k).filter(|v| !v.trim().is_empty()).cloned();
-    Ok(ResolvedSsh {
+    options.insert("ssh_only".into(), "true".into());
+    Ok(ConnectionConfig {
+        protocol: Protocol::Sftp,
         host: creds.host.trim().to_string(),
-        port: creds.port(),
-        username: creds.username().to_string(),
-        password: password.filter(|p| !p.is_empty()),
-        private_key: non_empty("private_key"),
-        private_key_path: non_empty("private_key_path"),
-        passphrase: non_empty("private_key_passphrase"),
-        accept_any_host_key: options.get("host_key_policy").map(|s| s.as_str()) == Some("accept_any"),
+        port: creds.port,
+        username: creds.username.clone(),
+        credential_id: password.filter(|p| !p.is_empty()),
+        options,
     })
 }
 
-/// Check the server's host key against the trusted-hosts store (shared with
-/// the SFTP provider), trusting it on first use.
-fn verify_host_key(sess: &Session, r: &ResolvedSsh) -> Result<(), String> {
-    use base64::Engine;
-    let Some(hash) = sess.host_key_hash(ssh2::HashType::Sha256) else {
-        return Err("The server did not present a host key".to_string());
-    };
-    let fingerprint = format!("SHA256:{}", base64::engine::general_purpose::STANDARD_NO_PAD.encode(hash));
-    if r.accept_any_host_key {
-        tracing::warn!("Host key verification disabled for {}:{} ({})", r.host, r.port, fingerprint);
-        return Ok(());
-    }
-    let algorithm = match sess.host_key().map(|(_, t)| t) {
-        Some(ssh2::HostKeyType::Rsa) => "ssh-rsa",
-        Some(ssh2::HostKeyType::Dss) => "ssh-dss",
-        Some(ssh2::HostKeyType::Ecdsa256) => "ecdsa-sha2-nistp256",
-        Some(ssh2::HostKeyType::Ecdsa384) => "ecdsa-sha2-nistp384",
-        Some(ssh2::HostKeyType::Ecdsa521) => "ecdsa-sha2-nistp521",
-        Some(ssh2::HostKeyType::Ed25519) => "ssh-ed25519",
-        _ => "unknown",
-    };
-    use filepilot_core::known_hosts::{verify_or_trust, HostKeyStatus, HOST_KEY_CHANGED_MARKER};
-    match verify_or_trust(&r.host, r.port, algorithm, &fingerprint) {
-        HostKeyStatus::Trusted | HostKeyStatus::NewlyTrusted => Ok(()),
-        HostKeyStatus::Mismatch { expected } => Err(format!(
-            "{}! The host key for {}:{} is now {} but {} was trusted before. \
-             This can mean someone is intercepting the connection, or the server was reinstalled. \
-             Only trust the new key if you have verified it with the server administrator.",
-            HOST_KEY_CHANGED_MARKER, r.host, r.port, fingerprint, expected
-        )),
-    }
+/// The saved password of a connection (for sudo), resolved from its secret.
+pub(crate) async fn saved_password(state: &AppState, creds: &SshCredentials) -> Result<Option<String>, String> {
+    Ok(config_for(state, creds).await?.credential_id)
 }
 
-/// Blocking: connect, verify the host key and authenticate.
-fn connect_blocking(r: &ResolvedSsh) -> Result<(Session, TcpStream), String> {
-    use std::net::ToSocketAddrs;
-    let host_addr = if r.host.contains(':') && !r.host.starts_with('[') {
-        format!("[{}]:{}", r.host, r.port) // IPv6 literal
-    } else {
-        format!("{}:{}", r.host, r.port)
-    };
-    let addrs: Vec<_> = host_addr
-        .to_socket_addrs()
-        .map_err(|e| format!("Failed to resolve host address {}: {}", host_addr, e))?
-        .collect();
-    if addrs.is_empty() {
-        return Err(format!("Could not resolve host {}", host_addr));
-    }
-    let mut last_err = None;
-    let mut tcp = None;
-    for addr in &addrs {
-        match TcpStream::connect_timeout(addr, std::time::Duration::from_secs(10)) {
-            Ok(s) => {
-                tcp = Some(s);
-                break;
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    let tcp = tcp.ok_or_else(|| {
-        format!(
-            "Failed to connect to host {}: {}",
-            host_addr,
-            last_err.map(|e| e.to_string()).unwrap_or_default()
-        )
-    })?;
-    let _ = tcp.set_nodelay(true);
-
-    let mut sess = Session::new().map_err(|e| format!("Failed to create SSH session: {}", e))?;
-    sess.set_timeout(30_000);
-    sess.set_tcp_stream(tcp.try_clone().map_err(|e| e.to_string())?);
-    sess.handshake().map_err(|e| format!("SSH Handshake failed: {}", e))?;
-    verify_host_key(&sess, r)?;
-
-    let username = r.username.as_str();
-    if let Some(ref key_content) = r.private_key {
-        let key_path = std::env::temp_dir().join(format!("filepilot_ssh_key_{}.pem", uuid::Uuid::new_v4()));
-        crate::commands::settings::write_private_file(&key_path, key_content.as_bytes())
-            .map_err(|e| format!("Failed to prepare private key for authentication: {}", e))?;
-        let res = sess.userauth_pubkey_file(username, None, &key_path, r.passphrase.as_deref());
-        let _ = std::fs::remove_file(&key_path);
-        res.map_err(|e| format!("SSH private key authentication failed: {}", e))?;
-    } else if let Some(ref key_path) = r.private_key_path {
-        sess.userauth_pubkey_file(username, None, std::path::Path::new(key_path), r.passphrase.as_deref())
-            .map_err(|e| format!("SSH private key file authentication failed: {}", e))?;
-    } else if let Some(ref pass) = r.password {
-        sess.userauth_password(username, pass)
-            .map_err(|e| format!("SSH password authentication failed: {}", e))?;
-    } else {
-        sess.userauth_agent(username).map_err(|e| {
-            format!(
-                "No password or key was given and SSH agent authentication failed: {}",
-                e
-            )
-        })?;
-    }
-
-    if !sess.authenticated() {
-        return Err(format!("SSH authentication failed for {}@{}", username, r.host));
-    }
-    sess.set_keepalive(true, 30);
-    // No overall timeout for long-running commands once connected.
-    sess.set_timeout(0);
-    Ok((sess, tcp))
+/// A new SSH connection (no SFTP) with the connection's settings.
+pub(crate) async fn connect_ssh(state: &AppState, creds: &SshCredentials) -> Result<SftpProvider, String> {
+    let config = config_for(state, creds).await?;
+    let mut provider = SftpProvider::new();
+    provider.connect(&config).await.map_err(|e| e.to_string())?;
+    Ok(provider)
 }
 
-/// Open a new, authenticated ssh2 session without blocking the async runtime.
-pub(crate) async fn open_ssh2_session(
-    state: &AppState,
-    credentials: &SshCredentials,
-) -> Result<(Session, TcpStream), String> {
-    let resolved = resolve_credentials(state, credentials).await?;
-    tokio::task::spawn_blocking(move || connect_blocking(&resolved))
-        .await
-        .map_err(|e| format!("SSH connect task failed: {}", e))?
-}
-
+/// The kept command connection for `creds`, made if needed.
 pub(crate) async fn get_or_create_ssh_session(
     state: &AppState,
     credentials: &SshCredentials,
 ) -> Result<Arc<Mutex<crate::state::SshSessionState>>, String> {
     let key = credentials.session_key();
-
-    let existing = state.ssh_sessions.read().await.get(&key).cloned();
-    if let Some(s) = existing {
-        let alive = {
-            let lock = s.lock().await;
-            lock.session.authenticated() && lock.session.keepalive_send().is_ok()
-        };
-        if alive {
-            return Ok(s);
-        }
-        state.ssh_sessions.write().await.remove(&key);
+    if let Some(s) = state.ssh_sessions.read().await.get(&key).cloned() {
+        return Ok(s);
     }
-
-    let (session, tcp) = open_ssh2_session(state, credentials).await?;
-    let new_sess = Arc::new(Mutex::new(crate::state::SshSessionState {
-        session,
-        tcp,
-        history: Vec::new(),
-    }));
-    state.ssh_sessions.write().await.insert(key, new_sess.clone());
-    Ok(new_sess)
+    let provider = connect_ssh(state, credentials).await?;
+    let session = Arc::new(Mutex::new(crate::state::SshSessionState { provider, history: Vec::new() }));
+    state.ssh_sessions.write().await.insert(key, session.clone());
+    Ok(session)
 }
 
-/// Output of one remote command.
-struct ExecOutput {
-    stdout: String,
-    stderr: String,
-    exit_status: i32,
-}
-
-fn exec_blocking(session: &Session, command: &str) -> Result<ExecOutput, String> {
-    use std::io::Read;
-    session.set_blocking(true);
-    let mut channel = session
-        .channel_session()
-        .map_err(|e| format!("Failed to open SSH channel: {}", e))?;
-    channel
-        .exec(command)
-        .map_err(|e| format!("Failed to execute command: {}", e))?;
-
-    let mut stdout = Vec::new();
-    let _ = channel.read_to_end(&mut stdout);
-    let mut stderr = Vec::new();
-    let _ = channel.stderr().read_to_end(&mut stderr);
-    let _ = channel.wait_close();
-    Ok(ExecOutput {
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
-        exit_status: channel.exit_status().unwrap_or(-1),
-    })
-}
-
-/// Run `command` on the cached session for `credentials` in a blocking task.
+/// Run `command` on the kept connection for `credentials`; a connection that
+/// went away (network, server restart) is replaced once.
 async fn run_on_session(
     state: &AppState,
     credentials: &SshCredentials,
     command: String,
 ) -> Result<(Arc<Mutex<crate::state::SshSessionState>>, ExecOutput), String> {
-    let sess_arc = get_or_create_ssh_session(state, credentials).await?;
-    let worker = sess_arc.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let lock = worker.blocking_lock();
-        exec_blocking(&lock.session, &command)
-    })
-    .await
-    .map_err(|e| format!("SSH task failed: {}", e))?;
-
-    match result {
-        Ok(out) => Ok((sess_arc, out)),
-        Err(err) => {
-            // The channel could not be opened: the session is most likely dead.
-            state.ssh_sessions.write().await.remove(&credentials.session_key());
-            Err(err)
+    let mut last_err = String::new();
+    for _ in 0..2 {
+        let session = get_or_create_ssh_session(state, credentials).await?;
+        let result = {
+            let lock = session.lock().await;
+            lock.provider.exec(&command, None).await
+        };
+        match result {
+            Ok(Some(out)) => return Ok((session, out)),
+            Ok(None) => return Err("This server does not run commands".into()),
+            Err(e) => {
+                last_err = e.to_string();
+                state.ssh_sessions.write().await.remove(&credentials.session_key());
+            }
         }
     }
+    Err(format!("Could not run the command: {}", last_err))
 }
 
 #[tauri::command]

@@ -19,19 +19,16 @@ pub struct ActiveConnection {
 }
 
 pub struct SshSessionState {
-    pub session: ssh2::Session,
-    #[allow(dead_code)]
-    pub tcp: std::net::TcpStream,
+    /// An SSH-only connection (the file browser's SSH library).
+    pub provider: filepilot_core::provider::sftp::SftpProvider,
     pub history: Vec<String>,
 }
 
 pub struct SshPtySession {
-    #[allow(dead_code)]
-    pub session: ssh2::Session,
-    #[allow(dead_code)]
-    pub tcp: std::net::TcpStream,
-    pub channel: ssh2::Channel,
+    /// Typing, to the shell.
     pub input_tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+    /// New terminal sizes (columns, rows).
+    pub resize_tx: tokio::sync::mpsc::Sender<(u32, u32)>,
     pub cancel_tx: Option<tokio::sync::mpsc::Sender<()>>,
 }
 

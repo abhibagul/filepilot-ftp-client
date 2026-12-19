@@ -1,6 +1,14 @@
+//! The SSH terminal: an interactive shell on a server, on the same SSH
+//! library (russh) and connection settings as the file browser: the same
+//! key formats (OpenSSH, PEM, PuTTY .ppk), algorithms, host-key checks, jump
+//! hosts and proxies. (It used libssh2, which failed on some servers:
+//! "Unable to exchange encryption keys".)
+
 use crate::AppState;
 use crate::commands::ssh::SshCredentials;
 use crate::state::SshPtySession;
+use filepilot_core::provider::TransferProvider;
+use russh::ChannelMsg;
 use tauri::{AppHandle, Emitter, Manager, State};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
@@ -14,151 +22,81 @@ pub async fn start_ssh_pty_session(
     credentials: SshCredentials,
     cols: u32,
     rows: u32,
-    keepalive_secs: Option<u32>,
+    // SSH keepalives are sent every 30 s by the connection itself.
+    #[allow(unused_variables)] keepalive_secs: Option<u32>,
 ) -> Result<(), String> {
     info!("Starting SSH PTY session for tab {} targeting {}", tab_id, credentials.host);
 
-    // Reconnecting a tab: stop its previous reader loop first, or both would
-    // emit to the same event and the output would appear twice.
+    // Reconnecting a tab: stop its previous loop first, or both would emit
+    // to the same event and the output would appear twice.
     close_pty_entry(&state, &tab_id).await;
 
     let cols = if cols == 0 { 80 } else { cols };
     let rows = if rows == 0 { 24 } else { rows };
 
-    // A private, dedicated TCP socket and SSH session for this tab, so tabs
-    // never contend for one channel. Connecting runs off the async runtime.
-    let (sess, tcp) = crate::commands::ssh::open_ssh2_session(&state, &credentials).await?;
-
-    // Open channel session
-    let mut channel = sess.channel_session().map_err(|e| format!("Failed to open channel: {}", e))?;
-
-    // Request PTY
-    channel.request_pty("xterm-256color", None, Some((cols, rows, 0, 0)))
-        .map_err(|e| format!("Failed to request PTY: {}", e))?;
-
-    // Start shell
-    channel.shell().map_err(|e| format!("Failed to start shell: {}", e))?;
-
-    // SSH-level keepalive (an ignored protocol message), so idle shells are
-    // not dropped by NAT or the server without anything being typed into them.
-    let keepalive = keepalive_secs.unwrap_or(30);
-    if keepalive > 0 {
-        sess.set_keepalive(false, keepalive);
-    }
-    let keepalive_sess = sess.clone();
-
-    // Set underlying session to non-blocking mode to support single-threaded PTY loop
-    sess.set_blocking(false);
+    // A private connection for this tab, so tabs never contend for one channel.
+    let provider = crate::commands::ssh::connect_ssh(&state, &credentials).await?;
+    let mut channel = provider.open_shell(cols, rows).await.map_err(|e| e.to_string())?;
 
     let (input_tx, mut input_rx) = mpsc::channel::<Vec<u8>>(1024);
+    let (resize_tx, mut resize_rx) = mpsc::channel::<(u32, u32)>(16);
     let (cancel_tx, mut cancel_rx) = mpsc::channel::<()>(1);
 
-    // Spawn unified non-blocking reader/writer task
-    let app_handle_clone = app_handle.clone();
-    let tab_id_clone = tab_id.clone();
-    let mut channel_reader = channel.clone();
-    let mut channel_writer = channel.clone();
-    
-    tokio::task::spawn_blocking(move || {
-        use std::io::{Read, Write};
-        let mut buf = [0u8; 8192];
+    let app = app_handle.clone();
+    let tab = tab_id.clone();
+    tokio::spawn(async move {
+        let event = format!("ssh-stdout:{}", tab);
         loop {
-            let mut active = false;
-
-            // 1. Read from PTY channel
-            match channel_reader.read(&mut buf) {
-                Ok(0) => {
-                    info!("SSH PTY reader EOF for tab {}", tab_id_clone);
-                    break;
-                }
-                Ok(n) => {
-                    let packet = buf[..n].to_vec();
-                    let _ = app_handle_clone.emit(&format!("ssh-stdout:{}", tab_id_clone), packet);
-                    active = true;
-                }
-                Err(e) => {
-                    if e.kind() != std::io::ErrorKind::WouldBlock && e.kind() != std::io::ErrorKind::TimedOut {
-                        error!("SSH PTY reader error for tab {}: {}", tab_id_clone, e);
+            tokio::select! {
+                msg = channel.wait() => match msg {
+                    Some(ChannelMsg::Data { data }) => {
+                        let _ = app.emit(&event, data.to_vec());
+                    }
+                    Some(ChannelMsg::ExtendedData { data, .. }) => {
+                        let _ = app.emit(&event, data.to_vec());
+                    }
+                    Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                        info!("SSH PTY ended for tab {}", tab);
+                        break;
+                    }
+                    _ => {}
+                },
+                Some(input) = input_rx.recv() => {
+                    if let Err(e) = channel.data(&input[..]).await {
+                        error!("SSH PTY writer error for tab {}: {}", tab, e);
                         break;
                     }
                 }
-            }
-
-            // 2. Read from inputs and write to channel
-            while let Ok(data) = input_rx.try_recv() {
-                active = true;
-                let mut written = 0;
-                while written < data.len() {
-                    match channel_writer.write(&data[written..]) {
-                        Ok(n) => {
-                            written += n;
-                        }
-                        Err(e) => {
-                            if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut {
-                                std::thread::sleep(std::time::Duration::from_millis(5));
-                                continue;
-                            }
-                            error!("SSH PTY writer error for tab {}: {}", tab_id_clone, e);
-                            break;
-                        }
-                    }
+                Some((c, r)) = resize_rx.recv() => {
+                    let _ = channel.window_change(c, r, 0, 0).await;
                 }
-                let _ = channel_writer.flush();
-            }
-
-            // 3. Check cancellation
-            match cancel_rx.try_recv() {
-                Ok(_) | Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                    info!("SSH PTY loop exit for tab {}", tab_id_clone);
+                _ = cancel_rx.recv() => {
+                    info!("SSH PTY loop exit for tab {}", tab);
                     break;
                 }
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
-            }
-
-            // 4. Keepalive: sends only when due; errors (WouldBlock) are retried
-            //    on the next pass.
-            if keepalive > 0 {
-                let _ = keepalive_sess.keepalive_send();
-            }
-
-            // 5. Sleep if inactive to prevent CPU spinning
-            if !active {
-                std::thread::sleep(std::time::Duration::from_millis(15));
             }
         }
-        
-        let _ = channel_reader.close();
-        let _ = channel_reader.wait_close();
-        let _ = app_handle_clone.emit(&format!("ssh-closed:{}", tab_id_clone), ());
+        let _ = channel.close().await;
+        let mut provider = provider;
+        let _ = provider.disconnect().await;
+        let _ = app.emit(&format!("ssh-closed:{}", tab), ());
 
         // The shell ended on its own (exit, network loss): drop the session
         // unless the tab has already been reconnected with a new one.
         drop(input_rx); // marks this session's sender as closed
-        let handle = app_handle_clone.clone();
-        tauri::async_runtime::spawn(async move {
-            let state = handle.state::<AppState>();
-            let mut sessions = state.ssh_pty_sessions.write().await;
-            let finished = match sessions.get(&tab_id_clone) {
-                Some(s) => s.lock().await.input_tx.is_closed(),
-                None => false,
-            };
-            if finished {
-                sessions.remove(&tab_id_clone);
-            }
-        });
+        let state = app.state::<AppState>();
+        let mut sessions = state.ssh_pty_sessions.write().await;
+        let finished = match sessions.get(&tab) {
+            Some(s) => s.lock().await.input_tx.is_closed(),
+            None => false,
+        };
+        if finished {
+            sessions.remove(&tab);
+        }
     });
 
-    let pty_session = SshPtySession {
-        session: sess,
-        tcp,
-        channel,
-        input_tx,
-        cancel_tx: Some(cancel_tx),
-    };
-
-    let mut pty_sessions = state.ssh_pty_sessions.write().await;
-    pty_sessions.insert(tab_id, Arc::new(Mutex::new(pty_session)));
-
+    let pty_session = SshPtySession { input_tx, resize_tx, cancel_tx: Some(cancel_tx) };
+    state.ssh_pty_sessions.write().await.insert(tab_id, Arc::new(Mutex::new(pty_session)));
     Ok(())
 }
 
@@ -187,17 +125,12 @@ pub async fn resize_ssh_pty(
     rows: u32,
 ) -> Result<(), String> {
     let pty_sessions = state.ssh_pty_sessions.read().await;
-    if let Some(sess_arc) = pty_sessions.get(&tab_id) {
-        let lock = sess_arc.lock().await;
-        let mut ch = lock.channel.clone();
-        tokio::task::spawn_blocking(move || {
-            ch.request_pty_size(cols, rows, None, None)
-                .map_err(|e| format!("Failed to resize PTY: {}", e))
-        }).await
-          .map_err(|e| format!("Blocking task failed: {}", e))?
-    } else {
-        Err(format!("PTY session for tab {} not found", tab_id))
-    }
+    let sess_arc = pty_sessions.get(&tab_id).ok_or_else(|| format!("PTY session for tab {} not found", tab_id))?;
+    let lock = sess_arc.lock().await;
+    lock.resize_tx
+        .send((cols, rows))
+        .await
+        .map_err(|e| format!("Failed to resize PTY: {}", e))
 }
 
 #[tauri::command]
