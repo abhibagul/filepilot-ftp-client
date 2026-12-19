@@ -154,6 +154,7 @@ pub fn run() {
             commands::security_sync::export_encrypted_profiles,
             commands::security_sync::import_encrypted_profiles,
             commands::ssh::execute_ssh_command,
+            commands::ssh::sudo_move_into_place,
             commands::ssh::execute_ssh_terminal_command,
             commands::ssh::get_ssh_history,
             commands::ssh::clear_ssh_history,

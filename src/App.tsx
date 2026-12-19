@@ -18,6 +18,8 @@ import { SshKeySetupDialog } from './components/connection/SshKeySetupDialog';
 import { ConnectionTestDialog } from './components/layout/sidebar/ConnectionTestDialog';
 import { installProductionGuard } from './lib/productionGuard';
 import { restoreSession } from './lib/sessionRestore';
+import { watchRefusedUploads } from './lib/sudoUpload';
+import { SudoDialog } from './components/layout/SudoDialog';
 
 installProductionGuard();
 
@@ -46,6 +48,9 @@ export default function App() {
   const updateTransfer = useTransferStore((s) => s.updateTransfer);
   const setOnlineStatus = useTransferStore((s) => s.setOnlineStatus);
   const processOfflineQueue = useTransferStore((s) => s.processOfflineQueue);
+
+  // Uploads refused for lack of permission on an SSH server: offer to finish them with sudo.
+  useEffect(() => watchRefusedUploads(), []);
 
   useEffect(() => {
     // Initialize Plugin system
@@ -199,6 +204,7 @@ export default function App() {
     <>
       <AppShell />
       <CustomModalContainer />
+      <SudoDialog />
       <ConnectionTestDialog />
       <SshKeySetupDialog />
       <PasswordPromptDialog />
