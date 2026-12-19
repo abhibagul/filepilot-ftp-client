@@ -679,7 +679,7 @@ export function TerminalPanel() {
                     : line.type === 'error'
                     ? 'text-red-400 font-bold'
                     : line.type === 'success'
-                    ? 'text-[#00ff66] font-semibold'
+                    ? 'text-accent-green font-semibold'
                     : line.type === 'system'
                     ? 'text-brand-400 font-semibold opacity-85'
                     : themeStyles.text

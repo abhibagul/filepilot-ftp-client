@@ -198,13 +198,56 @@ body {
 }
 
 /* Amber warnings on light backgrounds: a darker amber (5:1). */
-:root:not([data-theme='dark']) :where(.text-amber-500, .text-amber-400, .text-yellow-500, .text-accent-amber) {
+:root:not([data-theme='dark']) :where(.text-\[\#facc15\], .text-amber-500, .text-amber-400, .text-amber-300, .text-yellow-500, .text-yellow-400, .text-accent-amber, .hover\:text-amber-400:hover) {
   color: #a14f00;
+}
+:root:not([data-theme='dark']) :where(.hover\:text-brand-400:hover, .hover\:text-\[\#00b857\]:hover, .group:hover .group-hover\:text-\[\#00b857\]) {
+  color: #006b30;
+}
+
+/* The light tints dark screens use, on light backgrounds: their deep shades
+   (4.5:1 or more on white and on the light panels). */
+:root:not([data-theme='dark']) :where(.text-red-300, .text-red-400, .hover\:text-red-400:hover) {
+  color: #b91c1c;
+}
+:root:not([data-theme='dark']) :where(.text-cyan-300, .text-cyan-400, .text-sky-400, .text-\[\#38bdf8\]) {
+  color: #0e7490;
+}
+:root:not([data-theme='dark']) :where(.text-teal-300, .text-teal-400) {
+  color: #0f766e;
+}
+:root:not([data-theme='dark']) :where(.text-green-300, .text-green-400, .text-emerald-300, .text-emerald-400) {
+  color: #047857;
+}
+:root:not([data-theme='dark']) :where(.text-blue-300, .text-blue-400, .text-indigo-300, .text-indigo-400) {
+  color: #4338ca;
+}
+:root:not([data-theme='dark']) :where(.text-violet-300, .text-violet-400, .text-purple-300, .text-purple-400) {
+  color: #6d28d9;
+}
+
+/* Dark red and amber panels: light tints instead. */
+:root:not([data-theme='dark']) :where(.bg-red-950\/40, .bg-red-950\/30, .hover\:bg-red-950\/40:hover, .hover\:bg-red-950\/30:hover) {
+  background-color: rgb(239 68 68 / 0.1);
+}
+:root:not([data-theme='dark']) :where(.border-red-900\/60) {
+  border-color: rgb(239 68 68 / 0.35);
+}
+:root:not([data-theme='dark']) :where(.border-amber-900\/35) {
+  border-color: rgb(217 119 6 / 0.35);
+}
+
+/* White text on hover over a light background (it vanished): the primary
+   text colour instead. Not on buttons that turn a strong colour on hover
+   (green, red), nor on dark overlays and terminals. */
+:root:not([data-theme='dark'])
+  .hover\:text-white:hover:not([class*='hover:bg-brand']):not([class*='hover:bg-red']):not([class*='hover:bg-[#c42b1c]']):not([class*='hover:bg-white']):not([class*='hover:bg-slate-8']):not([class*='hover:bg-slate-9']):not([class*='hover:bg-accent-red']) {
+  color: var(--color-text-primary);
 }
 
 /* Fixed greys from before the themes had their own: the theme's muted grey,
    which is readable on both. */
-:root:not([data-theme='dark']) :where(.text-slate-400, .text-slate-450, .text-slate-455),
+:root:not([data-theme='dark']) :where(.text-slate-400, .text-slate-450, .text-slate-455, .group:hover .group-hover\:text-slate-400),
 [data-theme='dark'] :where(.text-slate-500, .text-slate-550) {
   color: var(--color-text-muted);
 }
