@@ -45,15 +45,24 @@ export function dragSources(
 }
 
 /** How far the transfers on a tab's connections are: 0–100, or null when none run. */
-export function transferShare(tab: FileSystemTab, transfers: Iterable<TransferProgress>): { percent: number; count: number } | null {
+/** The transfers going on (or waiting) on a place's servers, running ones first. */
+export function placeTransfers(tab: FileSystemTab, transfers: Iterable<TransferProgress>): TransferProgress[] {
   const mine = new Set([tab.connectionId, tab.leftConnectionId].filter(Boolean));
-  if (mine.size === 0) return null;
-  let done = 0;
-  let total = 0;
-  let count = 0;
+  if (mine.size === 0) return [];
+  const list: TransferProgress[] = [];
   for (const t of transfers) {
     if (!t.connection_id || !mine.has(t.connection_id)) continue;
     if (t.status !== 'inprogress' && t.status !== 'queued') continue;
+    list.push(t);
+  }
+  return list.sort((a, b) => Number(b.status === 'inprogress') - Number(a.status === 'inprogress'));
+}
+
+export function transferShare(tab: FileSystemTab, transfers: Iterable<TransferProgress>): { percent: number; count: number } | null {
+  let done = 0;
+  let total = 0;
+  let count = 0;
+  for (const t of placeTransfers(tab, transfers)) {
     count++;
     done += t.transferred_bytes || 0;
     total += t.total_bytes || 0;

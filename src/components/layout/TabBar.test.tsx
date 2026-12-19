@@ -85,6 +85,9 @@ describe('the places bar', () => {
     expect(host.querySelector('[role="tablist"]')?.className).toMatch(/(^| )flex-1( |$)/);
     // The tab in front always keeps room for its name.
     expect(tabEl('This computer').className).toContain('min-w-[140px]');
+    // It is the pane headers' colour, and nothing runs under it: it flows into them.
+    expect(tabEl('This computer').className).toContain('bg-surface-2');
+    expect(host.querySelector('[data-region="Tabs"]')?.className).not.toContain('border-b');
   });
 
   it('a tool opens as a sheet over the place in front, which stays active', async () => {
@@ -142,14 +145,25 @@ describe('the places bar', () => {
     expect(migrateFolders).toHaveBeenLastCalledWith(null, 'C:\\Users\\me\\report.pdf', 'c1', '/var/www/report.pdf', false);
   });
 
-  it('hovering a place peeks into its folder without switching', async () => {
+  it('hovering a place shows what is going up or down on it, without switching', async () => {
     vi.useFakeTimers();
+    await act(async () =>
+      useTransferStore.setState({
+        transfers: new Map([
+          ['t1', { id: 't1', connection_id: 'c2', is_upload: true, source_path: 'C:\\Users\\me\\report.pdf', dest_path: '/backups/report.pdf', status: 'inprogress', transferred_bytes: 25, total_bytes: 100, speed_bps: 0 } as never],
+          ['t2', { id: 't2', connection_id: 'c2', is_upload: false, source_path: '/backups/old.zip', dest_path: 'C:\\Users\\me\\old.zip', status: 'queued', transferred_bytes: 0, speed_bps: 0 } as never],
+        ]),
+      }),
+    );
     await act(async () => tabEl('Backups').dispatchEvent(new PointerEvent('pointerover', { bubbles: true })));
-    await act(async () => tabEl('Backups').dispatchEvent(new PointerEvent('pointerenter', { bubbles: false })));
     await act(async () => void vi.advanceTimersByTime(500));
-    const peek = host.querySelector('[role="tooltip"]');
-    expect(peek?.textContent).toContain('/backups');
-    expect(peek?.textContent).toContain('old.zip');
+    const card = host.querySelector('[role="tooltip"]')!;
+    expect(card.textContent).toContain('/backups');
+    expect(card.textContent).toContain('report.pdf');
+    expect(card.textContent).toContain('25%');
+    expect(card.textContent).toContain('old.zip');
+    expect(card.textContent).toContain('Waiting');
+    expect(card.querySelector('[aria-label="Upload"]')).toBeTruthy();
     expect(useFileSystemStore.getState().activeTabId).toBe('pc');
   });
 

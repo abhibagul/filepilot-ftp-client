@@ -128,10 +128,10 @@ export function FileBrowser({
     >
       {/* Header */}
       <div className={`flex flex-wrap @lg:flex-nowrap items-center gap-1.5 px-2 py-1.5 border-b shrink-0 relative transition-colors duration-150 ${
-        isFocused ? 'bg-surface-2 border-brand-500/30' : 'bg-surface-2 border-border'
+        isFocused ? 'bg-surface-2 border-brand-500/60' : 'bg-surface-2 border-border'
       }`}>
-        {/* Glow top indicator stripe for focused pane */}
-        {isFocused && <div className="absolute top-0 left-0 right-0 h-0.5 bg-brand-500/70" />}
+        {/* The focused pane shows by its header's green bottom line: a line across the
+            top would cut the front tab off from the pane it runs into. */}
         <div className="flex items-center gap-1.5 shrink-0 relative">
           <button
             onClick={() => {

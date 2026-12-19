@@ -2,11 +2,13 @@
  * What a tab shows when hovered: a card with what it is and where it is.
  *
  * A place: which server (protocol, user, address), whether it is connected,
- * the folder in each pane, transfers on it, and (for a place behind) its
- * files. A tool: what kind it is, what it does and how it is doing.
+ * the folder in each pane, and the files going up or down on it. A tool: what kind it is, what it does and how it is doing.
  */
 import React from 'react';
-import { ArrowLeftRight, Folder, File as FileIcon, ShieldAlert } from 'lucide-react';
+import { ArrowDown, ArrowLeftRight, ArrowUp, ShieldAlert } from 'lucide-react';
+import type { TransferProgress } from '../../types/transfer';
+import { formatBytes, formatSpeed } from '../../lib/formatters';
+import { baseName } from '../../lib/places';
 import type { FileSystemTab } from '../../stores/fileSystemStore';
 import type { ConnectionProfile } from '../../types/connection';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -109,13 +111,15 @@ export interface PlaceCardProps {
   front: boolean;
   down: boolean;
   share: { percent: number; count: number } | null;
+  /** Its transfers going on or waiting, running ones first. */
+  transfers: TransferProgress[];
   /** Its Alt+number, if it has one. */
   number: number | null;
   left: number;
   top: number;
 }
 
-export function PlaceCard({ tab, title, icon, profile, production, accent, front, down, share, number, left, top }: PlaceCardProps) {
+export function PlaceCard({ tab, title, icon, profile, production, accent, front, down, share, transfers, number, left, top }: PlaceCardProps) {
   const sessions = useConnectionStore((s) => s.sessions);
   const profiles = useConnectionStore((s) => s.profiles);
   const remote = !!tab.connectionId || down;
@@ -138,8 +142,7 @@ export function PlaceCard({ tab, title, icon, profile, production, accent, front
   const serverFolder = tab.connectionId ? tab.remotePath || '/' : down ? tab.remotePath || '' : '';
   const leftWhere = tab.leftConnectionId ? nameOf(tab.leftConnectionId) : 'This computer';
 
-  const entries = (tab.connectionId ? tab.remoteEntries : tab.localEntries).filter((e) => e.path !== 'PARENT_DIR');
-  const shown = [...entries].sort((a, b) => Number(b.entry_type === 'directory') - Number(a.entry_type === 'directory')).slice(0, 6);
+  const shown = transfers.slice(0, 5);
 
   return (
     <Shell left={left} top={top}>
@@ -194,20 +197,13 @@ export function PlaceCard({ tab, title, icon, profile, production, accent, front
         </div>
       </div>
 
-      {/* A place behind: a look at its files without switching. */}
-      {!front && (
-        <div className="border-t border-border py-1">
-          {shown.length === 0 ? (
-            <p className="m-0 px-3.5 py-2 text-[11px] text-text-muted">{down ? 'Its files show once it reconnects.' : 'Not listed yet: open it once to see its files here.'}</p>
-          ) : (
-            shown.map((e) => (
-              <div key={e.path} className="h-6 flex items-center gap-2 px-3.5 text-[11.5px] text-text-primary">
-                {e.entry_type === 'directory' ? <Folder size={12} className="text-brand-500 shrink-0" /> : <FileIcon size={12} className="text-text-muted shrink-0" />}
-                <span className="truncate">{e.name}</span>
-              </div>
-            ))
-          )}
-          {entries.length > shown.length && <div className="px-3.5 pt-0.5 pb-1 text-[11px] text-text-muted">and {entries.length - shown.length} more</div>}
+      {/* What is going up or down on it now. */}
+      {shown.length > 0 && (
+        <div className="border-t border-border py-1.5">
+          {shown.map((t) => (
+            <TransferRow key={t.id} t={t} />
+          ))}
+          {transfers.length > shown.length && <div className="px-3.5 pt-0.5 text-[11px] text-text-muted">and {transfers.length - shown.length} more</div>}
         </div>
       )}
 
@@ -226,6 +222,33 @@ export function PlaceCard({ tab, title, icon, profile, production, accent, front
         )}
       </Footer>
     </Shell>
+  );
+}
+
+function TransferRow({ t }: { t: TransferProgress }) {
+  const total = t.total_bytes ?? 0;
+  const percent = total > 0 ? Math.min(100, Math.round((t.transferred_bytes / total) * 100)) : 0;
+  const waiting = t.status === 'queued';
+  const Arrow = t.is_upload ? ArrowUp : ArrowDown;
+  return (
+    <div className="px-3.5 py-1">
+      <div className="flex items-center gap-2 text-[11.5px]">
+        <Arrow size={12} className={`shrink-0 ${waiting ? 'text-text-muted' : 'text-brand-500'}`} aria-label={t.is_upload ? 'Upload' : 'Download'} />
+        <span className="flex-1 min-w-0 truncate text-text-primary">{baseName(t.is_upload ? t.source_path : t.dest_path) || baseName(t.source_path)}</span>
+        <span className="shrink-0 text-[11px] text-text-muted tabular-nums">{waiting ? 'Waiting' : `${percent}%`}</span>
+      </div>
+      <div className="mt-1 ml-5 flex items-center gap-2">
+        <span className="flex-1 h-1 rounded-full bg-border overflow-hidden">
+          <span className="block h-full bg-brand-500 transition-[width] duration-300" style={{ width: `${waiting ? 0 : Math.max(2, percent)}%` }} />
+        </span>
+        {!waiting && (
+          <span className="shrink-0 text-[10.5px] text-text-muted tabular-nums">
+            {total > 0 ? `${formatBytes(t.transferred_bytes)} of ${formatBytes(total)}` : formatBytes(t.transferred_bytes)}
+            {t.speed_bps > 0 ? ` · ${formatSpeed(t.speed_bps)}` : ''}
+          </span>
+        )}
+      </div>
+    </div>
   );
 }
 

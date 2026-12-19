@@ -42,7 +42,7 @@ import { useWorkflowStore } from '../../stores/workflowStore';
 import { useToastStore } from '../../stores/toastStore';
 import { useRestoreStore, resumePending } from '../../lib/sessionRestore';
 import { isProduction, labelColor } from '../../lib/connectionMeta';
-import { cycle, isPlace, placeForNumber, touch, transferShare } from '../../lib/places';
+import { cycle, isPlace, placeForNumber, placeTransfers, touch, transferShare } from '../../lib/places';
 import { canDropOnPlace, dropOnPlace } from '../../lib/placesDrop';
 import { ContextMenu, type MenuItem } from './sidebar/ContextMenu';
 import { tabActions } from './tabMenu';
@@ -468,6 +468,7 @@ export const TabBar: React.FC = () => {
         front={tab.id === activeTabId && !sheetTabId}
         down={isDown(tab)}
         share={transferShare(tab, transfers.values())}
+        transfers={placeTransfers(tab, transfers.values())}
         number={index < 8 ? index + 1 : index === places.length - 1 ? 9 : null}
         left={at.left}
         top={at.top}
@@ -488,18 +489,20 @@ export const TabBar: React.FC = () => {
   return (
     <div
       data-region="Tabs"
-      className="relative flex items-end bg-tabbar border-b border-border h-10 select-none w-full shrink-0 px-3 gap-1"
+      className="relative flex items-end bg-tabbar h-10 select-none w-full shrink-0 px-3 gap-1"
       onDoubleClick={(e) => {
         if (e.target === e.currentTarget || e.target === scrollRef.current) addTab();
       }}
     >
+      {/* The strip's bottom line, under the tabs: the front tab covers it, running on into the pane below */}
+      <span aria-hidden className="absolute inset-x-0 bottom-0 h-px bg-border" />
       <div
         ref={scrollRef}
         role="tablist"
         aria-label="Open tabs"
         // Takes the whole row: tabs that size themselves by their own width
         // (to drop their titles when narrow) have no width of their own to give it.
-        className="flex-1 flex items-end h-full min-w-0 overflow-x-auto overflow-y-hidden scrollbar-none pl-2"
+        className="relative flex-1 flex items-end h-full min-w-0 overflow-x-auto overflow-y-hidden scrollbar-none pl-2"
         style={{ gap: GAP }}
         onWheel={(e) => {
           if (scrollRef.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) scrollRef.current.scrollLeft += e.deltaY;
@@ -554,7 +557,8 @@ export const TabBar: React.FC = () => {
               }}
               className={`@container group relative flex items-center h-[33px] shrink basis-[190px] ${isFront ? 'min-w-[140px]' : 'min-w-[46px]'} max-w-[220px] rounded-t-[10px] text-xs cursor-default ${
                 raised
-                  ? 'bg-surface-1 text-text-primary font-semibold'
+                  ? // The pane headers' colour, so the tab runs on into them.
+                    'bg-surface-2 text-text-primary font-semibold'
                   : isFront
                     ? 'bg-surface-1/60 text-text-primary font-semibold'
                     : 'text-text-secondary hover:bg-surface-1/45 hover:text-text-primary'
@@ -565,8 +569,8 @@ export const TabBar: React.FC = () => {
               {/* The front tab's curved feet, flowing into the pane */}
               {raised && (
                 <>
-                  <span aria-hidden className="absolute bottom-0 -left-[10px] w-[10px] h-[10px] [background:radial-gradient(circle_at_0_0,transparent_9.5px,var(--color-surface-1)_10px)]" />
-                  <span aria-hidden className="absolute bottom-0 -right-[10px] w-[10px] h-[10px] [background:radial-gradient(circle_at_100%_0,transparent_9.5px,var(--color-surface-1)_10px)]" />
+                  <span aria-hidden className="absolute bottom-0 -left-[10px] w-[10px] h-[10px] [background:radial-gradient(circle_at_0_0,transparent_9.5px,var(--color-surface-2)_10px)]" />
+                  <span aria-hidden className="absolute bottom-0 -right-[10px] w-[10px] h-[10px] [background:radial-gradient(circle_at_100%_0,transparent_9.5px,var(--color-surface-2)_10px)]" />
                 </>
               )}
               {divider && <span aria-hidden className="absolute -right-[2px] top-[9px] bottom-[9px] w-px bg-border-hover group-hover:opacity-0" />}
@@ -598,7 +602,7 @@ export const TabBar: React.FC = () => {
                   {(connected || down) && (
                     <span
                       aria-hidden
-                      className={`absolute -right-[3px] -bottom-[2px] w-[7px] h-[7px] rounded-full ring-2 ${raised ? 'ring-surface-1' : 'ring-tabbar'} ${down ? 'bg-text-muted' : 'bg-brand-500'}`}
+                      className={`absolute -right-[3px] -bottom-[2px] w-[7px] h-[7px] rounded-full ring-2 ${raised ? 'ring-surface-2' : 'ring-tabbar'} ${down ? 'bg-text-muted' : 'bg-brand-500'}`}
                     />
                   )}
                 </span>
