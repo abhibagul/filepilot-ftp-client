@@ -12,6 +12,7 @@ pub mod ssh;
 pub mod sudo;
 pub mod server;
 pub mod links;
+pub mod dragout;
 pub mod ssh_pty;
 pub mod crypto;
 pub mod sync;

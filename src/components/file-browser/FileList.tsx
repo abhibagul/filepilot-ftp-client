@@ -19,6 +19,7 @@ import { useIdNames } from '../../lib/idNames';
 import { patternMatcher } from '../../lib/pattern';
 import { openTerminalHere } from '../../lib/terminalHere';
 import { openChanged } from './ChangedDialog';
+import { prepareDragOut } from '../../lib/dragOut';
 import { compareBy, type SortColumn } from './columns';
 import type { MenuItem } from '../layout/sidebar/ContextMenu';
 
@@ -141,6 +142,11 @@ export function FileList({
   // Selection when a Ctrl+drag started: the rectangle adds to it, and rows it
   // leaves again drop out.
   const marqueeBaseRef = useRef<Set<string>>(new Set());
+
+  // Server files can be dragged out to Explorer: get the local address ready.
+  useEffect(() => {
+    if (paneConnId && paneConnId !== 'local') prepareDragOut();
+  }, [paneConnId]);
 
   // A new listing invalidates the shift-click anchor.
   useEffect(() => {

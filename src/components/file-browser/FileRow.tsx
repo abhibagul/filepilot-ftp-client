@@ -41,6 +41,7 @@ import { DiffViewerModal } from './DiffViewerModal';
 import { openTerminalHere } from '../../lib/terminalHere';
 import { createLink } from '../../lib/links';
 import { downloadPacked } from '../../lib/packedDownload';
+import { dragOutValue } from '../../lib/dragOut';
 import { openChanged } from './ChangedDialog';
 import { cellText, DEFAULT_COLUMNS, type IdNames } from './columns';
 import type { ShownColumn } from '../../lib/viewPrefs';
@@ -261,6 +262,11 @@ export function FileRow({
     if (isLocalFs && entry.entry_type === 'file') {
       const fileUrl = `file:///${entry.path.replace(/\\/g, '/')}`;
       e.dataTransfer.setData('DownloadURL', `application/octet-stream:${entry.name}:${fileUrl}`);
+    }
+    // A server file dropped on Explorer or the desktop downloads there (Windows).
+    if (!isLocalFs && entry.entry_type === 'file' && connectionId) {
+      const value = dragOutValue(connectionId, entry.path, entry.name);
+      if (value) e.dataTransfer.setData('DownloadURL', value);
     }
 
     // Create a visual Windows-style drag image

@@ -58,6 +58,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::new())
+        .manage(commands::dragout::DragOut::default())
         .manage(commands::links::LaunchLink(std::sync::Mutex::new(commands::links::link_in(std::env::args().skip(1)))))
         .invoke_handler(tauri::generate_handler![
             // Connection commands
@@ -183,6 +184,8 @@ pub fn run() {
             commands::server::cleanup_pack,
             commands::server::unpack_packed,
             commands::links::take_launch_link,
+            commands::dragout::drag_out_port,
+            commands::dragout::drag_out_register,
             commands::links::link_handler_status,
             commands::links::set_link_handler,
             commands::ssh::execute_ssh_terminal_command,
