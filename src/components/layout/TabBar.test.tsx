@@ -75,9 +75,11 @@ describe('the places bar', () => {
     vi.useRealTimers();
   });
 
-  it('shows places first, then tools after a divider, with their names', () => {
+  it('shows every tab in one strip, in order, with their names', () => {
     const titles = Array.from(host.querySelectorAll('[role="tab"]')).map((t) => t.textContent);
-    expect(titles).toEqual(['This computer', 'Shop', 'Backups', 'Nightly backup']);
+    expect(titles).toEqual(['This computer', 'Nightly backup', 'Shop', 'Backups']);
+    // Tools are tabs like the others: same shape.
+    expect(tabEl('Nightly backup').className).toContain('rounded-t-[10px]');
     // The production server says so.
     expect(host.querySelector('[aria-label="Production server"]')).toBeTruthy();
     // The strip takes the row: tabs sized by their own width have none to give it,
@@ -99,13 +101,15 @@ describe('the places bar', () => {
     expect(useFileSystemStore.getState().tabs.some((t) => t.id === 'wf')).toBe(false);
   });
 
-  it('Alt+1…9 go to places, and holding Alt shows their numbers', async () => {
+  it('Alt+1…9 go to tabs, and holding Alt shows their numbers', async () => {
     vi.useFakeTimers();
     await key('keydown', { key: 'Alt', altKey: true });
     await act(async () => void vi.advanceTimersByTime(400));
     expect(text()).toContain('1');
-    expect(host.querySelectorAll('.bg-text-primary').length).toBe(3);
+    expect(host.querySelectorAll('.bg-text-primary').length).toBe(4);
     await key('keydown', { key: '2', code: 'Digit2', altKey: true });
+    expect(useFileSystemStore.getState().activeTabId).toBe('wf');
+    await key('keydown', { key: '3', code: 'Digit3', altKey: true });
     expect(useFileSystemStore.getState().activeTabId).toBe('shop');
     await key('keydown', { key: '9', code: 'Digit9', altKey: true });
     expect(useFileSystemStore.getState().activeTabId).toBe('s3');

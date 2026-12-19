@@ -1,17 +1,18 @@
 /**
- * The places bar: the tab strip. Places (this computer, servers) come first,
- * as curved tabs with their state on them (connected, dropped, production,
- * transfers); tools (workflows, plugin pages, guides) follow, after a divider,
- * as compact chips; each opens as its own page, like any tab.
+ * The places bar: the tab strip. Every tab (this computer, servers, workflows,
+ * plugin pages, guides) is a curved tab, in the order they were opened or
+ * dragged to; servers show their state on them (connected, dropped,
+ * production, transfers), workflows show when they run.
  *
  * One click or one key for everything:
  * - a click switches; on a dropped server it also reconnects;
- * - Alt+1…9 go to a place (hold Alt to see the numbers; Ctrl+1 and Ctrl+2
+ * - Alt+1…9 go to a tab (hold Alt to see the numbers; Ctrl+1 and Ctrl+2
  *   stay the left and right file lists), Ctrl+Tab back to the last tab (keep
  *   Ctrl down and press Tab again to go further back);
  * - hovering a tab shows a card: for a place, its server, state and folders
  *   (and the files of one behind); for a tool, what it is and how it is doing;
- * - files dropped on a place are copied there; holding them over it opens it;
+ * - files dropped on a server or this computer are copied there; holding
+ *   them over it opens it;
  * - Alt+click shows a place in the other pane of the tab in front.
  */
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -93,14 +94,12 @@ export const TabBar: React.FC = () => {
   const [peek, setPeek] = useState<{ id: string; left: number; top: number } | null>(null);
   const [dropOver, setDropOver] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const placeRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const tabRefs = useRef<(HTMLDivElement | null)[]>([]);
   const focusRefs = useRef<Record<string, HTMLElement | null>>({});
   const peekTimer = useRef<number | undefined>(undefined);
   const peekClosedAt = useRef(0);
   const dwellTimer = useRef<number | undefined>(undefined);
 
-  const places = tabs.filter(isPlace);
-  const tools = tabs.filter((t) => !isPlace(t));
   const front = activeTabId;
 
   const profileOf = (tab: FileSystemTab) => {
@@ -159,9 +158,9 @@ export const TabBar: React.FC = () => {
       // Any other key: Alt was not held for the numbers.
       window.clearTimeout(hintTimer);
       const fs = useFileSystemStore.getState();
-      // Alt+1…9: a place (8 is the eighth, 9 the last).
+      // Alt+1…9: a tab (8 is the eighth, 9 the last).
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code)) {
-        const target = placeForNumber(fs.tabs.filter(isPlace), Number(e.code.slice(5)));
+        const target = placeForNumber(fs.tabs, Number(e.code.slice(5)));
         if (target) {
           e.preventDefault();
           fs.setActiveTabId(target.id);
@@ -181,7 +180,7 @@ export const TabBar: React.FC = () => {
         return;
       }
       if (typingTarget(e.target)) return;
-      const order = [...fs.tabs.filter(isPlace), ...fs.tabs.filter((t) => !isPlace(t))];
+      const order = fs.tabs;
       const i = order.findIndex((t) => t.id === fs.activeTabId);
       if (key === 't' && !e.shiftKey) {
         e.preventDefault();
@@ -223,7 +222,7 @@ export const TabBar: React.FC = () => {
     };
   }, []);
 
-  // ── Dragging places to reorder them ───────────────────────────────────
+  // ── Dragging tabs to reorder them ─────────────────────────────────────
 
   const onPointerDown = (e: React.PointerEvent, index: number, tab: FileSystemTab) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
@@ -231,7 +230,7 @@ export const TabBar: React.FC = () => {
     setPeek(null);
     if (e.altKey) return; // Alt+click: see onClick
     select(tab);
-    const rects = placeRefs.current.slice(0, places.length).map((el) => {
+    const rects = tabRefs.current.slice(0, tabs.length).map((el) => {
       const r = el?.getBoundingClientRect();
       return { left: r?.left ?? 0, width: r?.width ?? 0 };
     });
@@ -264,12 +263,7 @@ export const TabBar: React.FC = () => {
   };
 
   const endDrag = () => {
-    if (drag?.active && drag.over !== drag.index) {
-      // Places move among places: to the store position of the place they land on.
-      const from = tabs.findIndex((t) => t.id === places[drag.index].id);
-      const to = tabs.findIndex((t) => t.id === places[drag.over].id);
-      reorderTabs(from, to);
-    }
+    if (drag?.active && drag.over !== drag.index) reorderTabs(drag.index, drag.over);
     setDrag(null);
   };
 
@@ -309,12 +303,11 @@ export const TabBar: React.FC = () => {
     e.stopPropagation();
     setPeek(null);
     const others = tabs.filter((t) => t.id !== tab.id).map((t) => t.id);
-    const group = isPlace(tab) ? places : tools;
+    const group = tabs;
     const gi = group.findIndex((t) => t.id === tab.id);
     const right = group.slice(gi + 1).map((t) => t.id);
     const moveTo = (to: number) => {
-      if (to < 0 || to >= group.length) return;
-      reorderTabs(tabs.findIndex((t) => t.id === tab.id), tabs.findIndex((t) => t.id === group[to].id));
+      if (to >= 0 && to < group.length) reorderTabs(gi, to);
     };
     const own = tabActions(tab, profileOf(tab));
     setMenu({
@@ -412,7 +405,7 @@ export const TabBar: React.FC = () => {
   };
 
   const tabKeys = (e: React.KeyboardEvent, tab: FileSystemTab) => {
-    const order = [...places, ...tools];
+    const order = tabs;
     const i = order.findIndex((t) => t.id === tab.id);
     let to = -1;
     if (e.key === 'ArrowRight') to = (i + 1) % order.length;
@@ -452,10 +445,12 @@ export const TabBar: React.FC = () => {
     );
 
   const peekTab = peek ? tabs.find((t) => t.id === peek.id) : undefined;
+  /** A tab's Alt+number: 1…8, and 9 for the last. */
+  const numberOf = (index: number) => (index < 8 ? index + 1 : index === tabs.length - 1 ? 9 : null);
 
   const placeCard = (tab: FileSystemTab, at: { left: number; top: number }) => {
     const profile = profileOf(tab);
-    const index = places.findIndex((t) => t.id === tab.id);
+    const index = tabs.findIndex((t) => t.id === tab.id);
     return (
       <PlaceCard
         tab={tab}
@@ -468,7 +463,7 @@ export const TabBar: React.FC = () => {
         down={isDown(tab)}
         share={transferShare(tab, transfers.values())}
         transfers={placeTransfers(tab, transfers.values())}
-        number={index < 8 ? index + 1 : index === places.length - 1 ? 9 : null}
+        number={numberOf(index)}
         left={at.left}
         top={at.top}
       />
@@ -507,27 +502,30 @@ export const TabBar: React.FC = () => {
           if (scrollRef.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) scrollRef.current.scrollLeft += e.deltaY;
         }}
       >
-        {/* Places */}
-        {places.map((tab, index) => {
+        {tabs.map((tab, index) => {
+          const place = isPlace(tab);
           const isFront = tab.id === activeTabId;
-          const raised = isFront;
-          const profile = profileOf(tab);
+          const profile = place ? profileOf(tab) : undefined;
           const prod = isProduction(profile);
           // A colour label shows on the icon (production has its own red and shield).
           const label = prod ? undefined : labelColor(profile);
           const down = isDown(tab);
-          const connected = !down && !!(tab.connectionId ?? tab.leftConnectionId);
-          const share = transferShare(tab, transfers.values());
+          const connected = place && !down && !!(tab.connectionId ?? tab.leftConnectionId);
+          const running = tab.type === 'workflow-editor' && !!tab.workflowId && !!live[tab.workflowId];
+          const share = place ? transferShare(tab, transfers.values()) : null;
           const title = titleOf(tab);
-          const next = places[index + 1];
+          const next = tabs[index + 1];
           const divider = !isFront && next && next.id !== activeTabId;
           const dragging = drag?.active && drag.index === index;
-          const number = index < 8 ? index + 1 : index === places.length - 1 ? 9 : null;
+          const number = numberOf(index);
+          // The front tab takes the colour of what is under it, so it runs on into it:
+          // the pane headers for files, the page for a workflow or plugin page.
+          const under = place ? 'var(--color-surface-2)' : 'var(--color-surface-0)';
           return (
             <div
               key={tab.id}
               ref={(el) => {
-                placeRefs.current[index] = el;
+                tabRefs.current[index] = el;
               }}
               role="presentation"
               onPointerDown={(e) => onPointerDown(e, index, tab)}
@@ -537,7 +535,7 @@ export const TabBar: React.FC = () => {
               onPointerEnter={(e) => startPeek(e, tab)}
               onPointerLeave={endPeek}
               onClick={(e) => {
-                if (e.altKey) void showInOtherPane(tab);
+                if (e.altKey && place) void showInOtherPane(tab);
               }}
               onAuxClick={(e) => {
                 if (e.button === 1 && tabs.length > 1) {
@@ -546,30 +544,28 @@ export const TabBar: React.FC = () => {
                 }
               }}
               onContextMenu={(e) => openMenu(e, tab)}
-              onDragOver={(e) => onDragOver(e, tab)}
-              onDragLeave={onDragLeave}
-              onDrop={(e) => onDrop(e, tab)}
+              // Files can be dropped on places, not on tools.
+              onDragOver={place ? (e) => onDragOver(e, tab) : undefined}
+              onDragLeave={place ? onDragLeave : undefined}
+              onDrop={place ? (e) => onDrop(e, tab) : undefined}
               style={{
                 transform: shiftFor(index) ? `translateX(${shiftFor(index)}px)` : undefined,
                 transition: dragging ? 'none' : 'transform 150ms ease',
-                zIndex: dragging ? 20 : raised ? 10 : undefined,
+                zIndex: dragging ? 20 : isFront ? 10 : undefined,
               }}
               className={`@container group relative flex items-center h-[33px] shrink basis-[190px] ${isFront ? 'min-w-[140px]' : 'min-w-[46px]'} max-w-[220px] rounded-t-[10px] text-xs cursor-default ${
-                raised
-                  ? // The pane headers' colour, so the tab runs on into them.
-                    'bg-surface-2 text-text-primary font-semibold'
-                  : isFront
-                    ? 'bg-surface-1/60 text-text-primary font-semibold'
-                    : 'text-text-secondary hover:bg-surface-1/45 hover:text-text-primary'
+                isFront
+                  ? `${place ? 'bg-surface-2' : 'bg-surface-0'} text-text-primary font-semibold`
+                  : 'text-text-secondary hover:bg-surface-1/45 hover:text-text-primary'
               } ${dropOver === tab.id ? '!bg-brand-500/15 outline outline-2 outline-dashed outline-brand-500 -outline-offset-2' : ''} ${
                 dragging ? 'shadow-lg ring-1 ring-brand-500/40 !bg-surface-1' : ''
               }`}
             >
               {/* The front tab's curved feet, flowing into the pane */}
-              {raised && (
+              {isFront && (
                 <>
-                  <span aria-hidden className="absolute bottom-0 -left-[10px] w-[10px] h-[10px] [background:radial-gradient(circle_at_0_0,transparent_9.5px,var(--color-surface-2)_10px)]" />
-                  <span aria-hidden className="absolute bottom-0 -right-[10px] w-[10px] h-[10px] [background:radial-gradient(circle_at_100%_0,transparent_9.5px,var(--color-surface-2)_10px)]" />
+                  <span aria-hidden className="absolute bottom-0 -left-[10px] w-[10px] h-[10px]" style={{ background: `radial-gradient(circle at 0 0, transparent 9.5px, ${under} 10px)` }} />
+                  <span aria-hidden className="absolute bottom-0 -right-[10px] w-[10px] h-[10px]" style={{ background: `radial-gradient(circle at 100% 0, transparent 9.5px, ${under} 10px)` }} />
                 </>
               )}
               {divider && <span aria-hidden className="absolute -right-[2px] top-[9px] bottom-[9px] w-px bg-border-hover group-hover:opacity-0" />}
@@ -585,7 +581,12 @@ export const TabBar: React.FC = () => {
                 role="tab"
                 aria-selected={isFront}
                 aria-keyshortcuts={number ? `Alt+${number} Delete Control+W` : 'Delete Control+W'}
-                aria-description={[down ? 'Disconnected' : connected ? 'Connected' : null, share ? `Transferring, ${share.percent}%` : null, prod ? 'Production' : null]
+                aria-description={[
+                  down ? 'Disconnected' : connected ? 'Connected' : null,
+                  share ? `Transferring, ${share.percent}%` : null,
+                  prod ? 'Production' : null,
+                  running ? 'Running' : null,
+                ]
                   .filter(Boolean)
                   .join(', ') || undefined}
                 tabIndex={isFront ? 0 : -1}
@@ -598,10 +599,12 @@ export const TabBar: React.FC = () => {
                   style={label ? { color: label } : undefined}
                 >
                   {iconOf(tab)}
-                  {(connected || down) && (
+                  {(connected || down || running) && (
                     <span
                       aria-hidden
-                      className={`absolute -right-[3px] -bottom-[2px] w-[7px] h-[7px] rounded-full ring-2 ${raised ? 'ring-surface-2' : 'ring-tabbar'} ${down ? 'bg-text-muted' : 'bg-brand-500'}`}
+                      className={`absolute -right-[3px] -bottom-[2px] w-[7px] h-[7px] rounded-full ring-2 ${isFront ? (place ? 'ring-surface-2' : 'ring-surface-0') : 'ring-tabbar'} ${
+                        running ? 'bg-violet-400 animate-pulse' : down ? 'bg-text-muted' : 'bg-brand-500'
+                      }`}
                     />
                   )}
                 </span>
@@ -609,61 +612,12 @@ export const TabBar: React.FC = () => {
                 {prod && <ShieldAlert size={11} className="shrink-0 text-accent-red @max-[110px]:hidden" aria-label="Production server" />}
                 {down && <RotateCcw size={11} className="shrink-0 text-text-muted @max-[110px]:hidden" aria-label="Disconnected: click to reconnect" />}
               </div>
-              {closeButton(tab, raised, title)}
+              {closeButton(tab, isFront, title)}
               {share && (
                 <span aria-hidden className="absolute left-3 right-3 bottom-[3px] h-[2px] rounded-full bg-border overflow-hidden">
                   <span className="block h-full bg-brand-500 transition-[width] duration-300" style={{ width: `${Math.max(4, share.percent)}%` }} />
                 </span>
               )}
-            </div>
-          );
-        })}
-
-        {/* Tools: compact chips after a divider; each opens as its own page */}
-        {tools.length > 0 && <span aria-hidden className="self-center shrink-0 w-px h-5 bg-border-hover mx-2" />}
-        {tools.map((tab) => {
-          const isFront = tab.id === front;
-          const running = tab.type === 'workflow-editor' && !!tab.workflowId && !!live[tab.workflowId];
-          return (
-            <div
-              key={tab.id}
-              role="presentation"
-              onPointerEnter={(e) => startPeek(e, tab)}
-              onPointerLeave={endPeek}
-              onPointerDown={(e) => {
-                window.clearTimeout(peekTimer.current);
-                if (e.button === 0 && !(e.target as HTMLElement).closest('button')) select(tab);
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1 && tabs.length > 1) {
-                  e.preventDefault();
-                  closeTab(tab.id);
-                }
-              }}
-              onContextMenu={(e) => openMenu(e, tab)}
-              className={`@container group self-center shrink basis-[160px] min-w-[34px] max-w-[180px] h-7 mb-[3px] flex items-center rounded-full text-[11.5px] cursor-default border ${
-                isFront
-                  ? 'bg-surface-1 border-brand-500/60 text-text-primary font-semibold'
-                  : 'bg-surface-2/70 border-transparent text-text-secondary hover:text-text-primary hover:bg-surface-2'
-              }`}
-            >
-              <div
-                ref={(el) => {
-                  focusRefs.current[tab.id] = el;
-                }}
-                role="tab"
-                aria-selected={isFront}
-                tabIndex={isFront ? 0 : -1}
-                onKeyDown={(e) => tabKeys(e, tab)}
-                className="flex-1 min-w-0 h-full flex items-center gap-1.5 pl-2.5 pr-0.5"
-              >
-                <span className={`relative inline-flex ${isFront ? 'text-brand-500' : 'text-text-muted'}`}>
-                  {iconOf(tab, 12)}
-                  {running && <span aria-hidden className="absolute -right-[3px] -bottom-[2px] w-[7px] h-[7px] rounded-full bg-violet-400 ring-2 ring-tabbar animate-pulse" />}
-                </span>
-                <span className="flex-1 truncate leading-none @max-[70px]:hidden">{tab.title}</span>
-              </div>
-              {closeButton(tab, false, tab.title)}
             </div>
           );
         })}

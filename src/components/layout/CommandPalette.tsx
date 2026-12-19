@@ -512,19 +512,18 @@ export function CommandPalette() {
     const fs = useFileSystemStore.getState();
     const { sessions, profiles } = useConnectionStore.getState();
     const pending = useRestoreStore.getState().pending;
-    const placeList = fs.tabs.filter(isPlace);
-    return [...placeList, ...fs.tabs.filter((t) => !isPlace(t))]
+    return fs.tabs
       .filter((t) => t.id !== fs.activeTabId)
       .map((t) => {
         const conn = t.connectionId ?? t.leftConnectionId;
         const profileId = conn ? sessions[conn]?.profileId : null;
         const name = (profileId && profiles.find((pr) => pr.id === profileId)?.name) || (isPlace(t) && !conn && !pending[t.id] ? 'This computer' : t.title);
-        const n = placeList.indexOf(t);
+        const n = fs.tabs.indexOf(t);
         return {
           id: `open-tab-${t.id}`,
           name: `Go to ${name}`,
           category: 'Open tabs',
-          shortcut: n >= 0 && n < 8 ? `Alt+${n + 1}` : undefined,
+          shortcut: n < 8 ? `Alt+${n + 1}` : n === fs.tabs.length - 1 ? 'Alt+9' : undefined,
           icon: isPlace(t) ? (conn ? Server : HardDrive) : WorkflowIcon,
           action: () => {
             fs.setActiveTabId(t.id);
