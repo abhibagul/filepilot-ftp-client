@@ -9,6 +9,7 @@ import { useToastStore } from '../stores/toastStore';
 import type { RemoteEntry } from '../types/file';
 import { AlertTriangle, X, File, ArrowRight, GitCompare } from 'lucide-react';
 import { DiffViewerModal } from '../components/file-browser/DiffViewerModal';
+import { downloadNames } from '../lib/winname';
 import * as api from '../lib/tauri-api';
 import { formatBytes } from '../lib/formatters';
 import { guardProduction } from '../lib/productionGuard';
@@ -62,6 +63,24 @@ export function DualPaneView() {
       const destConn = isUpload ? rightConnectionId : leftConnectionId;
       const list = replacing.slice(0, 5).map((f) => `• ${f.name}`).join('\n') + (replacing.length > 5 ? `\n…and ${replacing.length - 5} more` : '');
       if (!(await guardProduction(destConn, 'overwrite', `Replace ${replacing.length} existing file${replacing.length !== 1 ? 's' : ''}:\n${list}`))) return;
+    }
+
+    // Downloads to this computer: names it cannot hold (a:b.txt, CON) or that
+    // differ only in case get a name that works, and the user is told.
+    if (!isUpload && !leftConnectionId) {
+      const onWindows = navigator.userAgent.includes('Windows');
+      const caseInsensitive = onWindows || navigator.userAgent.includes('Mac');
+      const wanted = files.map((f) => f.renameDestName || f.name);
+      const got = downloadNames(wanted, useFileSystemStore.getState().localEntries.map((e) => e.name), onWindows, caseInsensitive);
+      const changed = wanted.flatMap((w, i) => (w !== got[i] ? [`${w} → ${got[i]}`] : []));
+      if (changed.length) {
+        files = files.map((f, i) => (wanted[i] === got[i] ? f : { ...f, renameDestName: got[i] }));
+        useToastStore.getState().addToast(
+          `Saved under a name this computer allows: ${changed.slice(0, 3).join(', ')}${changed.length > 3 ? ` and ${changed.length - 3} more` : ''}.`,
+          'info',
+          8000
+        );
+      }
     }
 
     // Destination paths: the right pane is always remote; the left pane is

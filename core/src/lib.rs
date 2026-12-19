@@ -12,3 +12,4 @@ pub mod provider;
 pub mod saved;
 pub mod sshkeys;
 pub mod transfer;
+pub mod winname;

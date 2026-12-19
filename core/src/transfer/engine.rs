@@ -183,6 +183,9 @@ pub struct DirReport {
     pub server_side_copy: bool,
     /// Files and folders left out by the exclude patterns.
     pub excluded: usize,
+    /// `(source path, name used here)` for files this computer could not
+    /// hold under their own name (see [`crate::winname`]).
+    pub renamed: Vec<(String, String)>,
 }
 
 impl DirReport {
@@ -212,6 +215,11 @@ impl DirReport {
         }
         if !self.links_skipped.is_empty() {
             parts.push(format!("{} link(s) to folders not followed", self.links_skipped.len()));
+        }
+        if let Some((from, to)) = self.renamed.first() {
+            let old = from.rsplit(['/', '\\']).next().unwrap_or(from);
+            let more = if self.renamed.len() > 1 { format!(" and {} more", self.renamed.len() - 1) } else { String::new() };
+            parts.push(format!("saved under a name this computer allows: {} as {}{}", old, to, more));
         }
         if parts.is_empty() { None } else { Some(parts.join("; ")) }
     }
@@ -265,6 +273,8 @@ struct TreeScan {
     /// Source folder the scan started from (for relative paths).
     root: String,
     excluded: usize,
+    /// `(source path, new name)` of entries saved under another name.
+    renamed: Vec<(String, String)>,
 }
 
 fn is_cancelled(controller: Option<&TransferController>) -> bool {
@@ -732,6 +742,10 @@ impl TransferEngine {
             };
 
             let entries = source.list_dir(&source_path).await?;
+            // Downloads: names this computer cannot hold, or that differ
+            // only in case from another one here, get a name that works.
+            let to_this_computer = dest.protocol() == Protocol::Local;
+            let mut names = crate::winname::FolderNames::default();
             for entry in entries {
                 // Never copy our own temporary files.
                 if entry.name.ends_with(".filepilot-partial") || entry.name.ends_with(".filepilot-parallel") {
@@ -741,10 +755,11 @@ impl TransferEngine {
                 if name.is_empty() || name == "." || name == ".." {
                     continue;
                 }
-                let mut relative_name = name.clone();
-                if dest.protocol() == Protocol::Local && cfg!(target_os = "windows") {
-                    relative_name = sanitize_filename_for_windows(&relative_name);
-                }
+                let relative_name = if to_this_computer {
+                    names.name_for(&name, crate::winname::STRICT_CHARS, crate::winname::CASE_INSENSITIVE)
+                } else {
+                    name.clone()
+                };
 
                 let next_source = format!("{}/{}", source_path.trim_end_matches(['/', '\\']), name);
                 let next_dest = format!("{}/{}", dest_path.trim_end_matches(['/', '\\']), relative_name);
@@ -775,6 +790,9 @@ impl TransferEngine {
                     t => (t, entry.size, entry.modified),
                 };
 
+                if relative_name != name {
+                    out.renamed.push((next_source.clone(), relative_name.clone()));
+                }
                 if kind == EntryType::Directory {
                     self.collect_tree(source, dest, next_source, next_dest, with_dest, dry_run, out, controller, depth + 1)
                         .await?;
@@ -945,6 +963,7 @@ impl TransferEngine {
             files_total: scan.files.len(),
             excluded: scan.excluded,
             links_skipped: scan.links_skipped.clone(),
+            renamed: scan.renamed.clone(),
             ..Default::default()
         };
 
@@ -1435,59 +1454,6 @@ impl TransferEngine {
     }
 }
 
-fn sanitize_filename_for_windows(name: &str) -> String {
-    // 1. Replace invalid characters with '_'
-    let mut sanitized = name.chars().map(|c| {
-        match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            c if c.is_control() => '_',
-            c => c
-        }
-    }).collect::<String>();
-
-    // 2. Trim trailing spaces and periods
-    while sanitized.ends_with(' ') || sanitized.ends_with('.') {
-        sanitized.pop();
-    }
-
-    // 3. Fallback for empty strings
-    if sanitized.is_empty() {
-        sanitized = "unnamed_file".to_string();
-    }
-
-    // 4. Handle reserved device names
-    let upper = sanitized.to_uppercase();
-    let is_reserved = match upper.as_str() {
-        "CON" | "PRN" | "AUX" | "NUL" => true,
-        other => {
-            if other.len() == 4 && (other.starts_with("COM") || other.starts_with("LPT")) {
-                let last = other.chars().nth(3).unwrap();
-                last.is_ascii_digit()
-            } else if let Some(dot_idx) = other.find('.') {
-                let base = &other[..dot_idx];
-                match base {
-                    "CON" | "PRN" | "AUX" | "NUL" => true,
-                    b => {
-                        if b.len() == 4 && (b.starts_with("COM") || b.starts_with("LPT")) {
-                            let last = b.chars().nth(3).unwrap();
-                            last.is_ascii_digit()
-                        } else {
-                            false
-                        }
-                    }
-                }
-            } else {
-                false
-            }
-        }
-    };
-
-    if is_reserved {
-        sanitized = format!("_{}", sanitized);
-    }
-
-    sanitized
-}
 
 #[cfg(test)]
 mod tests {
