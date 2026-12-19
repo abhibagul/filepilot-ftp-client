@@ -140,8 +140,8 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
 
 /**
  * Every resize divider looks the same: quiet until the pointer is on it, then
- * green (and green while it is dragged, even off it).
+ * a see-through green (a little stronger while it is dragged, even off it).
  */
 export function resizerClass(dragging: boolean): string {
-  return `transition-colors duration-100 ${dragging ? 'bg-brand-500 border-brand-500' : 'bg-surface-2 border-border hover:bg-brand-500 hover:border-brand-500'}`;
+  return `transition-colors duration-100 ${dragging ? 'bg-brand-500/55 border-brand-500/40' : 'bg-surface-2 border-border hover:bg-brand-500/40 hover:border-brand-500/30'}`;
 }

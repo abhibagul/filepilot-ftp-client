@@ -394,7 +394,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
             title="Drag to resize (double-click: default width)"
             // Green on hover, while dragged, and when reached by keyboard (as every divider).
             className={`absolute top-0 -right-[3px] w-[5px] h-full z-10 cursor-col-resize focus:outline-none transition-colors duration-100 ${
-              resizing ? 'bg-brand-500' : 'hover:bg-brand-500 focus-visible:bg-brand-500'
+              resizing ? 'bg-brand-500/55' : 'hover:bg-brand-500/40 focus-visible:bg-brand-500/40'
             }`}
           />
           <div className="flex items-center gap-1 h-10 px-3 border-b border-border shrink-0">
