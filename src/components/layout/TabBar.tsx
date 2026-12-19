@@ -576,25 +576,27 @@ export const TabBar: React.FC = () => {
               }}
               className={`@container group relative flex items-center h-[33px] shrink basis-[190px] ${isFront ? 'min-w-[140px]' : 'min-w-[46px]'} max-w-[220px] rounded-t-[10px] text-xs cursor-default ${
                 isFront
-                  ? // Its outline (with the strip's bottom line) keeps it clear when its page is as dark as the strip.
-                    `border border-border font-semibold text-text-primary ${page.apart ? '' : 'border-b-0'}`
+                  ? `font-semibold text-text-primary ${page.apart ? 'border border-border' : ''}`
                   : 'text-text-secondary hover:bg-surface-1/45 hover:text-text-primary'
               } ${dropOver === tab.id ? '!bg-brand-500/15 outline outline-2 outline-dashed outline-brand-500 -outline-offset-2' : ''} ${
                 dragging ? 'shadow-lg ring-1 ring-brand-500/40 !bg-surface-1' : ''
               }`}
             >
-              {/* The front tab's curved feet, flowing into the page; the outline curves with them into the strip's line */}
+              {/* The front tab's outline and curved feet: its sides stop where the feet begin, and the
+                  outline curves with the feet into the strip's line, flowing into the page. The outline
+                  keeps it clear when its page is as dark as the strip. */}
               {isFront && !dragging && !page.apart && (
                 <>
+                  <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 bottom-[11px] rounded-t-[10px] border border-b-0 border-border" />
                   <span
                     aria-hidden
-                    className="absolute bottom-0 -left-[11px] w-[10px] h-[10px]"
-                    style={{ background: 'radial-gradient(circle at 0 0, transparent 9.5px, var(--color-border) 9.5px, var(--color-border) 10.5px, var(--tab-bg) 10.5px)' }}
+                    className="pointer-events-none absolute bottom-0 -left-[10px] w-[11px] h-[11px]"
+                    style={{ background: 'radial-gradient(circle at 0 0, transparent 10px, var(--color-border) 10px, var(--color-border) 11px, var(--tab-bg) 11px)' }}
                   />
                   <span
                     aria-hidden
-                    className="absolute bottom-0 -right-[11px] w-[10px] h-[10px]"
-                    style={{ background: 'radial-gradient(circle at 100% 0, transparent 9.5px, var(--color-border) 9.5px, var(--color-border) 10.5px, var(--tab-bg) 10.5px)' }}
+                    className="pointer-events-none absolute bottom-0 -right-[10px] w-[11px] h-[11px]"
+                    style={{ background: 'radial-gradient(circle at 100% 0, transparent 10px, var(--color-border) 10px, var(--color-border) 11px, var(--tab-bg) 11px)' }}
                   />
                 </>
               )}

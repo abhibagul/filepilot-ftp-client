@@ -617,7 +617,8 @@ export function FileRow({
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
         onContextMenu={handleContextMenu}
-        className={`draggable-row flex items-center gap-2 px-3 py-1.5 cursor-pointer transition-all duration-75 group select-none
+        // One height for every row (the list is virtual: a taller row would run into the next).
+        className={`draggable-row flex items-center gap-2 px-3 h-8 whitespace-nowrap cursor-pointer transition-all duration-75 group select-none
                     ${isSelected
                       ? 'bg-brand-600/15 border-l-2 border-brand-500'
                       : compareClass
@@ -654,22 +655,22 @@ export function FileRow({
         </div>
 
         {/* Size */}
-        <div className="w-20 text-right shrink-0">
+        <div className="w-20 text-right shrink-0 truncate">
           <span className="text-[11px] text-text-muted">
             {entry.entry_type === 'file' ? formatBytes(entry.size) : '—'}
           </span>
         </div>
 
         {/* Modified */}
-        <div className="w-32 text-right shrink-0 hidden lg:block">
-          <span className="text-[11px] text-text-muted">
+        <div className="w-36 text-right shrink-0 hidden lg:block truncate" title={formatDate(entry.modified)}>
+          <span className="text-[11px] text-text-muted tabular-nums">
             {formatDate(entry.modified)}
           </span>
         </div>
 
         {/* Permissions (not shown for the local disk on Windows) */}
         {!(isLocalFs && navigator.userAgent.includes('Windows')) && (
-          <div className="w-20 text-right shrink-0 hidden xl:block">
+          <div className="w-20 text-right shrink-0 hidden xl:block truncate">
             <span className="text-[11px] text-text-muted font-mono">
               {entry.permissions || '—'}
             </span>

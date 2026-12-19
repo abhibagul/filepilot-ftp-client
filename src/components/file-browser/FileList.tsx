@@ -757,7 +757,7 @@ export function FileList({
           type="button"
           onClick={() => handleHeaderClick('modified')}
           aria-label={sortLabel('modified', 'Modified')}
-          className="w-32 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden lg:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors bg-transparent border-none p-0"
+          className="w-36 text-right text-[11px] font-semibold text-text-muted uppercase tracking-wider shrink-0 hidden lg:flex items-center justify-end hover:text-text-primary cursor-pointer transition-colors bg-transparent border-none p-0"
         >
           Modified {renderSortArrow('modified')}
         </button>
