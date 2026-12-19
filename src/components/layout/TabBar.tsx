@@ -78,6 +78,25 @@ function typingTarget(t: EventTarget | null): boolean {
   return (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || !!el.closest('.monaco-editor, .xterm'));
 }
 
+/**
+ * The colour right under a tab's page top, so the front tab is that colour and
+ * runs on into it: the file panes' headers, the workflow editor's header, the
+ * page of a plugin or guide (a plugin's panel draws on white).
+ */
+export function pageColor(tab: FileSystemTab): { bg: string; fg?: string } {
+  switch (tab.type ?? 'file-browser') {
+    case 'file-browser':
+      return { bg: 'var(--color-surface-2)' };
+    case 'workflow-editor':
+    case 'macro-editor':
+      return { bg: 'var(--color-surface-1)' };
+    case 'plugin-panel':
+      return { bg: '#ffffff', fg: '#0f172a' };
+    default:
+      return { bg: 'var(--color-surface-0)' };
+  }
+}
+
 // Order of use, for Ctrl+Tab: kept across renders, the front tab first.
 let mru: string[] = [];
 
@@ -518,9 +537,7 @@ export const TabBar: React.FC = () => {
           const divider = !isFront && next && next.id !== activeTabId;
           const dragging = drag?.active && drag.index === index;
           const number = numberOf(index);
-          // The front tab takes the colour of what is under it, so it runs on into it:
-          // the pane headers for files, the page for a workflow or plugin page.
-          const under = place ? 'var(--color-surface-2)' : 'var(--color-surface-0)';
+          const page = pageColor(tab);
           return (
             <div
               key={tab.id}
@@ -552,20 +569,30 @@ export const TabBar: React.FC = () => {
                 transform: shiftFor(index) ? `translateX(${shiftFor(index)}px)` : undefined,
                 transition: dragging ? 'none' : 'transform 150ms ease',
                 zIndex: dragging ? 20 : isFront ? 10 : undefined,
+                ...(isFront && !dragging ? ({ '--tab-bg': page.bg, background: page.bg, color: page.fg } as React.CSSProperties) : {}),
               }}
               className={`@container group relative flex items-center h-[33px] shrink basis-[190px] ${isFront ? 'min-w-[140px]' : 'min-w-[46px]'} max-w-[220px] rounded-t-[10px] text-xs cursor-default ${
                 isFront
-                  ? `${place ? 'bg-surface-2' : 'bg-surface-0'} text-text-primary font-semibold`
+                  ? // Its outline (with the strip's bottom line) keeps it clear when its page is as dark as the strip.
+                    `border border-b-0 border-border font-semibold ${page.fg ? '' : 'text-text-primary'}`
                   : 'text-text-secondary hover:bg-surface-1/45 hover:text-text-primary'
               } ${dropOver === tab.id ? '!bg-brand-500/15 outline outline-2 outline-dashed outline-brand-500 -outline-offset-2' : ''} ${
                 dragging ? 'shadow-lg ring-1 ring-brand-500/40 !bg-surface-1' : ''
               }`}
             >
-              {/* The front tab's curved feet, flowing into the pane */}
-              {isFront && (
+              {/* The front tab's curved feet, flowing into the page; the outline curves with them into the strip's line */}
+              {isFront && !dragging && (
                 <>
-                  <span aria-hidden className="absolute bottom-0 -left-[10px] w-[10px] h-[10px]" style={{ background: `radial-gradient(circle at 0 0, transparent 9.5px, ${under} 10px)` }} />
-                  <span aria-hidden className="absolute bottom-0 -right-[10px] w-[10px] h-[10px]" style={{ background: `radial-gradient(circle at 100% 0, transparent 9.5px, ${under} 10px)` }} />
+                  <span
+                    aria-hidden
+                    className="absolute bottom-0 -left-[11px] w-[10px] h-[10px]"
+                    style={{ background: 'radial-gradient(circle at 0 0, transparent 9.5px, var(--color-border) 9.5px, var(--color-border) 10.5px, var(--tab-bg) 10.5px)' }}
+                  />
+                  <span
+                    aria-hidden
+                    className="absolute bottom-0 -right-[11px] w-[10px] h-[10px]"
+                    style={{ background: 'radial-gradient(circle at 100% 0, transparent 9.5px, var(--color-border) 9.5px, var(--color-border) 10.5px, var(--tab-bg) 10.5px)' }}
+                  />
                 </>
               )}
               {divider && <span aria-hidden className="absolute -right-[2px] top-[9px] bottom-[9px] w-px bg-border-hover group-hover:opacity-0" />}
@@ -602,7 +629,7 @@ export const TabBar: React.FC = () => {
                   {(connected || down || running) && (
                     <span
                       aria-hidden
-                      className={`absolute -right-[3px] -bottom-[2px] w-[7px] h-[7px] rounded-full ring-2 ${isFront ? (place ? 'ring-surface-2' : 'ring-surface-0') : 'ring-tabbar'} ${
+                      className={`absolute -right-[3px] -bottom-[2px] w-[7px] h-[7px] rounded-full ring-2 ${isFront ? 'ring-[var(--tab-bg)]' : 'ring-tabbar'} ${
                         running ? 'bg-violet-400 animate-pulse' : down ? 'bg-text-muted' : 'bg-brand-500'
                       }`}
                     />

@@ -87,8 +87,8 @@ describe('the places bar', () => {
     expect(host.querySelector('[role="tablist"]')?.className).toMatch(/(^| )flex-1( |$)/);
     // The tab in front always keeps room for its name.
     expect(tabEl('This computer').className).toContain('min-w-[140px]');
-    // It is the pane headers' colour, and nothing runs under it: it flows into them.
-    expect(tabEl('This computer').className).toContain('bg-surface-2');
+    // It is the colour of what is under it, and nothing runs under it: it flows into it.
+    expect(tabEl('This computer').style.background).toBe('var(--color-surface-2)');
     expect(host.querySelector('[data-region="Tabs"]')?.className).not.toContain('border-b');
   });
 
@@ -210,5 +210,16 @@ describe('the places bar', () => {
     await act(async () => useRestoreStore.setState({ pending: { s3: { profileId: 'p-s3', path: '/backups' } } }));
     await act(async () => tabEl('Backups').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })));
     expect(resumePending).toHaveBeenCalledWith('s3');
+  });
+});
+
+describe('the front tab matches the page under it', () => {
+  it('takes each page’s own colour', async () => {
+    const { pageColor } = await import('./TabBar');
+    const t = (type?: FileSystemTab['type']) => ({ ...place('x'), type });
+    expect(pageColor(t()).bg).toBe('var(--color-surface-2)');
+    expect(pageColor(t('workflow-editor')).bg).toBe('var(--color-surface-1)');
+    expect(pageColor(t('plugin-details')).bg).toBe('var(--color-surface-0)');
+    expect(pageColor(t('plugin-panel'))).toEqual({ bg: '#ffffff', fg: '#0f172a' });
   });
 });
