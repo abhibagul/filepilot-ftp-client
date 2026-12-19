@@ -1,0 +1,163 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
+const migrateFolders = vi.fn(async () => 'transfer-1');
+vi.mock('../../lib/tauri-api', async (orig) => ({
+  ...(await orig<object>()),
+  migrateFolders: (...a: unknown[]) => migrateFolders(...(a as [])),
+  listLocalDirectory: vi.fn(async () => ({ entries: [] })),
+  listDirectory: vi.fn(async () => ({ entries: [] })),
+}));
+const resumePending = vi.fn(async (_tabId: string) => {});
+vi.mock('../../lib/sessionRestore', async (orig) => ({ ...(await orig<object>()), resumePending: (id: string) => resumePending(id) }));
+const confirm = vi.fn(async () => true);
+
+import { TabBar } from './TabBar';
+import { useFileSystemStore, type FileSystemTab } from '../../stores/fileSystemStore';
+import { useConnectionStore } from '../../stores/connectionStore';
+import { useTransferStore } from '../../stores/transferStore';
+import { useModalStore } from '../../stores/modalStore';
+import { useRestoreStore } from '../../lib/sessionRestore';
+
+const base = { localEntries: [], remoteEntries: [], localLoading: false, remoteLoading: false, localError: null, remoteError: null, selectedLocalPaths: new Set<string>(), selectedRemotePaths: new Set<string>(), activePane: 'local' as const, localGitStatuses: {} };
+const place = (id: string, extra: Partial<FileSystemTab> = {}): FileSystemTab => ({ id, title: id, connectionId: null, leftConnectionId: null, localPath: 'C:\\Users\\me', remotePath: '/', ...base, ...extra });
+const tool = (id: string, extra: Partial<FileSystemTab>): FileSystemTab => ({ ...place(id), localPath: '', remotePath: '', ...extra });
+
+let root: Root;
+let host: HTMLDivElement;
+const text = () => host.textContent ?? '';
+const tabEl = (name: string) =>
+  Array.from(host.querySelectorAll('[role="presentation"]')).find((el) => el.textContent?.includes(name)) as HTMLElement;
+const key = (type: 'keydown' | 'keyup', init: KeyboardEventInit) => act(async () => void window.dispatchEvent(new KeyboardEvent(type, { bubbles: true, ...init })));
+
+function setTabs(tabs: FileSystemTab[], active: string) {
+  const front = tabs.find((t) => t.id === active)!;
+  useFileSystemStore.setState({ tabs, activeTabId: active, sheetTabId: null, ...front });
+}
+
+describe('the places bar', () => {
+  beforeEach(async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    migrateFolders.mockClear();
+    resumePending.mockClear();
+    confirm.mockClear();
+    useModalStore.setState({ confirm } as never);
+    useConnectionStore.setState({
+      profiles: [
+        { id: 'p-prod', name: 'Shop', protocol: 'sftp', host: 'shop', options: { ui_production: 'true' }, tags: [] },
+        { id: 'p-s3', name: 'Backups', protocol: 's3', host: 's3', options: {}, tags: [] },
+      ] as never,
+      sessions: { c1: { profileId: 'p-prod', info: { host: 'shop' } }, c2: { profileId: 'p-s3', info: { host: 's3' } } } as never,
+    });
+    useTransferStore.setState({ transfers: new Map() });
+    useRestoreStore.setState({ pending: {} });
+    setTabs(
+      [
+        place('pc'),
+        tool('wf', { title: 'Nightly backup', type: 'workflow-editor', workflowId: 'w1' }),
+        place('shop', { connectionId: 'c1', remotePath: '/var/www', activePane: 'remote' }),
+        place('s3', { connectionId: 'c2', remotePath: '/backups', remoteEntries: [{ name: 'old.zip', path: '/backups/old.zip', entry_type: 'file' } as never] }),
+      ],
+      'pc',
+    );
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root.render(<TabBar />));
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.useRealTimers();
+  });
+
+  it('shows places first, then tools after a divider, with their names', () => {
+    const titles = Array.from(host.querySelectorAll('[role="tab"]')).map((t) => t.textContent);
+    expect(titles).toEqual(['This computer', 'Shop', 'Backups', 'Nightly backup']);
+    // The production server says so.
+    expect(host.querySelector('[aria-label="Production server"]')).toBeTruthy();
+  });
+
+  it('a tool opens as a sheet over the place in front, which stays active', async () => {
+    await act(async () => tabEl('Nightly backup').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })));
+    const fs = useFileSystemStore.getState();
+    expect(fs.activeTabId).toBe('pc');
+    expect(fs.sheetTabId).toBe('wf');
+    // A place closes the sheet.
+    await act(async () => tabEl('Shop').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })));
+    expect(useFileSystemStore.getState()).toMatchObject({ activeTabId: 'shop', sheetTabId: null });
+  });
+
+  it('Alt+1…9 go to places, and holding Alt shows their numbers', async () => {
+    vi.useFakeTimers();
+    await key('keydown', { key: 'Alt', altKey: true });
+    await act(async () => void vi.advanceTimersByTime(400));
+    expect(text()).toContain('1');
+    expect(host.querySelectorAll('.bg-text-primary').length).toBe(3);
+    await key('keydown', { key: '2', code: 'Digit2', altKey: true });
+    expect(useFileSystemStore.getState().activeTabId).toBe('shop');
+    await key('keydown', { key: '9', code: 'Digit9', altKey: true });
+    expect(useFileSystemStore.getState().activeTabId).toBe('s3');
+    await key('keyup', { key: 'Alt' });
+    expect(host.querySelectorAll('.bg-text-primary').length).toBe(0);
+  });
+
+  it('Ctrl+Tab goes back to the last tab; held, further back', async () => {
+    const fs = () => useFileSystemStore.getState();
+    await act(async () => fs().setActiveTabId('shop'));
+    await act(async () => fs().setActiveTabId('s3'));
+    await key('keydown', { key: 'Tab', ctrlKey: true });
+    expect(fs().activeTabId).toBe('shop');
+    await key('keydown', { key: 'Tab', ctrlKey: true });
+    expect(fs().activeTabId).toBe('pc');
+    await key('keyup', { key: 'Control' });
+    // Released: the last one is now the one before.
+    await key('keydown', { key: 'Tab', ctrlKey: true });
+    expect(fs().activeTabId).toBe('s3');
+    await key('keyup', { key: 'Control' });
+  });
+
+  it('files dropped on a place are copied into its folder; production asks first', async () => {
+    const drop = async (name: string) => {
+      const dt = { types: ['application/json'], files: [], items: [], getData: () => JSON.stringify({ pane: 'local', entry: { name: 'report.pdf', path: 'C:\\Users\\me\\report.pdf', entry_type: 'file' } }) };
+      const ev = new Event('drop', { bubbles: true }) as unknown as DragEvent;
+      Object.defineProperty(ev, 'dataTransfer', { value: dt });
+      await act(async () => void tabEl(name).dispatchEvent(ev));
+      await act(async () => new Promise((r) => setTimeout(r, 0)));
+    };
+    await drop('Backups');
+    expect(migrateFolders).toHaveBeenCalledWith(null, 'C:\\Users\\me\\report.pdf', 'c2', '/backups/report.pdf', false);
+    expect(confirm).not.toHaveBeenCalled();
+    await drop('Shop');
+    expect(confirm).toHaveBeenCalled();
+    expect(migrateFolders).toHaveBeenLastCalledWith(null, 'C:\\Users\\me\\report.pdf', 'c1', '/var/www/report.pdf', false);
+  });
+
+  it('hovering a place peeks into its folder without switching', async () => {
+    vi.useFakeTimers();
+    await act(async () => tabEl('Backups').dispatchEvent(new PointerEvent('pointerover', { bubbles: true })));
+    await act(async () => tabEl('Backups').dispatchEvent(new PointerEvent('pointerenter', { bubbles: false })));
+    await act(async () => void vi.advanceTimersByTime(500));
+    const peek = host.querySelector('[role="tooltip"]');
+    expect(peek?.textContent).toContain('/backups');
+    expect(peek?.textContent).toContain('old.zip');
+    expect(useFileSystemStore.getState().activeTabId).toBe('pc');
+  });
+
+  it('shows transfers on the place they run on', async () => {
+    await act(async () =>
+      useTransferStore.setState({ transfers: new Map([['t', { id: 't', connection_id: 'c2', status: 'inprogress', transferred_bytes: 40, total_bytes: 100 } as never]]) }),
+    );
+    expect(tabEl('Backups').querySelector('[role="tab"]')?.getAttribute('aria-description')).toContain('Transferring, 40%');
+  });
+
+  it('a dropped server reconnects when clicked', async () => {
+    await act(async () => useRestoreStore.setState({ pending: { s3: { profileId: 'p-s3', path: '/backups' } } }));
+    await act(async () => tabEl('Backups').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })));
+    expect(resumePending).toHaveBeenCalledWith('s3');
+  });
+});

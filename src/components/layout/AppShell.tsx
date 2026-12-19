@@ -13,7 +13,9 @@ import { useSecurityStore } from '../../stores/securityStore';
 import { SettingsModal } from './SettingsModal';
 import { ShortcutsModal } from './ShortcutsModal';
 import { SearchModal } from '../file-browser/SearchModal';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useFileSystemStore, isToolTab, type FileSystemTab } from '../../stores/fileSystemStore';
+import { Workflow as WorkflowIcon, BookOpen, LayoutPanelLeft, Puzzle } from 'lucide-react';
+import { ToolSheet } from './ToolSheet';
 import { useConnectionStore } from '../../stores/connectionStore';
 import type { ConnectionProfile } from '../../types/connection';
 import { toggleDevtools } from '../../lib/tauri-api';
@@ -69,6 +71,33 @@ if (typeof window !== 'undefined') {
   };
 }
 
+/** The content of a tool tab (workflow, plugin page, guide, …). */
+function toolPane(tab: FileSystemTab) {
+  switch (tab.type) {
+    case 'macro-editor':
+      return <MacroEditorTabPane key={tab.id} tab={tab} />;
+    case 'macro-docs':
+      return <MacroDocsTabPane key={tab.id} />;
+    case 'plugin-panel':
+      return <PluginPanelTabPane key={tab.id} tab={tab} />;
+    case 'plugin-details':
+      return <PluginDetailsTabPane key={tab.id} pluginId={tab.pluginId ?? ''} />;
+    case 'plugin-docs':
+      return <PluginDocsTabPane key={tab.id} />;
+    case 'ssh-macro-editor':
+      return <SshMacroEditorTabPane key={tab.id} tab={tab} />;
+    case 'workflow-editor':
+      return <WorkflowEditorTabPane key={tab.id} tab={tab} />;
+    default:
+      return null;
+  }
+}
+
+function toolIcon(tab: FileSystemTab) {
+  const Icon = tab.type === 'workflow-editor' ? WorkflowIcon : tab.type === 'plugin-docs' || tab.type === 'macro-docs' ? BookOpen : tab.type === 'plugin-panel' ? LayoutPanelLeft : Puzzle;
+  return <Icon size={13} />;
+}
+
 export function AppShell() {
   const theme = useThemeStore((s) => s.theme);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
@@ -118,6 +147,11 @@ export function AppShell() {
   // File system store bindings for keybindings
   const activePane = useFileSystemStore((s) => s.activePane);
   const activeTab = useFileSystemStore((s) => s.tabs.find(t => t.id === s.activeTabId));
+  const sheetTab = useFileSystemStore((s) => (s.sheetTabId ? s.tabs.find((t) => t.id === s.sheetTabId) : undefined));
+  const placeName = useConnectionStore((s) => {
+    const pid = activeTab?.connectionId ? s.sessions[activeTab.connectionId]?.profileId : null;
+    return (pid && s.profiles.find((p) => p.id === pid)?.name) || (activeTab?.connectionId ? activeTab.title : 'This computer');
+  });
   const refreshLocal = useFileSystemStore((s) => s.refreshLocal);
   const refreshRemote = useFileSystemStore((s) => s.refreshRemote);
   const activeConnection = useConnectionStore((s) => s.activeConnection);
@@ -331,28 +365,9 @@ export function AppShell() {
           {/* TabBar: sits directly at the top inside the sheet */}
           <TabBar />
           {(() => {
-            if (activeTab?.type === 'macro-editor') {
-              return <MacroEditorTabPane key={activeTab.id} tab={activeTab} />;
-            }
-            if (activeTab?.type === 'macro-docs') {
-              return <MacroDocsTabPane key={activeTab.id} />;
-            }
-            if (activeTab?.type === 'plugin-panel') {
-              return <PluginPanelTabPane key={activeTab.id} tab={activeTab} />;
-            }
-            if (activeTab?.type === 'plugin-details') {
-              return <PluginDetailsTabPane key={activeTab.id} pluginId={activeTab.pluginId ?? ''} />;
-            }
-            if (activeTab?.type === 'plugin-docs') {
-              return <PluginDocsTabPane key={activeTab.id} />;
-            }
-            if (activeTab?.type === 'ssh-macro-editor') {
-              return <SshMacroEditorTabPane key={activeTab.id} tab={activeTab} />;
-            }
-            if (activeTab?.type === 'workflow-editor') {
-              return <WorkflowEditorTabPane key={activeTab.id} tab={activeTab} />;
-            }
-            return (() => {
+            // A tool: full size when nothing else is in front (old sessions), else a sheet.
+            if (activeTab && isToolTab(activeTab)) return toolPane(activeTab);
+            const files = (() => {
               const showBottom = showMessageLog || showTransferPanel;
               if (showBottom && bottomExpanded) {
                 // The bottom panel keeps its own height (remembered); the
@@ -375,6 +390,19 @@ export function AppShell() {
               }
               return <DualPaneView />;
             })();
+            return (
+              <div className="relative flex-1 flex flex-col min-h-0">
+                {/* Under a sheet the files can't be reached by keys or clicks */}
+                <div inert={!!sheetTab} className="flex-1 flex flex-col min-h-0">
+                  {files}
+                </div>
+                {sheetTab && (
+                  <ToolSheet tab={sheetTab} placeName={placeName} icon={toolIcon(sheetTab)}>
+                    {toolPane(sheetTab)}
+                  </ToolSheet>
+                )}
+              </div>
+            );
           })()}
         </div>
 

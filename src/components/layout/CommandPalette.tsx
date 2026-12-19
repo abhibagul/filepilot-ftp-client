@@ -16,6 +16,8 @@ import { isFavorite, recentIds } from '../../lib/connectionMeta';
 import type { ConnectionProfile } from '../../types/connection';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { usePluginStore } from '../../stores/pluginStore';
+import { isPlace } from '../../lib/places';
+import { useRestoreStore, resumePending } from '../../lib/sessionRestore';
 import { activeSelection, runCommandOnFiles } from '../../lib/pluginCommands';
 import { installFromFolder, showPluginsView } from '../../lib/pluginActions';
 import { commandApplies } from '../../lib/pluginContributions';
@@ -505,7 +507,34 @@ export function CommandPalette() {
       },
     }));
 
-  const allCommands = [...staticCommands, ...workflowCommands, ...pluginCommands, ...profileCommands, ...activeConnCommands];
+  // Every open tab, by its name: one way to any of them when many are open.
+  const openTabCommands: PaletteItem[] = (() => {
+    const fs = useFileSystemStore.getState();
+    const { sessions, profiles } = useConnectionStore.getState();
+    const pending = useRestoreStore.getState().pending;
+    const placeList = fs.tabs.filter(isPlace);
+    return [...placeList, ...fs.tabs.filter((t) => !isPlace(t))]
+      .filter((t) => t.id !== (fs.sheetTabId ?? fs.activeTabId))
+      .map((t) => {
+        const conn = t.connectionId ?? t.leftConnectionId;
+        const profileId = conn ? sessions[conn]?.profileId : null;
+        const name = (profileId && profiles.find((pr) => pr.id === profileId)?.name) || (isPlace(t) && !conn && !pending[t.id] ? 'This computer' : t.title);
+        const n = placeList.indexOf(t);
+        return {
+          id: `open-tab-${t.id}`,
+          name: `Go to ${name}`,
+          category: 'Open tabs',
+          shortcut: n >= 0 && n < 8 ? `Alt+${n + 1}` : undefined,
+          icon: isPlace(t) ? (conn ? Server : HardDrive) : WorkflowIcon,
+          action: () => {
+            fs.setActiveTabId(t.id);
+            if (pending[t.id]) void resumePending(t.id);
+          },
+        };
+      });
+  })();
+
+  const allCommands = [...openTabCommands, ...staticCommands, ...workflowCommands, ...pluginCommands, ...profileCommands, ...activeConnCommands];
 
   // Resolve files list
   const activeEntries = activePane === 'local' ? localEntries : remoteEntries;

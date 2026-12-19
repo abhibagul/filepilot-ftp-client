@@ -440,9 +440,12 @@ export function FileList({
         else moveCursor(cursor === null ? count - 1 : at - 1, e);
         break;
       case 'PageDown':
+        // Ctrl+PageDown/PageUp switch tabs.
+        if (e.ctrlKey || e.metaKey) return;
         moveCursor(at + page, e);
         break;
       case 'PageUp':
+        if (e.ctrlKey || e.metaKey) return;
         moveCursor(Math.max(0, at - page), e);
         break;
       case 'Home':
