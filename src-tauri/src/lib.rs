@@ -40,11 +40,25 @@ pub fn run_mcp() -> i32 {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // A second FilePilot started with a link hands it to this one and quits.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        use tauri::{Emitter, Manager};
+        if let Some(link) = commands::links::link_in(argv) {
+            let _ = app.emit("server-link", link);
+        }
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    }));
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::new())
+        .manage(commands::links::LaunchLink(std::sync::Mutex::new(commands::links::link_in(std::env::args().skip(1)))))
         .invoke_handler(tauri::generate_handler![
             // Connection commands
             commands::connection::connect_to_server,
@@ -165,6 +179,9 @@ pub fn run() {
             commands::server::id_names,
             commands::server::create_symlink,
             commands::server::find_changed,
+            commands::links::take_launch_link,
+            commands::links::link_handler_status,
+            commands::links::set_link_handler,
             commands::ssh::execute_ssh_terminal_command,
             commands::ssh::get_ssh_history,
             commands::ssh::clear_ssh_history,

@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { X, Loader2, AlertCircle, Server, Cloud, CheckCircle2, LogIn, KeyRound, Terminal, ShieldCheck, Globe, Lock, Star, ChevronDown, ChevronRight } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { parseServerUrl, type ServerUrl } from '../../lib/serverUrl';
 import { Select, type SelectOption } from '../ui/Select';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -22,6 +23,8 @@ interface ConnectionModalProps {
   onClose: () => void;
   /** Edit this saved connection instead of making a new one. */
   editProfile?: ConnectionProfile | null;
+  /** A new connection filled in from a server link (sftp://…). */
+  fromUrl?: ServerUrl | null;
 }
 
 type Mode = 'sftp' | 'ftp' | 'ftps' | 'webdav' | 'cloud';
@@ -89,7 +92,7 @@ function FormSection({ id, title, hint, children }: { id: string; title: string;
 /** Native cloud APIs (the rest are S3-compatible or personal drives). */
 const NATIVE_IDS = ['aws', 'aliyun', 'tencent', 'huawei', 'gcs', 'azure'];
 
-export function ConnectionModal({ onClose, editProfile = null }: ConnectionModalProps) {
+export function ConnectionModal({ onClose, editProfile = null, fromUrl = null }: ConnectionModalProps) {
   const connect = useConnectionStore((s) => s.connect);
   const saveProfile = useConnectionStore((s) => s.saveProfile);
   const updateProfile = useConnectionStore((s) => s.updateProfile);
@@ -273,6 +276,27 @@ export function ConnectionModal({ onClose, editProfile = null }: ConnectionModal
     if (m === 'ftps') setFtpsMode('explicit');
     clearError();
   };
+
+  /** Fill the form from a server link (pasted, or opened from elsewhere). */
+  const applyUrl = (u: ServerUrl) => {
+    setMode(u.mode);
+    if (u.ftpsMode) setFtpsMode(u.ftpsMode);
+    setHost(u.host);
+    setPort(String(u.port));
+    if (u.username) setUsername(u.username);
+    if (u.password) setPassword(u.password);
+    if (u.path) setExtras((x) => ({ ...x, startRemote: u.path! }));
+    if (!profileName) setProfileName(u.username ? `${u.username}@${u.host}` : u.host);
+    clearError();
+  };
+  const appliedUrl = useRef(false);
+  useEffect(() => {
+    if (fromUrl && !appliedUrl.current) {
+      appliedUrl.current = true;
+      applyUrl(fromUrl);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromUrl]);
 
   const handleProviderChange = (id: string) => {
     setProviderId(id);
@@ -766,7 +790,21 @@ export function ConnectionModal({ onClose, editProfile = null }: ConnectionModal
                 <div className="flex gap-3">
                   <div className="flex-1">
                     <Field label={hostLabel}>
-                      <input type="text" value={host} onChange={(e) => setHost(e.target.value)} placeholder={hostPlaceholder} autoFocus spellCheck={false} className={inputClass} />
+                      <input
+                        type="text"
+                        value={host}
+                        onChange={(e) => {
+                          // A whole link (sftp://user@host:port/folder) fills in the form.
+                          const u = !isCloud ? parseServerUrl(e.target.value) : null;
+                          if (u) applyUrl(u);
+                          else setHost(e.target.value);
+                        }}
+                        placeholder={hostPlaceholder}
+                        title={isCloud ? undefined : 'A host name, or paste a link such as sftp://user@host:22/var/www'}
+                        autoFocus
+                        spellCheck={false}
+                        className={inputClass}
+                      />
                     </Field>
                   </div>
                   {!isCloud && mode !== 'webdav' && (

@@ -3,7 +3,7 @@ import { SiteImportPanel } from './SiteImportPanel';
 import { AutomationPanel } from './AutomationPanel';
 import { AgentsTab } from './settings/AgentsTab';
 import { BackupCard } from './MaintenanceCards';
-import { SettingsSection, NotificationsCard, VerifyUploadsCard, RestoreSessionCard, ExternalEditorCard } from './settings/PreferencesCards';
+import { SettingsSection, NotificationsCard, VerifyUploadsCard, RestoreSessionCard, ExternalEditorCard, ServerLinksCard } from './settings/PreferencesCards';
 import { AboutTab, CreditsTab } from './settings/AboutTab';
 import { KeyboardTab } from './settings/KeyboardTab';
 import { AccessibilityTab } from './settings/AccessibilityTab';
@@ -709,6 +709,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                 </SettingsSection>
                 <SettingsSection title="Editing and startup">
                   <ExternalEditorCard />
+                  <ServerLinksCard />
                   <RestoreSessionCard />
                 </SettingsSection>
                 <SettingsSection title="Backup">

@@ -1,4 +1,6 @@
 import { useState, useEffect } from 'react';
+import { installServerLinks, OPEN_URL_EVENT } from '../../lib/serverLinks';
+import type { ServerUrl } from '../../lib/serverUrl';
 import { Sidebar } from './Sidebar';
 import { Toolbar } from './Toolbar';
 import { TabBar } from './TabBar';
@@ -94,6 +96,17 @@ function toolPane(tab: FileSystemTab) {
 export function AppShell() {
   const theme = useThemeStore((s) => s.theme);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
+  const [connectionUrl, setConnectionUrl] = useState<ServerUrl | null>(null);
+  // sftp:// and ftp:// links opened from elsewhere.
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let live = true;
+    void installServerLinks().then((u) => (live ? (stop = u) : u()));
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, []);
   const [editingProfile, setEditingProfile] = useState<ConnectionProfile | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>('general');
@@ -183,6 +196,13 @@ export function AppShell() {
   useEffect(() => {
     const onOpenConn = () => {
       setEditingProfile(null);
+      setConnectionUrl(null);
+      setShowConnectionModal(true);
+    };
+    // A server link for a server not saved yet: the form, filled in.
+    const onOpenUrl = (e: Event) => {
+      setEditingProfile(null);
+      setConnectionUrl((e as CustomEvent<ServerUrl>).detail);
       setShowConnectionModal(true);
     };
     // Edit a saved connection: detail = profile id.
@@ -208,6 +228,7 @@ export function AppShell() {
     const onOpenMigration = () => setShowMigrationModal(true);
 
     window.addEventListener('open-connection-modal', onOpenConn);
+    window.addEventListener(OPEN_URL_EVENT, onOpenUrl);
     window.addEventListener('edit-connection-profile', onEditProfile);
     window.addEventListener('open-settings-modal', onOpenSettings);
     window.addEventListener('open-shortcuts-modal', onOpenShortcuts);
@@ -215,6 +236,7 @@ export function AppShell() {
 
     return () => {
       window.removeEventListener('open-connection-modal', onOpenConn);
+      window.removeEventListener(OPEN_URL_EVENT, onOpenUrl);
       window.removeEventListener('edit-connection-profile', onEditProfile);
       window.removeEventListener('open-settings-modal', onOpenSettings);
       window.removeEventListener('open-shortcuts-modal', onOpenShortcuts);
@@ -389,11 +411,13 @@ export function AppShell() {
       {/* Connection modal */}
       {showConnectionModal && (
         <ConnectionModal
-          key={editingProfile?.id ?? 'new'}
+          key={editingProfile?.id ?? (connectionUrl ? `url:${connectionUrl.host}` : 'new')}
           editProfile={editingProfile}
+          fromUrl={connectionUrl}
           onClose={() => {
             setShowConnectionModal(false);
             setEditingProfile(null);
+            setConnectionUrl(null);
           }}
         />
       )}

@@ -64,9 +64,13 @@ russh = "0.49"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Registry"] }
+# Opening sftp:// and ftp:// links: the per-user registry entries.
+winreg = "0.55"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
+# A link opened while FilePilot runs goes to the open window.
+tauri-plugin-single-instance = "2"
 
 [dev-dependencies]
 bcrypt-pbkdf = "0.10"

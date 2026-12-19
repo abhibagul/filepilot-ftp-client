@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Bell, ShieldCheck, History, FilePen, Send, Monitor, FolderSearch, CheckCircle2, Loader2 } from 'lucide-react';
+import { Bell, ShieldCheck, History, FilePen, Send, Monitor, FolderSearch, CheckCircle2, Loader2, Link2 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { getSetting, saveSetting } from '../../../lib/tauri-api';
 import { useToastStore } from '../../../stores/toastStore';
@@ -177,6 +177,28 @@ export function RestoreSessionCard() {
       onChange={(v) => {
         setOn(v);
         saveFlag('restore_session', v);
+      }}
+    />
+  );
+}
+
+/** sftp:// and ftp:// links open in FilePilot (Windows: per-user registry). */
+export function ServerLinksCard() {
+  const [state, setState] = useState<{ supported: boolean; registered: boolean } | null>(null);
+  useEffect(() => {
+    invoke<{ supported: boolean; registered: boolean }>('link_handler_status').then(setState).catch(() => setState(null));
+  }, []);
+  if (!state?.supported) return null;
+  return (
+    <SettingRow
+      icon={<Link2 size={14} />}
+      title="Open sftp:// and ftp:// links with FilePilot"
+      description="Links in a browser or a document open here: a saved server opens at once, a new one opens filled in. Switching this off gives the links back to the program that had them."
+      checked={state.registered}
+      onChange={(v) => {
+        invoke<{ supported: boolean; registered: boolean }>('set_link_handler', { on: v })
+          .then(setState)
+          .catch((e) => useToastStore.getState().addToast(`Could not change it: ${e}`, 'error', 6000));
       }}
     />
   );
