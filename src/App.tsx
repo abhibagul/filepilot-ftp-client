@@ -22,6 +22,7 @@ import { watchRefusedUploads } from './lib/sudoUpload';
 import { SudoDialog } from './components/layout/SudoDialog';
 import { BinDialog } from './components/file-browser/BinDialog';
 import { useSafetyStore } from './lib/safety';
+import { installUndoKey } from './lib/undo';
 
 installProductionGuard();
 
@@ -55,6 +56,8 @@ export default function App() {
   useEffect(() => watchRefusedUploads(), []);
   // The safety switches (bin, undo, previews…).
   useEffect(() => void useSafetyStore.getState().load().catch(() => {}), []);
+  // Ctrl+Z: undo the last rename or delete.
+  useEffect(() => installUndoKey(), []);
 
   useEffect(() => {
     // Initialize Plugin system

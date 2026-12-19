@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { recordRenames } from '../../lib/undo';
 import { Type, ShieldAlert, Loader2, RefreshCw } from 'lucide-react';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -123,14 +124,18 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
     setError(null);
 
     const failures: string[] = [];
+    const done: { from: string; to: string }[] = [];
     for (const item of previewItems) {
       if (item.originalName === item.newName) continue;
       try {
         await api.renameEntry(connectionId, item.originalPath, item.newPath);
+        done.push({ from: item.originalPath, to: item.newPath });
       } catch (err) {
         failures.push(`${item.originalName}: ${err}`);
       }
     }
+    // Ctrl+Z puts the old names back (Settings → Safety).
+    recordRenames(connectionId, done);
     const fs = useFileSystemStore.getState();
     await (pane === 'local' ? fs.refreshLocal() : fs.refreshRemote(connectionId)).catch(() => {});
     setRenaming(false);

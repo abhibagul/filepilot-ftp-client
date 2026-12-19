@@ -802,7 +802,16 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     const result = await deleteSafely(connectionId, targets);
     const failures = result.failures;
     const refresh = () => (isLeft ? get().refreshLocal() : get().refreshRemote(connectionId));
-    announceDelete(connectionId, result, () => void refresh(), (id) => void import('../components/file-browser/BinDialog').then((m) => m.openBin(id)));
+    // Ctrl+Z (or Undo on the message) puts it back.
+    const { recordBinned, useUndoStore } = await import('../lib/undo');
+    const undoId = recordBinned(connectionId, result.binned);
+    announceDelete(
+      connectionId,
+      result,
+      () => void refresh(),
+      (id) => void import('../components/file-browser/BinDialog').then((m) => m.openBin(id)),
+      undoId ? () => void useUndoStore.getState().undo(undoId) : undefined,
+    );
 
     if (isLeft) {
       get().clearLocalSelection();
@@ -819,6 +828,8 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
   renameEntry: async (connectionId, oldPath, newPath) => {
     const isLeft = connectionId === 'local' || connectionId === get().leftConnectionId;
     await api.renameEntry(connectionId, oldPath, newPath);
+    // Ctrl+Z puts the old name back (Settings → Safety).
+    void import('../lib/undo').then((m) => m.recordRenames(connectionId, [{ from: oldPath, to: newPath }]));
     if (isLeft) {
       await get().refreshLocal();
     } else {

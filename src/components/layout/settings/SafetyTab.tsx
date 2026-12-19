@@ -1,5 +1,5 @@
 /** Settings → Safety: the safety nets, each on or off. */
-import { Trash2, ShieldCheck, KeyRound } from 'lucide-react';
+import { Trash2, ShieldCheck, KeyRound, Undo2 } from 'lucide-react';
 import { useSafetyStore } from '../../../lib/safety';
 import { SettingRow, SettingsSection } from './PreferencesCards';
 import { Select } from '../../ui/Select';
@@ -34,6 +34,16 @@ export function SafetyTab() {
             />
           </div>
         )}
+      </SettingsSection>
+
+      <SettingsSection title="Undo" description="Taking back a change to files.">
+        <SettingRow
+          icon={<Undo2 size={14} />}
+          title="Ctrl+Z undoes the last file change"
+          description="Undo the last rename (or batch rename) and delete, newest first; the last 20 are kept until FilePilot closes. A delete can be undone while it is in the bin. Nothing is overwritten: an undo whose name is taken now stops and says so."
+          checked={s.undo}
+          onChange={(v) => void s.update({ undo: v })}
+        />
       </SettingsSection>
 
       <SettingsSection title="Transfers" description="Making sure copies are exact.">

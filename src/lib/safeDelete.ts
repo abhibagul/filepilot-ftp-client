@@ -111,7 +111,14 @@ export async function deleteSafely(connectionId: string, targets: DeleteTarget[]
 }
 
 /** Say what happened, with Undo (put back from the bin) and Open bin. */
-export function announceDelete(connectionId: string, result: DeleteResult, onRestored: () => void, openBin: (connectionId: string) => void): void {
+export function announceDelete(
+  connectionId: string,
+  result: DeleteResult,
+  onRestored: () => void,
+  openBin: (connectionId: string) => void,
+  /** Undo through the undo history (so Ctrl+Z and this button are one). */
+  undo?: () => void,
+): void {
   const toast = useToastStore.getState();
   const n = (k: number) => `${k} item${k === 1 ? '' : 's'}`;
   if (result.binned.length) {
@@ -121,6 +128,7 @@ export function announceDelete(connectionId: string, result: DeleteResult, onRes
       {
         label: 'Undo',
         onClick: () => {
+          if (undo) return undo();
           void api
             .binRestore(connectionId, ids)
             .then((r) => {

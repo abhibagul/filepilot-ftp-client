@@ -3,8 +3,9 @@ import {
   Search, Command, FileCode, HelpCircle, Laptop, Server, HardDrive, 
   Settings, RefreshCw, Sliders, LogOut, Shuffle, ShieldCheck,
   Play, Workflow as WorkflowIcon, Puzzle,
-Trash2, } from 'lucide-react';
+Trash2, Undo2, } from 'lucide-react';
 import { openBin } from '../file-browser/BinDialog';
+import { useUndoStore } from '../../lib/undo';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useModalStore } from '../../stores/modalStore';
@@ -179,6 +180,14 @@ export function CommandPalette() {
           notify('Failed to create directory: ' + err, 'error', 8000);
         }
       },
+    },
+    {
+      id: 'undo-file-change',
+      name: 'Undo the last rename or delete',
+      category: 'Files',
+      icon: Undo2,
+      shortcut: 'Ctrl+Z',
+      action: () => void useUndoStore.getState().undo(),
     },
     {
       id: 'open-bin',
