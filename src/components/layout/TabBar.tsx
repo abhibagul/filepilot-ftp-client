@@ -12,7 +12,7 @@ import {
   ShieldAlert,
   ArrowLeft,
   ArrowRight,
-  XSquare, Workflow,
+  XSquare, Workflow, ArrowRightToLine,
   Puzzle,
 } from 'lucide-react';
 import { useFileSystemStore, type FileSystemTab } from '../../stores/fileSystemStore';
@@ -180,7 +180,7 @@ export const TabBar: React.FC = () => {
           ? ([
               { kind: 'item', label: 'Close tab', icon: <X size={12} />, onSelect: () => closeTab(tab.id) },
               { kind: 'item', label: 'Close other tabs', icon: <XSquare size={12} />, onSelect: () => closeMany(others) },
-              ...(right.length ? [{ kind: 'item', label: 'Close tabs to the right', icon: <XSquare size={12} />, onSelect: () => closeMany(right) }] : []),
+              ...(right.length ? [{ kind: 'item', label: 'Close tabs to the right', icon: <ArrowRightToLine size={12} />, onSelect: () => closeMany(right) }] : []),
             ] as MenuItem[])
           : []),
       ],
