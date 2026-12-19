@@ -84,8 +84,21 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
     savePanelOrder(next);
   };
   const tabRefs = useRef<Partial<Record<PanelView, HTMLButtonElement | null>>>({});
-  /** A tab being dragged: where it started, and where it would land (an index in `order`, or its length for the end). */
-  const [drag, setDrag] = useState<{ id: PanelView; startX: number; active: boolean; to: number } | null>(null);
+  /**
+   * A tab being dragged, as the tabs at the top: it follows the pointer and the
+   * others slide aside. `over`: the place it would take; `rects`: every tab's
+   * left edge and width when the drag started.
+   */
+  const [drag, setDrag] = useState<{ index: number; startX: number; dx: number; active: boolean; over: number; rects: { left: number; width: number }[] } | null>(null);
+  /** How far tab `i` moves while a tab is dragged. */
+  const shiftFor = (i: number): number => {
+    if (!drag?.active) return 0;
+    if (i === drag.index) return drag.dx;
+    const w = drag.rects[drag.index].width;
+    if (drag.index < drag.over && i > drag.index && i <= drag.over) return -w;
+    if (drag.index > drag.over && i >= drag.over && i < drag.index) return w;
+    return 0;
+  };
   const dragged = useRef(false);
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: PanelView } | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -154,10 +167,8 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
             const v = VIEWS.find((x) => x.id === id)!;
             const on = expanded && view === v.id;
             const Icon = v.icon;
-            const lifting = drag?.active && drag.id === v.id;
-            // Where the dragged tab would land: a green line before this tab (or after the last).
-            const dropBefore = drag?.active && drag.to === index && drag.id !== v.id && order[index - 1] !== drag.id;
-            const dropAfter = drag?.active && index === order.length - 1 && drag.to === order.length && drag.id !== v.id;
+            const lifting = drag?.active && drag.index === index;
+            const shift = shiftFor(index);
             return (
               <button
                 key={v.id}
@@ -172,27 +183,38 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
                   if (e.button !== 0) return;
                   dragged.current = false;
                   (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-                  setDrag({ id: v.id, startX: e.clientX, active: false, to: index });
+                  const rects = order.map((o) => {
+                    const r = tabRefs.current[o]?.getBoundingClientRect();
+                    return { left: r?.left ?? 0, width: r?.width ?? 0 };
+                  });
+                  setDrag({ index, startX: e.clientX, dx: 0, active: false, over: index, rects });
                 }}
                 onPointerMove={(e) => {
-                  if (!drag || drag.id !== v.id) return;
-                  if (!drag.active && Math.abs(e.clientX - drag.startX) < 5) return;
-                  // The first tab whose middle is right of the pointer: it lands before that one.
-                  let to = order.length;
-                  for (let i = 0; i < order.length; i++) {
-                    const r = tabRefs.current[order[i]]?.getBoundingClientRect();
-                    if (r && e.clientX < r.left + r.width / 2) {
-                      to = i;
+                  if (!drag || drag.index !== index) return;
+                  const raw = e.clientX - drag.startX;
+                  if (!drag.active && Math.abs(raw) < 5) return;
+                  const { rects } = drag;
+                  const me = rects[index];
+                  const last = rects[rects.length - 1];
+                  // It stays within the row of tabs.
+                  const dx = Math.max(rects[0].left - me.left, Math.min(last.left + last.width - (me.left + me.width), raw));
+                  // It takes the place of a tab once its middle passes that tab's middle.
+                  const center = me.left + me.width / 2 + raw;
+                  let over = index;
+                  for (let i = 0; i < rects.length; i++) {
+                    const mid = rects[i].left + rects[i].width / 2;
+                    if (i < index && center < mid) {
+                      over = i;
                       break;
                     }
+                    if (i > index && center > mid) over = i;
                   }
-                  setDrag({ ...drag, active: true, to });
+                  setDrag({ ...drag, dx, over, active: true });
                 }}
                 onPointerUp={() => {
                   if (drag?.active) {
                     dragged.current = true;
-                    const from = order.indexOf(drag.id);
-                    if (drag.to !== from && drag.to !== from + 1) reorder(moveTo(order, from, drag.to));
+                    if (drag.over !== drag.index) reorder(moveTo(order, drag.index, drag.over > drag.index ? drag.over + 1 : drag.over));
                   }
                   setDrag(null);
                 }}
@@ -210,7 +232,15 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
                   if (on) setExpanded(false);
                   else open(v.id);
                 }}
-                className={`relative h-full px-3 @3xl:px-4 inline-flex items-center gap-1.5 text-xs cursor-pointer border-0 border-r border-r-border border-b-2 transition-colors whitespace-nowrap ${lifting ? 'opacity-50 cursor-grabbing' : ''} ${
+                style={{
+                  transform: shift ? `translateX(${shift}px)` : undefined,
+                  // The held tab follows the pointer at once; the others slide.
+                  transition: lifting ? 'none' : 'transform 150ms ease, background-color 150ms, color 150ms',
+                  zIndex: lifting ? 20 : undefined,
+                }}
+                className={`relative h-full px-3 @3xl:px-4 inline-flex items-center gap-1.5 text-xs cursor-pointer border-0 border-r border-r-border border-b-2 whitespace-nowrap ${
+                  lifting ? '!bg-surface-1 shadow-lg ring-1 ring-brand-500/40 rounded-t-md cursor-grabbing' : ''
+                } ${
                   on
                     ? 'bg-surface-1 text-text-primary font-semibold border-b-brand-500'
                     : 'bg-transparent text-text-secondary border-b-transparent hover:bg-surface-hover hover:text-text-primary font-medium'
@@ -224,8 +254,6 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
                 {v.id === 'transfers' && counts.failed > 0 && (
                   <span className="w-1.5 h-1.5 rounded-full bg-accent-red" aria-label={`${counts.failed} failed`} />
                 )}
-                {dropBefore && <span aria-hidden className="absolute left-0 top-1.5 bottom-1.5 w-[3px] -ml-[2px] rounded-full bg-brand-500" />}
-                {dropAfter && <span aria-hidden className="absolute right-0 top-1.5 bottom-1.5 w-[3px] -mr-[2px] rounded-full bg-brand-500" />}
               </button>
             );
           })}
