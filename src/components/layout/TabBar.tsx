@@ -511,7 +511,8 @@ export const TabBar: React.FC = () => {
           const raised = isFront && !sheetTabId;
           const profile = profileOf(tab);
           const prod = isProduction(profile);
-          const accent = prod ? '#ef4444' : labelColor(profile);
+          // A colour label shows on the icon (production has its own red and shield).
+          const label = prod ? undefined : labelColor(profile);
           const down = isDown(tab);
           const connected = !down && !!(tab.connectionId ?? tab.leftConnectionId);
           const share = transferShare(tab, transfers.values());
@@ -568,7 +569,6 @@ export const TabBar: React.FC = () => {
                   <span aria-hidden className="absolute bottom-0 -right-[10px] w-[10px] h-[10px] [background:radial-gradient(circle_at_100%_0,transparent_9.5px,var(--color-surface-1)_10px)]" />
                 </>
               )}
-              {accent && <span aria-hidden className="absolute left-3 right-3 top-0 h-[2px] rounded-b" style={{ background: accent }} />}
               {divider && <span aria-hidden className="absolute -right-[2px] top-[9px] bottom-[9px] w-px bg-border-hover group-hover:opacity-0" />}
               {hints && number && (
                 <span aria-hidden className="absolute -top-0.5 left-1 z-10 min-w-[16px] h-4 px-1 rounded bg-text-primary text-surface-0 text-[10px] font-bold flex items-center justify-center shadow">
@@ -590,7 +590,10 @@ export const TabBar: React.FC = () => {
                 onKeyDown={(e) => tabKeys(e, tab)}
                 className="flex-1 min-w-0 h-full flex items-center gap-1.5 pl-3 pr-1 rounded-sm"
               >
-                <span className={`relative inline-flex ${prod ? 'text-accent-red' : isFront ? 'text-brand-500' : 'text-text-muted'} ${down ? 'opacity-60' : ''}`}>
+                <span
+                  className={`relative inline-flex ${prod ? 'text-accent-red' : label ? '' : isFront ? 'text-brand-500' : 'text-text-muted'} ${down ? 'opacity-60' : ''}`}
+                  style={label ? { color: label } : undefined}
+                >
                   {iconOf(tab)}
                   {(connected || down) && (
                     <span

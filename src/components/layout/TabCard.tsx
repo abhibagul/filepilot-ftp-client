@@ -143,7 +143,6 @@ export function PlaceCard({ tab, title, icon, profile, production, accent, front
 
   return (
     <Shell left={left} top={top}>
-      {accent && <div className="h-[3px]" style={{ background: tint }} />}
       <Header
         icon={icon}
         tint={tint}
