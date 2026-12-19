@@ -172,8 +172,6 @@ export async function restoreSession(): Promise<void> {
     }
   }
   const activeId = tabIds[saved.active] ?? tabIds.find(Boolean);
-  // Reopened workflows and plugin pages open as sheets: none stays open, unless it was in front.
-  fs().closeSheet();
   if (activeId) fs().setActiveTabId(activeId);
   if (failed.length) {
     useToastStore.getState().addToast(`Could not reconnect to ${failed.join(', ')}.`, 'warning', 8000);

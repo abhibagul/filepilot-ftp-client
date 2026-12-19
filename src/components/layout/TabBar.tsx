@@ -2,7 +2,7 @@
  * The places bar: the tab strip. Places (this computer, servers) come first,
  * as curved tabs with their state on them (connected, dropped, production,
  * transfers); tools (workflows, plugin pages, guides) follow, after a divider,
- * as compact chips that open as a sheet over the files.
+ * as compact chips; each opens as its own page, like any tab.
  *
  * One click or one key for everything:
  * - a click switches; on a dropped server it also reconnects;
@@ -73,14 +73,15 @@ interface Drag {
 /** Keys from text fields, editors and terminals are theirs, not ours. */
 function typingTarget(t: EventTarget | null): boolean {
   const el = t as HTMLElement | null;
-  return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || !!el.closest('.monaco-editor, .xterm'));
+  if (!el || typeof el.closest !== 'function') return false;
+  return (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || !!el.closest('.monaco-editor, .xterm'));
 }
 
 // Order of use, for Ctrl+Tab: kept across renders, the front tab first.
 let mru: string[] = [];
 
 export const TabBar: React.FC = () => {
-  const { tabs, activeTabId, sheetTabId, setActiveTabId, addTab, closeTab, reorderTabs } = useFileSystemStore();
+  const { tabs, activeTabId, setActiveTabId, addTab, closeTab, reorderTabs } = useFileSystemStore();
   const sessions = useConnectionStore((s) => s.sessions);
   const profiles = useConnectionStore((s) => s.profiles);
   const transfers = useTransferStore((s) => s.transfers);
@@ -100,8 +101,7 @@ export const TabBar: React.FC = () => {
 
   const places = tabs.filter(isPlace);
   const tools = tabs.filter((t) => !isPlace(t));
-  /** The tab in front: the sheet's tool, else the active tab. */
-  const front = sheetTabId ?? activeTabId;
+  const front = activeTabId;
 
   const profileOf = (tab: FileSystemTab) => {
     const conn = tab.connectionId ?? tab.leftConnectionId;
@@ -149,7 +149,7 @@ export const TabBar: React.FC = () => {
       if (!cycling.current) return;
       cycling.current = null;
       const fs = useFileSystemStore.getState();
-      mru = touch(mru, fs.sheetTabId ?? fs.activeTabId, fs.tabs.map((t) => t.id));
+      mru = touch(mru, fs.activeTabId, fs.tabs.map((t) => t.id));
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Alt') {
@@ -182,14 +182,13 @@ export const TabBar: React.FC = () => {
       }
       if (typingTarget(e.target)) return;
       const order = [...fs.tabs.filter(isPlace), ...fs.tabs.filter((t) => !isPlace(t))];
-      const i = order.findIndex((t) => t.id === (fs.sheetTabId ?? fs.activeTabId));
+      const i = order.findIndex((t) => t.id === fs.activeTabId);
       if (key === 't' && !e.shiftKey) {
         e.preventDefault();
         fs.addTab();
       } else if (key === 'w' && !e.shiftKey && fs.tabs.length > 1) {
         e.preventDefault();
-        // With a sheet open, Ctrl+W closes the tool, not the files under it.
-        fs.closeTab(fs.sheetTabId ?? fs.activeTabId);
+        fs.closeTab(fs.activeTabId);
       } else if (!e.shiftKey && (e.key === 'PageDown' || e.key === 'PageUp')) {
         e.preventDefault();
         const next = order[(i + (e.key === 'PageDown' ? 1 : -1) + order.length) % order.length];
@@ -465,7 +464,7 @@ export const TabBar: React.FC = () => {
         profile={profile}
         production={isProduction(profile)}
         accent={labelColor(profile)}
-        front={tab.id === activeTabId && !sheetTabId}
+        front={tab.id === activeTabId}
         down={isDown(tab)}
         share={transferShare(tab, transfers.values())}
         transfers={placeTransfers(tab, transfers.values())}
@@ -511,7 +510,7 @@ export const TabBar: React.FC = () => {
         {/* Places */}
         {places.map((tab, index) => {
           const isFront = tab.id === activeTabId;
-          const raised = isFront && !sheetTabId;
+          const raised = isFront;
           const profile = profileOf(tab);
           const prod = isProduction(profile);
           // A colour label shows on the icon (production has its own red and shield).
@@ -620,7 +619,7 @@ export const TabBar: React.FC = () => {
           );
         })}
 
-        {/* Tools: compact chips after a divider; they open as a sheet over the files */}
+        {/* Tools: compact chips after a divider; each opens as its own page */}
         {tools.length > 0 && <span aria-hidden className="self-center shrink-0 w-px h-5 bg-border-hover mx-2" />}
         {tools.map((tab) => {
           const isFront = tab.id === front;

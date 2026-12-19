@@ -56,7 +56,6 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['Alt', '1…9'], desc: 'Go to that place (9: the last one); hold Alt to see their numbers' },
       { keys: [MOD, 'PgDn'], alt: [MOD, 'PgUp'], desc: 'Next (previous) tab, in order' },
       { keys: [MOD, 'Shift', 'PgUp'], alt: [MOD, 'Shift', 'PgDn'], desc: 'Move the tab left or right' },
-      { keys: ['Esc'], desc: 'Close the workflow or plugin page open over the files' },
     ],
   },
   {

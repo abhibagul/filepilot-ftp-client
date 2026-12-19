@@ -514,7 +514,7 @@ export function CommandPalette() {
     const pending = useRestoreStore.getState().pending;
     const placeList = fs.tabs.filter(isPlace);
     return [...placeList, ...fs.tabs.filter((t) => !isPlace(t))]
-      .filter((t) => t.id !== (fs.sheetTabId ?? fs.activeTabId))
+      .filter((t) => t.id !== fs.activeTabId)
       .map((t) => {
         const conn = t.connectionId ?? t.leftConnectionId;
         const profileId = conn ? sessions[conn]?.profileId : null;

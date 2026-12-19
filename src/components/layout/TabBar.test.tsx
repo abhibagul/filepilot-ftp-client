@@ -36,7 +36,7 @@ const key = (type: 'keydown' | 'keyup', init: KeyboardEventInit) => act(async ()
 
 function setTabs(tabs: FileSystemTab[], active: string) {
   const front = tabs.find((t) => t.id === active)!;
-  useFileSystemStore.setState({ tabs, activeTabId: active, sheetTabId: null, ...front });
+  useFileSystemStore.setState({ tabs, activeTabId: active, ...front });
 }
 
 describe('the places bar', () => {
@@ -90,14 +90,13 @@ describe('the places bar', () => {
     expect(host.querySelector('[data-region="Tabs"]')?.className).not.toContain('border-b');
   });
 
-  it('a tool opens as a sheet over the place in front, which stays active', async () => {
+  it('a tool opens as its own tab; closing it goes back to files', async () => {
     await act(async () => tabEl('Nightly backup').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })));
-    const fs = useFileSystemStore.getState();
-    expect(fs.activeTabId).toBe('pc');
-    expect(fs.sheetTabId).toBe('wf');
-    // A place closes the sheet.
-    await act(async () => tabEl('Shop').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })));
-    expect(useFileSystemStore.getState()).toMatchObject({ activeTabId: 'shop', sheetTabId: null });
+    expect(useFileSystemStore.getState().activeTabId).toBe('wf');
+    await key('keydown', { key: 'w', ctrlKey: true });
+    // The nearest place, not another tool.
+    expect(useFileSystemStore.getState().activeTabId).toBe('shop');
+    expect(useFileSystemStore.getState().tabs.some((t) => t.id === 'wf')).toBe(false);
   });
 
   it('Alt+1…9 go to places, and holding Alt shows their numbers', async () => {
@@ -193,7 +192,7 @@ describe('the places bar', () => {
     await act(async () => void vi.advanceTimersByTime(500));
     const card = host.querySelector('[role="tooltip"]')!;
     expect(card.textContent).toContain('Workflow');
-    expect(card.textContent).toContain('Click to open it over your files');
+    expect(card.textContent).toContain('Click to open it');
   });
 
   it('shows transfers on the place they run on', async () => {

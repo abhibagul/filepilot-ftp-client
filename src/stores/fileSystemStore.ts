@@ -33,13 +33,6 @@ interface FileSystemState {
   // Tabs state
   tabs: FileSystemTab[];
   activeTabId: string;
-  /**
-   * A tool tab (workflow, plugin page, guide, …) shown as a sheet over the
-   * place in front, which stays the active tab. Null: no sheet.
-   */
-  sheetTabId: string | null;
-  /** Hide the sheet (its tab stays open). */
-  closeSheet: () => void;
 
   // Active tab replicated state (for backward compatibility)
   leftConnectionId: string | null;
@@ -223,15 +216,10 @@ const nextSeq = (key: string) => {
 /** Workflows, plugin pages, guides, editors: not a place with files. */
 export const isToolTab = (t: FileSystemTab | undefined) => !!t && (t.type ?? 'file-browser') !== 'file-browser';
 
-/**
- * Show a tool: as a sheet over the place in front, which stays active (its
- * files one key away); with no place in front, as the active tab itself.
- */
-const showTool = (state: FileSystemState, tabs: FileSystemTab[], id: string): Partial<FileSystemState> => {
-  const front = tabs.find((t) => t.id === state.activeTabId);
-  if (front && !isToolTab(front)) return { tabs, sheetTabId: id };
+/** Show a tool (workflow, plugin page, guide, …) as the tab in front. */
+const showTool = (_state: FileSystemState, tabs: FileSystemTab[], id: string): Partial<FileSystemState> => {
   const tab = tabs.find((t) => t.id === id)!;
-  return { tabs, activeTabId: id, ...tab, sheetTabId: null };
+  return { tabs, activeTabId: id, ...tab };
 };
 
 /** Point the connection store at the connection of a file-browser tab. */
@@ -241,7 +229,6 @@ const focusTabConnection = (tab: FileSystemTab | undefined) => {
 };
 
 export const useFileSystemStore = create<FileSystemState>((set, get) => ({
-  sheetTabId: null,
   tabs: [initialTab],
   activeTabId: initialTabId,
 
@@ -328,8 +315,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         tabs: [...state.tabs, newTab],
         activeTabId: newId,
         ...newTab,
-        sheetTabId: null,
-      };
+            };
     });
     focusTabConnection(get().tabs.find((t) => t.id === get().activeTabId));
     // Immediately fetch local root entries
@@ -568,23 +554,19 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         tabs: [...state.tabs, newTab],
         activeTabId: newId,
         ...newTab,
-        sheetTabId: null,
-      };
+            };
     });
     focusTabConnection(get().tabs.find((t) => t.id === get().activeTabId));
   },
-
-  closeSheet: () => set({ sheetTabId: null }),
 
   closeTab: (id) => {
     const closing = get().tabs.find((t) => t.id === id);
     if (!closing || get().tabs.length <= 1) return;
     set((state) => {
       const filtered = state.tabs.filter((t) => t.id !== id);
-      const sheetTabId = state.sheetTabId === id ? null : state.sheetTabId;
       let nextActiveId = state.activeTabId;
       if (state.activeTabId === id) {
-        // The nearest place, so closing a place never leaves a tool in front.
+        // The nearest place: closing a tool goes back to files, and closing a place never leaves a tool in front.
         const idx = state.tabs.findIndex((t) => t.id === id);
         const places = filtered.filter((t) => !isToolTab(t));
         const after = state.tabs.slice(idx + 1).find((t) => !isToolTab(t));
@@ -596,7 +578,6 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         tabs: filtered,
         activeTabId: nextActiveId,
         ...activeTab,
-        sheetTabId: sheetTabId === nextActiveId ? null : sheetTabId,
       };
     });
     focusTabConnection(get().tabs.find((t) => t.id === get().activeTabId));
@@ -623,12 +604,10 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     set((state) => {
       const target = state.tabs.find((t) => t.id === id);
       if (!target) return {};
-      if (isToolTab(target)) return showTool(state, state.tabs, id);
       return {
         activeTabId: id,
         ...target,
-        sheetTabId: null,
-      };
+            };
     });
     focusTabConnection(get().tabs.find((t) => t.id === id));
   },

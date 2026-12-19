@@ -333,16 +333,7 @@ export function ToolCard({ tab, icon, front, running, left, top }: ToolCardProps
         </div>
       )}
       <Footer>
-        {front ? (
-          <>
-            <span className="text-text-secondary font-semibold">Open over your files</span>
-            <span className="inline-flex items-center gap-1">
-              <Kbd>Esc</Kbd> hides it
-            </span>
-          </>
-        ) : (
-          <span>Click to open it over your files</span>
-        )}
+        {front ? <span className="text-text-secondary font-semibold">You are here</span> : <span>Click to open it</span>}
         {front ? (
           <span className="inline-flex items-center gap-1">
             <Kbd>Ctrl</Kbd>+<Kbd>W</Kbd> closes it
