@@ -79,19 +79,22 @@ function typingTarget(t: EventTarget | null): boolean {
 }
 
 /**
- * The colour right under a tab's page top, so the front tab is that colour and
- * runs on into it: the file panes' headers, the workflow editor's header, the
- * page of a plugin or guide (a plugin's panel draws on white).
+ * The front tab's colour: the colour right under it at the top of its page, so
+ * it runs on into it (the file panes' headers, a plugin's page and guide, the
+ * workflow editor's header). `apart`: its page is not that colour (a plugin's
+ * panel draws on white), so the tab sits on the strip's line instead.
  */
-export function pageColor(tab: FileSystemTab): { bg: string; fg?: string } {
+export function pageColor(tab: FileSystemTab): { bg: string; apart?: boolean } {
   switch (tab.type ?? 'file-browser') {
     case 'file-browser':
+    case 'plugin-details':
+    case 'plugin-docs':
       return { bg: 'var(--color-surface-2)' };
+    case 'plugin-panel':
+      return { bg: 'var(--color-surface-2)', apart: true };
     case 'workflow-editor':
     case 'macro-editor':
       return { bg: 'var(--color-surface-1)' };
-    case 'plugin-panel':
-      return { bg: '#ffffff', fg: '#0f172a' };
     default:
       return { bg: 'var(--color-surface-0)' };
   }
@@ -569,19 +572,19 @@ export const TabBar: React.FC = () => {
                 transform: shiftFor(index) ? `translateX(${shiftFor(index)}px)` : undefined,
                 transition: dragging ? 'none' : 'transform 150ms ease',
                 zIndex: dragging ? 20 : isFront ? 10 : undefined,
-                ...(isFront && !dragging ? ({ '--tab-bg': page.bg, background: page.bg, color: page.fg } as React.CSSProperties) : {}),
+                ...(isFront && !dragging ? ({ '--tab-bg': page.bg, background: page.bg } as React.CSSProperties) : {}),
               }}
               className={`@container group relative flex items-center h-[33px] shrink basis-[190px] ${isFront ? 'min-w-[140px]' : 'min-w-[46px]'} max-w-[220px] rounded-t-[10px] text-xs cursor-default ${
                 isFront
                   ? // Its outline (with the strip's bottom line) keeps it clear when its page is as dark as the strip.
-                    `border border-b-0 border-border font-semibold ${page.fg ? '' : 'text-text-primary'}`
+                    `border border-border font-semibold text-text-primary ${page.apart ? '' : 'border-b-0'}`
                   : 'text-text-secondary hover:bg-surface-1/45 hover:text-text-primary'
               } ${dropOver === tab.id ? '!bg-brand-500/15 outline outline-2 outline-dashed outline-brand-500 -outline-offset-2' : ''} ${
                 dragging ? 'shadow-lg ring-1 ring-brand-500/40 !bg-surface-1' : ''
               }`}
             >
               {/* The front tab's curved feet, flowing into the page; the outline curves with them into the strip's line */}
-              {isFront && !dragging && (
+              {isFront && !dragging && !page.apart && (
                 <>
                   <span
                     aria-hidden

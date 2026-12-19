@@ -178,7 +178,7 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
 
   if (!plugin && !entry) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 bg-surface-0 text-xs text-text-muted text-center">
+      <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 bg-surface-2 text-xs text-text-muted text-center">
         {catalog === null ? <Loader2 size={16} className="animate-spin" /> : 'This plugin is not installed any more, and the catalogue does not list it.'}
       </div>
     );
@@ -327,13 +327,14 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
       : []),
   ];
 
+  // The tabs' colour: its tab runs on into the page.
   return (
-    <div ref={scroller} className="@container flex-1 min-h-0 overflow-y-auto bg-surface-0 text-left">
+    <div ref={scroller} className="@container flex-1 min-h-0 overflow-y-auto bg-surface-2 text-left">
       {/* Compact header, once the summary card has scrolled away (it takes no room) */}
       <div className="sticky top-0 z-20 h-0">
         <div
           aria-hidden={!compact}
-          className={`absolute inset-x-0 top-0 border-b border-border bg-surface-0/95 backdrop-blur transition-all duration-150 ${
+          className={`absolute inset-x-0 top-0 border-b border-border bg-surface-2/95 backdrop-blur transition-all duration-150 ${
             compact ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-2 pointer-events-none'
           }`}
         >

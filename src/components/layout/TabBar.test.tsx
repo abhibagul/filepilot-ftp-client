@@ -219,7 +219,8 @@ describe('the front tab matches the page under it', () => {
     const t = (type?: FileSystemTab['type']) => ({ ...place('x'), type });
     expect(pageColor(t()).bg).toBe('var(--color-surface-2)');
     expect(pageColor(t('workflow-editor')).bg).toBe('var(--color-surface-1)');
-    expect(pageColor(t('plugin-details')).bg).toBe('var(--color-surface-0)');
-    expect(pageColor(t('plugin-panel'))).toEqual({ bg: '#ffffff', fg: '#0f172a' });
+    // Plugins look like the other tabs.
+    expect(pageColor(t('plugin-details')).bg).toBe('var(--color-surface-2)');
+    expect(pageColor(t('plugin-panel'))).toEqual({ bg: 'var(--color-surface-2)', apart: true });
   });
 });

@@ -112,8 +112,8 @@ export function PluginDocsTabPane() {
   };
 
   return (
-    <div className="flex-1 flex min-h-0 bg-surface-0 text-left text-text-primary">
-      <nav aria-label="Plugin guide contents" className="w-56 shrink-0 border-r border-border bg-surface-2/60 p-3 overflow-y-auto hidden md:block">
+    <div className="flex-1 flex min-h-0 bg-surface-2 text-left text-text-primary">
+      <nav aria-label="Plugin guide contents" className="w-56 shrink-0 border-r border-border bg-surface-1/50 p-3 overflow-y-auto hidden md:block">
         <div className="flex items-center gap-2 px-2 pt-1 pb-2">
           <Puzzle size={15} className="text-teal-500" aria-hidden />
           <span className="text-sm font-bold">Plugin guide</span>
