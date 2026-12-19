@@ -28,6 +28,8 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
   const [size, setSize] = useState(Number.isFinite(stored) && stored > 0 ? stored : initialSize);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isDraggingRef = useRef(false);
+  // Shown while dragging too, when the pointer has left the divider.
+  const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
     if (storageKey && localStorage.getItem(storageKey)) return;
@@ -37,6 +39,7 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
   const handleMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
     isDraggingRef.current = true;
+    setDragging(true);
     document.body.style.cursor = direction === 'horizontal' ? 'col-resize' : 'row-resize';
     document.body.style.userSelect = 'none';
   };
@@ -73,6 +76,7 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
     const handleMouseUp = () => {
       if (isDraggingRef.current) {
         isDraggingRef.current = false;
+        setDragging(false);
         if (storageKey) localStorage.setItem(storageKey, String(Math.round(size)));
         document.body.style.cursor = '';
         document.body.style.userSelect = '';
@@ -113,11 +117,6 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
 
   const dividerStyle: React.CSSProperties = {
     cursor: direction === 'horizontal' ? 'col-resize' : 'row-resize',
-    backgroundColor: 'var(--color-surface-2)',
-    borderLeft: direction === 'horizontal' ? '1px solid var(--color-border)' : undefined,
-    borderRight: direction === 'horizontal' ? '1px solid var(--color-border)' : undefined,
-    borderTop: direction === 'vertical' ? '1px solid var(--color-border)' : undefined,
-    borderBottom: direction === 'vertical' ? '1px solid var(--color-border)' : undefined,
     flexShrink: 0,
   };
 
@@ -132,9 +131,17 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
       <div
         onMouseDown={handleMouseDown}
         style={{ ...dividerStyle, ...dividerSizeStyle }}
-        className="hover:bg-brand-500 active:bg-brand-500 transition-colors duration-100"
+        className={`${direction === 'horizontal' ? 'border-x' : 'border-y'} ${resizerClass(dragging)}`}
       />
       <div style={secondPaneStyle}>{rightOrBottom}</div>
     </div>
   );
 };
+
+/**
+ * Every resize divider looks the same: quiet until the pointer is on it, then
+ * green (and green while it is dragged, even off it).
+ */
+export function resizerClass(dragging: boolean): string {
+  return `transition-colors duration-100 ${dragging ? 'bg-brand-500 border-brand-500' : 'bg-surface-2 border-border hover:bg-brand-500 hover:border-brand-500'}`;
+}

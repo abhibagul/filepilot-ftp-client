@@ -2556,7 +2556,7 @@ export function SshTerminalPanel() {
         {/* Dynamic Resize Divider Drag-handle */}
         {showMacroPanel && (
           <div 
-            className="w-[5px] h-full cursor-col-resize hover:bg-[#00b857] active:bg-[#00b857] bg-surface-hover/60 hover:opacity-100 opacity-80 transition-all shrink-0 flex items-center justify-center"
+            className="w-[5px] h-full cursor-col-resize bg-surface-2 hover:bg-brand-500 active:bg-brand-500 transition-colors duration-100 shrink-0 flex items-center justify-center"
             onMouseDown={handleResizeMouseDown}
           />
         )}

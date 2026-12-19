@@ -108,6 +108,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
   const { navigateLocal, navigateRemote, setActivePane } = useFileSystemStore();
 
   const [{ section, open, width }, setLayout] = useState(savedLayout);
+  const [resizing, setResizing] = useState(false);
   const setSection = useCallback((next: Section, forceOpen = false) => {
     setLayout((prev) => {
       // Clicking the open section again hides the panel.
@@ -235,6 +236,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
   /** Drag the panel's right edge to resize it. */
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault();
+    setResizing(true);
     const startX = e.clientX;
     const startWidth = width;
     const move = (ev: PointerEvent) => {
@@ -245,6 +247,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       document.body.style.cursor = '';
+      setResizing(false);
       setLayout((prev) => {
         localStorage.setItem(LAYOUT_KEY, JSON.stringify(prev));
         return prev;
@@ -389,7 +392,10 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
               if (e.key === 'ArrowRight') resizeBy(16);
             }}
             title="Drag to resize (double-click: default width)"
-            className="absolute top-0 -right-1 w-2 h-full z-10 cursor-col-resize hover:bg-brand-500/30 focus:bg-brand-500/40 focus:outline-none"
+            // Green on hover, while dragged, and when reached by keyboard (as every divider).
+            className={`absolute top-0 -right-[3px] w-[5px] h-full z-10 cursor-col-resize focus:outline-none transition-colors duration-100 ${
+              resizing ? 'bg-brand-500' : 'hover:bg-brand-500 focus-visible:bg-brand-500'
+            }`}
           />
           <div className="flex items-center gap-1 h-10 px-3 border-b border-border shrink-0">
             <h2 className="flex-1 text-[11px] font-bold uppercase tracking-wider text-text-secondary truncate">{current.label}</h2>
