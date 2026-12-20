@@ -1,4 +1,5 @@
 import React from 'react';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import ReactDOM from 'react-dom/client';
 import './fonts';
 import { installFocusTrap } from './lib/focusTrap';
@@ -62,9 +63,33 @@ async function start() {
 
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-      <App />
+      <ErrorBoundary what="FilePilot" full>
+        <App />
+      </ErrorBoundary>
     </React.StrictMode>
   );
 }
 
-void start();
+// Starting failed before anything could be drawn: say so, and show the
+// window (else the splash screen would stay up for good).
+void start().catch((err) => {
+  console.error('FilePilot could not start:', err);
+  const root = document.getElementById('root');
+  if (root) {
+    root.innerHTML = '';
+    const box = document.createElement('div');
+    box.style.cssText = 'font: 13px system-ui, sans-serif; padding: 32px; color: #ddd; background: #111; height: 100vh;';
+    const title = document.createElement('p');
+    title.textContent = 'FilePilot could not start.';
+    title.style.fontWeight = '600';
+    const detail = document.createElement('pre');
+    detail.textContent = err instanceof Error ? `${err.message}\n${err.stack ?? ''}` : String(err);
+    detail.style.whiteSpace = 'pre-wrap';
+    const again = document.createElement('button');
+    again.textContent = 'Try again';
+    again.onclick = () => window.location.reload();
+    box.append(title, detail, again);
+    root.append(box);
+  }
+  void import('@tauri-apps/api/core').then(({ invoke }) => invoke('close_splashscreen')).catch(() => {});
+});

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { installServerLinks, OPEN_URL_EVENT } from '../../lib/serverLinks';
 import type { ServerUrl } from '../../lib/serverUrl';
 import { Sidebar } from './Sidebar';
@@ -388,6 +389,8 @@ export function AppShell() {
         <div className="flex-1 flex flex-col min-h-0 bg-surface-0 overflow-hidden">
           {/* TabBar: sits directly at the top inside the sheet */}
           <TabBar />
+          {/* A page that fails to draw shows why, in its place (the tabs stay usable). */}
+          <ErrorBoundary what="This tab" resetKey={activeTab?.id}>
           {(() => {
             // A tool: its own page, full size.
             if (activeTab && isToolTab(activeTab)) return toolPane(activeTab);
@@ -416,6 +419,7 @@ export function AppShell() {
             })();
             return files;
           })()}
+          </ErrorBoundary>
         </div>
 
         {/* Status bar */}
