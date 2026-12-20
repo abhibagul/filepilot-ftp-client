@@ -33,7 +33,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { usePluginStore, type PluginManifest } from '../../stores/pluginStore';
-import { usePluginCatalogStore, hasUpdate, needsNewerApp, pageKey } from '../../stores/pluginCatalogStore';
+import { usePluginCatalogStore, hasUpdate, needsNewerApp, pageKey, updateLabel } from '../../stores/pluginCatalogStore';
 import { removePlugin } from '../../lib/pluginActions';
 import { declaredPermissions, type Permission } from '../../lib/pluginContributions';
 import { Switch } from '../layout/settings/PreferencesCards';
@@ -254,7 +254,7 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
       )}
       {update && (
         <button type="button" className={primary} disabled={busy || tooNew} onClick={() => void usePluginCatalogStore.getState().install(entry!)}>
-          {busyId === entry!.id ? <Loader2 size={13} className="animate-spin" /> : <CircleArrowUp size={13} />} Update to {entry!.version}
+          {busyId === entry!.id ? <Loader2 size={13} className="animate-spin" /> : <CircleArrowUp size={13} />} {updateLabel(entry!)}
         </button>
       )}
       {plugin && !plugin.dev && (

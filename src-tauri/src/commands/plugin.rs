@@ -130,6 +130,23 @@ pub struct PluginDetails {
     /// Its own icon (manifest "icon": "icon.svg"), as a data: address.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub icon: Option<String>,
+    /// The SHA-256 of the catalogue file it was installed from (to see a new build).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub installed_sha256: Option<String>,
+}
+
+/// Where FilePilot notes how a plugin was installed, inside its folder.
+const INSTALL_RECORD: &str = ".filepilot-install.json";
+
+fn write_install_record(dir: &Path, sha256: &str, url: &str) {
+    let record = serde_json::json!({ "sha256": sha256.to_ascii_lowercase(), "url": url, "installed_at": chrono::Utc::now().to_rfc3339() });
+    let _ = fs::write(dir.join(INSTALL_RECORD), record.to_string());
+}
+
+/// The SHA-256 of the catalogue file a plugin folder came from, if it came from the catalogue.
+fn installed_sha(dir: &Path) -> Option<String> {
+    let v: Value = serde_json::from_str(&fs::read_to_string(dir.join(INSTALL_RECORD)).ok()?).ok()?;
+    v.get("sha256").and_then(Value::as_str).filter(|s| s.len() == 64).map(str::to_string)
 }
 
 /// Largest icon file a plugin may have.
@@ -208,10 +225,12 @@ pub async fn list_plugins(
                             if let Some(id) = manifest.get("id").and_then(|v| v.as_str()) {
                                 let enabled = !disabled_ids.contains(&id.to_string());
                                 let icon = icon_from_folder(&path, &manifest);
+                                let installed_sha256 = installed_sha(&path);
                                 list.push(PluginDetails {
                                     manifest,
                                     enabled,
                                     icon,
+                                    installed_sha256,
                                 });
                             }
                         }
@@ -749,6 +768,7 @@ pub async fn install_plugin_from_url(
             fs::remove_dir_all(&dest_dir).map_err(|e| format!("Could not remove the old version: {}", e))?;
         }
         copy_dir_all(&root, &dest_dir).map_err(|e| format!("Failed to copy plugin files: {}", e))?;
+        write_install_record(&dest_dir, &actual, &url);
         Ok(manifest)
     })();
     let _ = fs::remove_dir_all(&staging);
@@ -884,6 +904,16 @@ mod tests {
         // Tests are development builds: this computer is allowed; released builds refuse it.
         assert_eq!(allowed_source_text("http://localhost:8787/registry.json"), cfg!(debug_assertions));
         assert_eq!(allowed_source_text("http://127.0.0.1:8787/p.zip"), cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn the_catalogue_file_a_plugin_came_from_is_remembered() {
+        let dir = std::env::temp_dir().join(format!("fp-install-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(installed_sha(&dir), None);
+        write_install_record(&dir, &"AB".repeat(32), "https://example.com/p.zip");
+        assert_eq!(installed_sha(&dir), Some("ab".repeat(32)));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

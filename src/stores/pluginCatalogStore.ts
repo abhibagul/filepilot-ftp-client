@@ -10,6 +10,7 @@ import { usePluginStore, type PluginManifest } from './pluginStore';
 import { useModalStore } from './modalStore';
 import { useToastStore } from './toastStore';
 import { PERMISSION_TEXT, type Permission } from '../lib/pluginContributions';
+import * as api from '../lib/tauri-api';
 
 /** One entry of the catalogue. */
 export interface CatalogPlugin {
@@ -56,7 +57,24 @@ export interface PluginPageData {
   icon?: string;
 }
 
-const installedVersion = (id: string) => usePluginStore.getState().plugins.find((p) => p.manifest.id === id)?.manifest.version;
+/** The setting: install plugin updates by themselves ('false' turns it off). */
+const AUTO_UPDATE_KEY = 'plugin_auto_update';
+/** How often the catalogue is looked at for updates while FilePilot runs. */
+const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
+
+/** Look for plugin updates soon after start, then every few hours. Returns the stop. */
+export function startPluginUpdates(firstAfterMs = 20_000): () => void {
+  const check = () => void usePluginCatalogStore.getState().checkForUpdates();
+  const first = setTimeout(check, firstAfterMs);
+  const every = setInterval(check, UPDATE_EVERY_MS);
+  return () => {
+    clearTimeout(first);
+    clearInterval(every);
+  };
+}
+
+const installedOf = (id: string) => usePluginStore.getState().plugins.find((p) => p.manifest.id === id && !p.dev);
+const installedVersion = (id: string) => installedOf(id)?.manifest.version;
 
 interface CatalogState {
   catalog: CatalogPlugin[] | null;
@@ -67,6 +85,11 @@ interface CatalogState {
   appVersion: string;
   /** Plugin being downloaded. */
   busyId: string | null;
+  /** Install updates by themselves (Plugins → ⋯ → Update plugins automatically). */
+  autoUpdate: boolean;
+  setAutoUpdate: (on: boolean) => Promise<void>;
+  /** Look in the catalogue for updates; with automatic updates on, install those that ask for nothing new. */
+  checkForUpdates: () => Promise<void>;
   /** Load once (the first time the Plugins view opens); `force` to refresh. */
   load: (force?: boolean) => Promise<void>;
   install: (p: CatalogPlugin) => Promise<void>;
@@ -80,15 +103,40 @@ interface CatalogState {
 /** Where a page is kept: installed plugins by their folder, others by catalogue version. */
 export function pageKey(pluginId: string): string {
   const installed = usePluginStore.getState().plugins.find((p) => p.manifest.id === pluginId);
-  if (installed) return `${pluginId}@installed:${installed.manifest.version}:${installed.dev ?? ''}`;
+  if (installed) return `${pluginId}@installed:${installed.manifest.version}:${installed.dev ?? ''}:${installed.installed_sha256 ?? ''}`;
   const entry = usePluginCatalogStore.getState().catalog?.find((c) => c.id === pluginId);
   return `${pluginId}@${entry?.version ?? '?'}`;
 }
 
-/** The catalogue's version is newer than the installed one. */
+/**
+ * What the catalogue has over the installed copy: a newer version, or a new
+ * build of the same version (its file differs from the one installed, as
+ * while trying a plugin from a local catalogue). Null: nothing new, or not
+ * installed from a catalogue (a plugin folder you are developing).
+ */
+export function updateKind(p: CatalogPlugin): 'version' | 'build' | null {
+  const installed = installedOf(p.id);
+  if (!installed) return null;
+  const cmp = compareVersions(p.version, installed.manifest.version);
+  if (cmp > 0) return 'version';
+  if (cmp === 0 && installed.installed_sha256 && p.sha256 && installed.installed_sha256.toLowerCase() !== p.sha256.toLowerCase()) return 'build';
+  return null;
+}
+
+/** The catalogue has something newer than the installed copy. */
 export function hasUpdate(p: CatalogPlugin): boolean {
-  const v = installedVersion(p.id);
-  return !!v && compareVersions(p.version, v) > 0;
+  return updateKind(p) !== null;
+}
+
+/** "Update to 1.2.0", or "Update (new build of 1.1.0)". */
+export function updateLabel(p: CatalogPlugin): string {
+  return updateKind(p) === 'build' ? `Update (new build of ${p.version})` : `Update to ${p.version}`;
+}
+
+/** An update that asks for permissions the installed copy did not have. */
+export function asksForMore(p: CatalogPlugin): boolean {
+  const had = installedOf(p.id)?.manifest.permissions ?? [];
+  return (p.permissions ?? []).some((x) => !had.includes(x));
 }
 
 export function needsNewerApp(p: CatalogPlugin, appVersion: string): boolean {
@@ -126,6 +174,35 @@ export const usePluginCatalogStore = create<CatalogState>((set, get) => {
     loading: false,
     appVersion: '0.0.0',
     busyId: null,
+    autoUpdate: true,
+
+    setAutoUpdate: async (on) => {
+      set({ autoUpdate: on });
+      await api.saveSetting(AUTO_UPDATE_KEY, String(on)).catch(() => {});
+      if (on) void get().checkForUpdates();
+    },
+
+    checkForUpdates: async () => {
+      if (!usePluginStore.getState().isLoaded) return;
+      const saved = await api.getSetting(AUTO_UPDATE_KEY).catch(() => null);
+      set({ autoUpdate: saved !== 'false' });
+      await get().load(true);
+      if (!get().autoUpdate || get().busyId) return;
+      // Quietly: only updates that ask for nothing more than the installed copy has.
+      const quiet = updatable(get().catalog, get().appVersion).filter((p) => !asksForMore(p));
+      const done: string[] = [];
+      for (const p of quiet) {
+        try {
+          await invoke('install_plugin_from_url', { url: p.download, sha256: p.sha256, pluginId: p.id, permissions: p.permissions ?? [] });
+          done.push(`${p.name} ${p.version}`);
+        } catch (e) {
+          console.warn(`[Plugins] Could not update ${p.name}: ${e}`);
+        }
+      }
+      if (!done.length) return;
+      await usePluginStore.getState().initializePlugins();
+      toast(`Plugins updated: ${done.join(', ')}.`, 'success', 6000);
+    },
 
     load: async (force = false) => {
       if ((loaded && !force) || get().loading) return;
@@ -194,12 +271,8 @@ export const usePluginCatalogStore = create<CatalogState>((set, get) => {
 
     updateAll: async () => {
       const list = updatable(get().catalog, get().appVersion);
-      const installed = usePluginStore.getState().plugins;
       // Updates that ask for more than the installed version are reviewed one by one.
-      const asksMore = list.filter((p) => {
-        const had = installed.find((i) => i.manifest.id === p.id)?.manifest.permissions ?? [];
-        return (p.permissions ?? []).some((x) => !had.includes(x));
-      });
+      const asksMore = list.filter(asksForMore);
       if (asksMore.length) {
         toast(`${asksMore.map((p) => p.name).join(', ')} ask(s) for more than before: update them one at a time.`, 'info', 8000);
       }
@@ -207,7 +280,10 @@ export const usePluginCatalogStore = create<CatalogState>((set, get) => {
       if (!plain.length) return;
       const ok = await useModalStore
         .getState()
-        .confirm(`Update ${plain.length} plugin(s)?`, plain.map((p) => `• ${p.name}: ${installedVersion(p.id)} → ${p.version}`).join('\n'));
+        .confirm(
+          `Update ${plain.length} plugin(s)?`,
+          plain.map((p) => `• ${p.name}: ${updateKind(p) === 'build' ? `new build of ${p.version}` : `${installedVersion(p.id)} → ${p.version}`}`).join('\n'),
+        );
       if (!ok) return;
       let done = 0;
       for (const p of plain) if (await download(p)) done++;

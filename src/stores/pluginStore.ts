@@ -67,6 +67,8 @@ export interface PluginDetails {
   dev?: string;
   /** Its own icon file (manifest "icon": "icon.svg"), as a data: address. */
   icon?: string;
+  /** SHA-256 of the catalogue file it was installed from (a new build of the same version is an update). */
+  installed_sha256?: string;
 }
 
 export interface RegisteredCommand extends PluginCommand {

@@ -24,7 +24,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { usePluginStore, type PluginDetails } from '../../stores/pluginStore';
-import { usePluginCatalogStore, hasUpdate, needsNewerApp, updatable, type CatalogPlugin } from '../../stores/pluginCatalogStore';
+import { usePluginCatalogStore, hasUpdate, needsNewerApp, updatable, updateLabel, type CatalogPlugin } from '../../stores/pluginCatalogStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useModalStore } from '../../stores/modalStore';
 import { getSetting, saveSetting } from '../../lib/tauri-api';
@@ -56,6 +56,7 @@ export function PluginsViewActions() {
   const loading = usePluginCatalogStore((s) => s.loading);
   const catalog = usePluginCatalogStore((s) => s.catalog);
   const appVersion = usePluginCatalogStore((s) => s.appVersion);
+  const autoUpdate = usePluginCatalogStore((s) => s.autoUpdate);
   usePluginStore((s) => s.plugins); // updates depend on what is installed
   const updates = updatable(catalog, appVersion).length;
   const cls = 'p-1 rounded-md text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer';
@@ -64,6 +65,14 @@ export function PluginsViewActions() {
     ...(updates
       ? [{ kind: 'item' as const, label: `Update all (${updates})`, icon: <CircleArrowUp size={13} />, onSelect: () => void usePluginCatalogStore.getState().updateAll() }]
       : []),
+    {
+      kind: 'item',
+      label: 'Update plugins automatically',
+      icon: <CircleArrowUp size={13} />,
+      checked: autoUpdate,
+      hint: 'Installs new versions by itself; those asking for more permissions still wait for you',
+      onSelect: () => void usePluginCatalogStore.getState().setAutoUpdate(!autoUpdate),
+    },
     { kind: 'separator' },
     { kind: 'header', label: 'Build your own' },
     { kind: 'item', label: 'New plugin…', icon: <FilePlus2 size={13} />, onSelect: () => void newPlugin() },
@@ -142,7 +151,7 @@ function InstalledRow({ plugin, catalogEntry, onMenu }: { plugin: PluginDetails;
         </span>
       </span>
       {error && <AlertTriangle size={13} className="shrink-0 text-accent-red" aria-label="Not running" />}
-      {update && <CircleArrowUp size={13} className="shrink-0 text-brand-500" aria-label={`Update to ${catalogEntry!.version}`} />}
+      {update && <CircleArrowUp size={13} className="shrink-0 text-brand-500" aria-label={updateLabel(catalogEntry!)} />}
     </button>
   );
 }
