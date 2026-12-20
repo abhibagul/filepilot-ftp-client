@@ -93,6 +93,15 @@ function FormSection({ id, title, hint, children }: { id: string; title: string;
 /** Native cloud APIs (the rest are S3-compatible or personal drives). */
 const NATIVE_IDS = ['aws', 'aliyun', 'tencent', 'huawei', 'gcs', 'azure'];
 
+/** Choices for an FTP server's clock: find out, or UTC−12 … UTC+14 (half and quarter hours where they exist). */
+const TIME_OFFSETS = [
+  { value: '', label: 'Find out automatically' },
+  ...[-720, -660, -600, -570, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60, 0, 60, 120, 180, 210, 240, 270, 300, 330, 345, 360, 390, 420, 480, 525, 540, 570, 600, 630, 660, 720, 765, 780, 840].map((m) => ({
+    value: String(m),
+    label: `UTC${m < 0 ? '−' : '+'}${Math.floor(Math.abs(m) / 60)}${Math.abs(m) % 60 ? `:${String(Math.abs(m) % 60).padStart(2, '0')}` : ''}${m === 0 ? ' (same as UTC)' : ''}`,
+  })),
+];
+
 export function ConnectionModal({ onClose, editProfile = null, fromUrl = null }: ConnectionModalProps) {
   const connect = useConnectionStore((s) => s.connect);
   const saveProfile = useConnectionStore((s) => s.saveProfile);
@@ -121,6 +130,8 @@ export function ConnectionModal({ onClose, editProfile = null, fromUrl = null }:
   // FTPS
   const [ftpsMode, setFtpsMode] = useState<'explicit' | 'implicit'>('explicit');
   const [ftpsAcceptInvalid, setFtpsAcceptInvalid] = useState(false);
+  /** FTP server's clock, minutes ahead of UTC ('' = find out by itself). */
+  const [ftpTimeOffset, setFtpTimeOffset] = useState('');
 
   // WebDAV
   const [webdavToken, setWebdavToken] = useState('');
@@ -220,6 +231,7 @@ export function ConnectionModal({ onClose, editProfile = null, fromUrl = null }:
     setUsername(p.username ?? '');
     if (o.ftps_mode === 'implicit' || o.ftps_mode === 'explicit') setFtpsMode(o.ftps_mode);
     if (o.ftps_accept_invalid_certs === 'true') setFtpsAcceptInvalid(true);
+    if (o.ftp_time_offset) setFtpTimeOffset(o.ftp_time_offset);
     const secrets = (o.secret_options ?? '').split(',');
     if (secrets.includes('private_key') || o.private_key) {
       setAuthMode('keypair');
@@ -393,6 +405,7 @@ export function ConnectionModal({ onClose, editProfile = null, fromUrl = null }:
         if (preset.protocol === 'onedrive' && msTenant.trim()) options.ms_tenant = msTenant.trim();
       }
     }
+    if ((mode === 'ftp' || mode === 'ftps') && ftpTimeOffset !== '') options.ftp_time_offset = ftpTimeOffset;
     if (mode === 'ftps') {
       options.ftps_mode = ftpsMode;
       if (ftpsAcceptInvalid) options.ftps_accept_invalid_certs = 'true';
@@ -1065,8 +1078,26 @@ export function ConnectionModal({ onClose, editProfile = null, fromUrl = null }:
               )}
             </FormSection>
 
-            {(mode === 'sftp' || mode === 'ftps' || isCloud) && (
+            {(mode === 'sftp' || mode === 'ftp' || mode === 'ftps' || isCloud) && (
               <FormSection id="advanced" title="Advanced" hint="Usually not needed.">
+                {(mode === 'ftp' || mode === 'ftps') && (
+                  <div className="text-left">
+                    <label className="block text-xs font-semibold text-text-primary mb-1" htmlFor="ftp-tz">
+                      Server time zone
+                    </label>
+                    <div className="max-w-xs">
+                      <Select
+                        value={ftpTimeOffset}
+                        onChange={setFtpTimeOffset}
+                        aria-label="Server time zone"
+                        options={TIME_OFFSETS}
+                      />
+                    </div>
+                    <p className="text-[11px] text-text-muted mt-1">
+                      Some servers list times in their own clock. FilePilot works it out by itself; set it here if file times look hours off.
+                    </p>
+                  </div>
+                )}
                 {mode === 'ftps' && (
                   <label className="flex items-start gap-2 cursor-pointer select-none text-left">
                     <input type="checkbox" checked={ftpsAcceptInvalid} onChange={(e) => setFtpsAcceptInvalid(e.target.checked)} className="accent-[#00b857] mt-0.5" />

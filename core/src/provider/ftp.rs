@@ -307,6 +307,27 @@ pub struct FtpProvider {
     home: Option<String>,
     /// Permissions for what this connection makes (its settings).
     new_modes: super::NewItemModes,
+    /// How far the server's clock is ahead of UTC, in minutes: LIST shows
+    /// times in the server's time zone (MLSD and MDTM give UTC). Set in the
+    /// connection's settings, else found out from one file (see `detect_offset`).
+    time_offset: Arc<std::sync::Mutex<Option<i64>>>,
+    /// The offset was set by hand, or finding it out was already tried.
+    offset_settled: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The time zone setting: minutes ahead of UTC ("330", "-480"), or nothing for "find out".
+fn offset_option(options: &std::collections::HashMap<String, String>) -> Option<i64> {
+    options.get("ftp_time_offset").and_then(|v| v.trim().parse::<i64>().ok()).filter(|m| m.abs() <= 14 * 60)
+}
+
+/// The server's offset from a file's LIST time (its local clock, to the
+/// minute) and its MDTM time (UTC): whole quarter hours, within ±14 h.
+fn detect_offset(listed: chrono::DateTime<chrono::Utc>, utc: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+    let minutes = (listed - utc).num_seconds() as f64 / 60.0;
+    let quarters = (minutes / 15.0).round() as i64;
+    let offset = quarters * 15;
+    // LIST drops the seconds: what is left over must be under a couple of minutes.
+    ((minutes - offset as f64).abs() <= 2.0 && offset.abs() <= 14 * 60).then_some(offset)
 }
 
 impl FtpProvider {
@@ -321,6 +342,8 @@ impl FtpProvider {
             no_mlsd: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             home: None,
             new_modes: Default::default(),
+            time_offset: Arc::new(std::sync::Mutex::new(None)),
+            offset_settled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -438,6 +461,11 @@ fn entry_from_listing(file: &FtpFile, line: &str, full_path: &str) -> RemoteEntr
         owner: list_owner(line).map(|(o, _)| o),
         group: list_owner(line).map(|(_, g)| g),
     }
+}
+
+/// A LIST line with a time of day ("Dec 18 01:52"), not only a year.
+fn line_has_time(line: &str) -> bool {
+    line.split_whitespace().any(|w| w.len() == 5 && w.as_bytes()[2] == b':' && w.chars().filter(|c| c.is_ascii_digit()).count() == 4)
 }
 
 /// LIST gives recent files a date without a year ("Dec 18 01:52"), which the
@@ -620,6 +648,9 @@ impl TransferProvider for FtpProvider {
     #[instrument(skip(self, config), fields(host = %config.host, port = config.effective_port()))]
     async fn connect(&mut self, config: &ConnectionConfig) -> Result<(), ProviderError> {
         self.new_modes = super::NewItemModes::from_options(&config.options);
+        let fixed = offset_option(&config.options);
+        *self.time_offset.lock().unwrap_or_else(|e| e.into_inner()) = fixed;
+        self.offset_settled.store(fixed.is_some(), std::sync::atomic::Ordering::Relaxed);
         let port = config.effective_port();
         let host = config.host.trim().to_string();
 
@@ -830,6 +861,7 @@ impl TransferProvider for FtpProvider {
         if !listed {
             let lines = if in_folder { ftp.list(None).await } else { ftp.list(Some(path)).await }
                 .map_err(|e| ProviderError::Protocol(format!("list: {}", e)))?;
+            let mut recent: Option<(String, chrono::DateTime<chrono::Utc>)> = None;
             for line in lines {
                 if let Ok(file) = FtpFile::from_str(&line) {
                     let name = file.name().to_string();
@@ -837,7 +869,34 @@ impl TransferProvider for FtpProvider {
                         continue;
                     }
                     let full_path = join_remote(&resolved_path, &name);
-                    entries.push(entry_from_listing(&file, &line, &full_path));
+                    let entry = entry_from_listing(&file, &line, &full_path);
+                    // A file listed to the minute ("Dec 18 01:52"): good for finding the offset.
+                    if recent.is_none() && entry.entry_type == EntryType::File && line_has_time(&line) {
+                        if let Some(t) = entry.modified {
+                            recent = Some((full_path.clone(), t));
+                        }
+                    }
+                    entries.push(entry);
+                }
+            }
+            // Once per connection: MDTM (UTC) against LIST (the server's clock).
+            if !self.offset_settled.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Some((file, listed_at)) = recent {
+                    self.offset_settled.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if let Ok(utc) = ftp.mdtm(&file).await {
+                        let found = detect_offset(listed_at, chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(utc, chrono::Utc));
+                        debug!("FTP server clock offset found: {:?} minutes", found);
+                        *self.time_offset.lock().unwrap_or_else(|e| e.into_inner()) = found;
+                    }
+                }
+            }
+            // LIST times are the server's local time: back to UTC.
+            let offset = *self.time_offset.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(minutes) = offset.filter(|m| *m != 0) {
+                for e in &mut entries {
+                    if let Some(t) = e.modified {
+                        e.modified = Some(t - chrono::Duration::minutes(minutes));
+                    }
                 }
             }
         }
@@ -1091,6 +1150,29 @@ mod tests {
         assert_eq!(listed_time(parsed, dated, now), parsed);
         let recent = chrono::Utc.with_ymd_and_hms(2027, 1, 2, 9, 0, 0).unwrap();
         assert_eq!(listed_time(recent, line, now), recent);
+    }
+
+    #[test]
+    fn finds_the_server_clock_offset() {
+        use chrono::TimeZone;
+        let utc = chrono::Utc.with_ymd_and_hms(2027, 3, 1, 10, 7, 42).unwrap();
+        // India (+5:30): LIST shows 15:37, without the seconds.
+        let listed = chrono::Utc.with_ymd_and_hms(2027, 3, 1, 15, 37, 0).unwrap();
+        assert_eq!(detect_offset(listed, utc), Some(330));
+        // California (-8): 02:07.
+        let listed = chrono::Utc.with_ymd_and_hms(2027, 3, 1, 2, 7, 0).unwrap();
+        assert_eq!(detect_offset(listed, utc), Some(-480));
+        // Same clock.
+        assert_eq!(detect_offset(chrono::Utc.with_ymd_and_hms(2027, 3, 1, 10, 7, 0).unwrap(), utc), Some(0));
+        // Not a clock difference (the file changed between the two answers).
+        assert_eq!(detect_offset(chrono::Utc.with_ymd_and_hms(2027, 3, 1, 10, 30, 0).unwrap(), utc), None);
+        let opts = |v: &str| [("ftp_time_offset".to_string(), v.to_string())].into_iter().collect();
+        assert_eq!(offset_option(&opts("330")), Some(330));
+        assert_eq!(offset_option(&opts("-480")), Some(-480));
+        assert_eq!(offset_option(&opts("")), None);
+        assert_eq!(offset_option(&opts("9999")), None);
+        assert!(line_has_time("-rw-r--r-- 1 u g 12 Dec 18 01:52 a.txt"));
+        assert!(!line_has_time("-rw-r--r-- 1 u g 12 Dec 18  2025 a.txt"));
         assert!(parse_mlsd_line("garbage", "/").is_none());
         let link = parse_mlsd_line("type=OS.unix=slink:/etc;modify=20240101000000; etc", "/").unwrap();
         assert_eq!(link.entry_type, EntryType::Symlink);
