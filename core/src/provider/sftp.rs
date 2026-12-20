@@ -20,6 +20,8 @@ pub struct SftpProvider {
     /// Sizes of the files looked at last: a transfer looks at a file just
     /// before reading it, so reading need not ask again (a round trip each).
     recent_sizes: std::sync::Mutex<std::collections::VecDeque<(String, u64, std::time::Instant)>>,
+    /// Permissions for what this connection makes (its settings).
+    new_modes: super::NewItemModes,
 }
 
 impl SftpProvider {
@@ -30,6 +32,7 @@ impl SftpProvider {
             sftp: None,
             tunnel_shutdown: None,
             recent_sizes: Default::default(),
+            new_modes: Default::default(),
         }
     }
 
@@ -237,6 +240,10 @@ impl TransferProvider for SftpProvider {
         Protocol::Sftp
     }
 
+    fn new_item_modes(&self) -> super::NewItemModes {
+        self.new_modes.clone()
+    }
+
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             can_resume: true,
@@ -255,6 +262,7 @@ impl TransferProvider for SftpProvider {
 
     #[instrument(skip(self, config), fields(host = %config.host, port = config.effective_port()))]
     async fn connect(&mut self, config: &ConnectionConfig) -> Result<(), ProviderError> {
+        self.new_modes = super::NewItemModes::from_options(&config.options);
         let port = config.effective_port();
         let host = &config.host;
 

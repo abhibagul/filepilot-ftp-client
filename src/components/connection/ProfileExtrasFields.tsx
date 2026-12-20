@@ -16,6 +16,9 @@ export interface ProfileExtras {
   webUrl: string;
   webRoot: string;
   notes: string;
+  /** Permissions given to uploads, new files and new folders (empty: the server's own). */
+  uploadFileMode: string;
+  uploadDirMode: string;
 }
 
 export function extrasFromProfile(p?: ConnectionProfile | null): ProfileExtras {
@@ -31,6 +34,8 @@ export function extrasFromProfile(p?: ConnectionProfile | null): ProfileExtras {
     webUrl: o.ui_web_url ?? '',
     webRoot: o.ui_web_root ?? '',
     notes: o.ui_notes ?? '',
+    uploadFileMode: o.upload_file_mode ?? '',
+    uploadDirMode: o.upload_dir_mode ?? '',
   };
 }
 
@@ -47,6 +52,8 @@ export function applyExtras(options: Record<string, string>, e: ProfileExtras): 
   set('ui_web_url', e.webUrl);
   set('ui_web_root', e.webRoot);
   set('ui_notes', e.notes);
+  if (/^[0-7]{3,4}$/.test(e.uploadFileMode.trim())) set('upload_file_mode', e.uploadFileMode);
+  if (/^[0-7]{3,4}$/.test(e.uploadDirMode.trim())) set('upload_dir_mode', e.uploadDirMode);
   return options;
 }
 
@@ -144,7 +151,7 @@ export function OrganiseFields({ value, onChange, compact }: { value: ProfileExt
 }
 
 /** Start folders and the website address. */
-export function FolderFields({ value, onChange }: { value: ProfileExtras; onChange: (v: ProfileExtras) => void }) {
+export function FolderFields({ value, onChange, chmod = false }: { value: ProfileExtras; onChange: (v: ProfileExtras) => void; chmod?: boolean }) {
   const set = <K extends keyof ProfileExtras>(k: K, v: ProfileExtras[K]) => onChange({ ...value, [k]: v });
   return (
     <div className="space-y-5">
@@ -193,6 +200,44 @@ export function FolderFields({ value, onChange }: { value: ProfileExtras; onChan
           </p>
         )}
       </div>
+      {chmod && (
+        <div className="space-y-3">
+          <h4 className="text-xs font-semibold text-text-primary">Permissions for new files and folders</h4>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={sectionLabel} htmlFor="mode-files">
+                Files
+              </label>
+              <input
+                id="mode-files"
+                value={value.uploadFileMode}
+                inputMode="numeric"
+                maxLength={4}
+                onChange={(e) => set('uploadFileMode', e.target.value.replace(/[^0-7]/g, ''))}
+                placeholder="The server's own, e.g. 644"
+                className={sectionInput}
+              />
+            </div>
+            <div>
+              <label className={sectionLabel} htmlFor="mode-dirs">
+                Folders
+              </label>
+              <input
+                id="mode-dirs"
+                value={value.uploadDirMode}
+                inputMode="numeric"
+                maxLength={4}
+                onChange={(e) => set('uploadDirMode', e.target.value.replace(/[^0-7]/g, ''))}
+                placeholder="The server's own, e.g. 755"
+                className={sectionInput}
+              />
+            </div>
+          </div>
+          <p className="text-[11px] text-text-muted">
+            Given to what you upload or make here. Files you replace keep the permissions they had. Leave empty to let the server decide.
+          </p>
+        </div>
+      )}
     </div>
   );
 }

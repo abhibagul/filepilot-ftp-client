@@ -505,6 +505,25 @@ async function sshTests(id) {
     assert(into && /into itself/.test(into), `A folder was copied into itself: ${into}`);
   });
 
+  await test("SSH: new files and folders get the connection's permissions", async () => {
+    const modesId = await app(
+      'saveProfile',
+      { name: 'E2E SSH modes', protocol: 'sftp', host: '127.0.0.1', port: 2223, username: 'tester', options: { host_key_policy: 'accept_any', upload_file_mode: '640', upload_dir_mode: '750' } },
+      'password'
+    );
+    await app('fp', 'mkdir', [modesId, `${base}/modes/inner`]);
+    await app('fp', 'writeText', [modesId, `${base}/modes/inner/new.txt`, 'new']);
+    const out = await app('fp', 'ssh', [id, `stat -c '%a %n' ${base}/modes/inner ${base}/modes/inner/new.txt`]);
+    const text = String(out.stdout ?? out);
+    assert(/^750 .*\/inner$/m.test(text), `The new folder: ${text}`);
+    assert(/^640 .*new\.txt$/m.test(text), `The new file: ${text}`);
+    // Replaced, a file keeps what it had.
+    await app('fp', 'ssh', [id, `chmod 604 ${base}/modes/inner/new.txt`]);
+    await app('fp', 'writeText', [modesId, `${base}/modes/inner/new.txt`, 'changed']);
+    const again = await app('fp', 'ssh', [id, `stat -c '%a' ${base}/modes/inner/new.txt`]);
+    assert(String(again.stdout ?? again).trim() === '604', `A replaced file took the new-file mode: ${JSON.stringify(again)}`);
+  });
+
   await test('SSH: permissions for a whole folder: folders and files each get their own mode', async () => {
     await write(`${base}/perm/a.php`, 'a');
     await write(`${base}/perm/sub/b.css`, 'b');

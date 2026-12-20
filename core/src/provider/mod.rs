@@ -333,6 +333,12 @@ pub trait TransferProvider: Send + Sync {
     /// Declare what this provider can do.
     fn capabilities(&self) -> ProviderCapabilities;
 
+    /// Permissions for files and folders made through this connection (its
+    /// settings, e.g. 644 and 755); none by default.
+    fn new_item_modes(&self) -> NewItemModes {
+        NewItemModes::default()
+    }
+
     // ── Connection lifecycle ────────────────────────────────────
 
     /// Establish a connection.
@@ -479,6 +485,38 @@ pub fn octal_from_permissions(perms: &str) -> Option<String> {
     Some(if special > 0 { format!("{}{}", special, base) } else { base })
 }
 
+
+/// Permissions a connection gives the files and folders it makes (uploads,
+/// new files, new folders), from its settings `upload_file_mode` and
+/// `upload_dir_mode`. Replaced files keep their own (see [`replace_with`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NewItemModes {
+    pub file: Option<String>,
+    pub dir: Option<String>,
+}
+
+impl NewItemModes {
+    pub fn from_options(options: &HashMap<String, String>) -> Self {
+        let mode = |k: &str| {
+            options
+                .get(k)
+                .map(|v| v.trim().to_string())
+                .filter(|v| (3..=4).contains(&v.len()) && v.chars().all(|c| ('0'..='7').contains(&c)))
+        };
+        Self { file: mode("upload_file_mode"), dir: mode("upload_dir_mode") }
+    }
+}
+
+/// Give a newly made item its connection's permissions (nothing when none
+/// are set, or when the server refuses: the item is there all the same).
+pub async fn apply_new_mode(provider: &dyn TransferProvider, path: &str, is_dir: bool) {
+    let modes = provider.new_item_modes();
+    let mode = if is_dir { modes.dir } else { modes.file };
+    if let Some(mode) = mode {
+        let _ = provider.set_permissions(path, &mode).await;
+    }
+}
+
 /// Put `partial` in the place of `target`, which may exist: renamed over it
 /// where the server allows, else after deleting it. The old file's
 /// permissions are kept (a private config stays private, a script runnable).
@@ -512,6 +550,15 @@ mod permission_tests {
         assert_eq!(o("-rwSr--r--").as_deref(), Some("4644"));
         assert_eq!(o("0644"), None);
         assert_eq!(o(""), None);
+    }
+
+    #[test]
+    fn new_item_modes_come_from_the_connection_settings() {
+        use super::NewItemModes;
+        let opts = |f: &str, d: &str| [("upload_file_mode".to_string(), f.to_string()), ("upload_dir_mode".to_string(), d.to_string())].into_iter().collect();
+        assert_eq!(NewItemModes::from_options(&opts("644", "755")), NewItemModes { file: Some("644".into()), dir: Some("755".into()) });
+        assert_eq!(NewItemModes::from_options(&opts(" 0640 ", "")), NewItemModes { file: Some("0640".into()), dir: None });
+        assert_eq!(NewItemModes::from_options(&opts("rw-", "999")), NewItemModes::default());
     }
 
     #[tokio::test]

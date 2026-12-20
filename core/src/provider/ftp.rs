@@ -305,6 +305,8 @@ pub struct FtpProvider {
     /// moves with every listing, so "." is resolved from here, not from it
     /// (the bin once landed in whatever folder was listed last).
     home: Option<String>,
+    /// Permissions for what this connection makes (its settings).
+    new_modes: super::NewItemModes,
 }
 
 impl FtpProvider {
@@ -318,6 +320,7 @@ impl FtpProvider {
             pool_disabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             no_mlsd: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             home: None,
+            new_modes: Default::default(),
         }
     }
 
@@ -593,6 +596,10 @@ impl TransferProvider for FtpProvider {
         self.protocol
     }
 
+    fn new_item_modes(&self) -> super::NewItemModes {
+        self.new_modes.clone()
+    }
+
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             can_resume: true,
@@ -612,6 +619,7 @@ impl TransferProvider for FtpProvider {
 
     #[instrument(skip(self, config), fields(host = %config.host, port = config.effective_port()))]
     async fn connect(&mut self, config: &ConnectionConfig) -> Result<(), ProviderError> {
+        self.new_modes = super::NewItemModes::from_options(&config.options);
         let port = config.effective_port();
         let host = config.host.trim().to_string();
 

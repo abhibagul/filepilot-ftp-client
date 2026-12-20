@@ -1333,7 +1333,7 @@ export function ConnectionModal({ onClose, editProfile = null, fromUrl = null }:
                       </label>
                     </div>
                     <OrganiseFields value={extras} onChange={setExtras} compact />
-                    {!isDrive && <FolderFields value={extras} onChange={setExtras} />}
+                    {!isDrive && <FolderFields value={extras} onChange={setExtras} chmod={mode === 'sftp' || mode === 'ftp' || mode === 'ftps'} />}
                   </div>
                 )}
               </section>

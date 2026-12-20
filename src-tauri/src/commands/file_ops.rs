@@ -114,10 +114,13 @@ pub async fn create_directory(
             .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
-        provider
-            .mkdir(&path, recursive)
-            .await
-            .map_err(|e| e.to_string())
+        let made = provider.new_item_modes().dir.is_some() && provider.stat(&path).await.is_err();
+        let res = provider.mkdir(&path, recursive).await.map_err(|e| e.to_string());
+        if res.is_ok() && made {
+            // The connection's permissions for new folders, if set.
+            filepilot_core::provider::apply_new_mode(&**provider, &path, true).await;
+        }
+        res
     };
 
     match res {
@@ -509,6 +512,10 @@ pub async fn write_file_content(
             filepilot_core::provider::replace_with(&**provider, &partial, &path, old.as_ref())
                 .await
                 .map_err(|e| format!("Saved as {}, but it could not replace the file: {}", partial, e))?;
+        }
+        if old.is_none() && !provider.capabilities().atomic_upload {
+            // A new file: the connection's permissions for new files, if set.
+            filepilot_core::provider::apply_new_mode(&**provider, &path, false).await;
         }
     };
 

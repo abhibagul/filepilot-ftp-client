@@ -741,6 +741,10 @@ impl TransferEngine {
                 FilePilotError::Transfer(format!("Rename completed file failed: {}", e))
             })?;
         }
+        if !dest_exists {
+            // A new file: the connection's permissions for new files, if set.
+            crate::provider::apply_new_mode(dest, dest_path, false).await;
+        }
 
         preserve_mtime(dest, dest_path, stat.modified).await;
 
@@ -798,7 +802,12 @@ impl TransferEngine {
                 return Err(FilePilotError::Transfer(format!("{}: folder nesting too deep", source_path)));
             }
             if !dry_run {
+                // A folder made here gets the connection's permissions for new folders.
+                let made = dest.new_item_modes().dir.is_some() && dest.stat(&dest_path).await.is_err();
                 dest.mkdir(&dest_path, true).await?;
+                if made {
+                    crate::provider::apply_new_mode(dest, &dest_path, true).await;
+                }
             }
             let existing: HashMap<String, (Option<u64>, Option<DateTime<Utc>>)> = if with_dest {
                 dest.list_dir(&dest_path)
@@ -1523,6 +1532,9 @@ impl TransferEngine {
         crate::provider::replace_with(dest, temp_path, dest_path, old.as_ref()).await.map_err(|e| {
             FilePilotError::Transfer(format!("Rename completed file failed: {}", e))
         })?;
+        if old.is_none() {
+            crate::provider::apply_new_mode(dest, dest_path, false).await;
+        }
 
         if let Ok(src) = source.stat(source_path).await {
             preserve_mtime(dest, dest_path, src.modified).await;
