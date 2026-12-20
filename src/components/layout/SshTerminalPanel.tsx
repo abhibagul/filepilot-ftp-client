@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { takeTerminalDir, cdCommand, shellWord, TERMINAL_HERE_EVENT } from '../../lib/terminalHere';
+import { takeTerminalDir, cdCommand, shellWord, TERMINAL_HERE_EVENT, looksLikePrompt, quietCdCommand } from '../../lib/terminalHere';
 import { Terminal } from 'xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import { SearchAddon } from 'xterm-addon-search';
@@ -608,6 +608,42 @@ export function SshTerminalPanel() {
     }
   };
 
+  /** A folder the terminal should go to as soon as it is free (the newest wins). */
+  const pendingCdRef = useRef<{ paneId: string; target: string; since: number } | null>(null);
+  const cdTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (cdTimerRef.current) window.clearTimeout(cdTimerRef.current);
+  }, []);
+
+  /**
+   * Take a terminal to `target` without getting in the way: only at a
+   * prompt (never into vim, top or a half-typed command: it waits until the
+   * shell is back), and the line it types is erased once it worked.
+   */
+  const typeCd = (paneId: string, target: string) => {
+    pendingCdRef.current = { paneId, target, since: Date.now() };
+    if (cdTimerRef.current) window.clearTimeout(cdTimerRef.current);
+    const tryNow = () => {
+      cdTimerRef.current = null;
+      const p = pendingCdRef.current;
+      const session = p && terminalsRef.current[p.paneId];
+      if (!p || !session) return;
+      const b = session.term.buffer.active;
+      const line = b.getLine(b.baseY + b.cursorY)?.translateToString(false) ?? '';
+      const ready = b.type !== 'alternate' && looksLikePrompt(line.slice(0, b.cursorX)) && line.slice(b.cursorX).trim() === '';
+      if (!ready) {
+        // Busy: look again shortly, for a while.
+        if (Date.now() - p.since < 10 * 60 * 1000) cdTimerRef.current = window.setTimeout(tryNow, 700);
+        else pendingCdRef.current = null;
+        return;
+      }
+      pendingCdRef.current = null;
+      const cmd = quietCdCommand(p.target, b.cursorX, session.term.cols);
+      invoke('write_ssh_input', { tabId: p.paneId, data: Array.from(new TextEncoder().encode(cmd)) }).catch(() => {});
+    };
+    tryNow();
+  };
+
   const handleSyncPath = () => {
     const currentRemotePath = useFileSystemStore.getState().remotePath;
     if (!activeTabId || !currentRemotePath) return;
@@ -618,10 +654,8 @@ export function SshTerminalPanel() {
     updateTabDirectory(activeTabId, sshTarget);
     lastSyncPathRef.current = currentRemotePath;
 
-    // Send cd command to terminal to force it to align
-    const cdCmd = cdCommand(sshTarget);
-    const bytes = Array.from(new TextEncoder().encode(cdCmd));
-    invoke('write_ssh_input', { tabId: activeTabId, data: bytes }).catch(() => {});
+    // Take the terminal there (at its prompt, without leaving a line behind).
+    typeCd(activeTabId, sshTarget);
     
     // Focus terminal
     const session = terminalsRef.current[activeTabId];
@@ -886,10 +920,8 @@ export function SshTerminalPanel() {
       lastSyncPathRef.current = remotePath;
       updateTabDirectory(activeTabId, sshTarget);
 
-      // Send cd command to the terminal
-      const cdCmd = cdCommand(sshTarget);
-      const bytes = Array.from(new TextEncoder().encode(cdCmd));
-      invoke('write_ssh_input', { tabId: activeTabId, data: bytes }).catch(() => {});
+      // Take the terminal there (at its prompt, without leaving a line behind).
+      typeCd(activeTabId, sshTarget);
     }
   }, [remotePath, syncSftpToSsh, activeTabId]);
 
