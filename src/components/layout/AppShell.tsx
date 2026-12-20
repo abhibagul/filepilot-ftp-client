@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { lazy, Suspense, useState, useEffect } from 'react';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { installServerLinks, OPEN_URL_EVENT } from '../../lib/serverLinks';
 import type { ServerUrl } from '../../lib/serverUrl';
@@ -13,7 +13,8 @@ import { TransferPanel } from '../transfer/TransferPanel';
 import { Tour } from './Tour';
 import { MasterPasswordModal } from '../connection/MasterPasswordModal';
 import { useSecurityStore } from '../../stores/securityStore';
-import { SettingsModal } from './SettingsModal';
+// Loaded when first opened, not with the app.
+const SettingsModal = lazy(() => import('./SettingsModal').then((m) => ({ default: m.SettingsModal })));
 import { ShortcutsModal } from './ShortcutsModal';
 import { SearchModal } from '../file-browser/SearchModal';
 import { useFileSystemStore, isToolTab, toolInFront, type FileSystemTab } from '../../stores/fileSystemStore';
@@ -25,7 +26,7 @@ import { useAlertStore } from '../../stores/alertStore';
 import { AlertContainer } from './AlertContainer';
 import { ToastContainer } from './ToastContainer';
 import { McpApprovalDialog } from './McpApprovalDialog';
-import { MigrationWizardModal } from './MigrationWizardModal';
+const MigrationWizardModal = lazy(() => import('./MigrationWizardModal').then((m) => ({ default: m.MigrationWizardModal })));
 import { MacroEditorTabPane } from './MacroEditorTabPane';
 import { MacroDocsTabPane } from './MacroDocsTabPane';
 import { PluginPanelTabPane } from './PluginPanelTabPane';
@@ -455,7 +456,9 @@ export function AppShell() {
 
       {/* Settings modal */}
       {showSettingsModal && (
-        <SettingsModal onClose={() => setShowSettingsModal(false)} initialTab={settingsInitialTab as any} />
+        <Suspense fallback={null}>
+          <SettingsModal onClose={() => setShowSettingsModal(false)} initialTab={settingsInitialTab as any} />
+        </Suspense>
       )}
 
       {/* Keyboard Shortcuts modal */}
@@ -474,7 +477,9 @@ export function AppShell() {
       {/* Migration Wizard Modal */}
       {showNewWorkflow && <NewWorkflowDialog recipeId={showNewWorkflow.recipe} onClose={() => setShowNewWorkflow(null)} />}
       {showMigrationModal && (
-        <MigrationWizardModal onClose={() => setShowMigrationModal(false)} />
+        <Suspense fallback={null}>
+          <MigrationWizardModal onClose={() => setShowMigrationModal(false)} />
+        </Suspense>
       )}
 
       {/* Alert Modals Overlay */}

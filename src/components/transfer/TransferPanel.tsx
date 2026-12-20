@@ -6,7 +6,7 @@
  * queue, the audit log, clearing the history).
  */
 import { TERMINAL_HERE_EVENT } from '../../lib/terminalHere';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   ChevronUp,
   ChevronDown,
@@ -36,7 +36,9 @@ import { formatSpeed } from '../../lib/formatters';
 import { useToastStore } from '../../stores/toastStore';
 import { MessageLogPanel } from '../layout/MessageLogPanel';
 import { TerminalPanel } from '../layout/TerminalPanel';
-import { SshTerminalPanel } from '../layout/SshTerminalPanel';
+// The SSH terminal (xterm and its add-ons) loads when its tab is first shown,
+// not with the app.
+const SshTerminalPanel = lazy(() => import('../layout/SshTerminalPanel').then((m) => ({ default: m.SshTerminalPanel })));
 import { ContextMenu, type MenuItem } from '../layout/sidebar/ContextMenu';
 import { SyncTab } from './SyncTab';
 import { TransfersView, countByGroup, transferItems } from './TransfersView';
@@ -328,7 +330,11 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
           )}
           {view === 'logs' && <MessageLogPanel />}
           {view === 'terminal' && <TerminalPanel />}
-          {view === 'ssh' && <SshTerminalPanel />}
+          {view === 'ssh' && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center text-[11px] text-text-muted">Opening the terminal…</div>}>
+              <SshTerminalPanel />
+            </Suspense>
+          )}
         </div>
       )}
 
