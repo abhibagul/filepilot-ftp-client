@@ -75,10 +75,7 @@ impl PluginBridge for TauriPluginBridge {
 // ── Helper: Get Plugins Directory ──────────────────────────────────────
 
 fn get_plugins_dir(app_handle: &AppHandle) -> Result<PathBuf, String> {
-    let app_dir = app_handle
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to get App Data dir: {}", e))?;
+    let app_dir = crate::data_dir(app_handle).map_err(|e| format!("Failed to get App Data dir: {}", e))?;
     let plugins_dir = app_dir.join("plugins");
     if !plugins_dir.exists() {
         fs::create_dir_all(&plugins_dir)

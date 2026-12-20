@@ -12,6 +12,16 @@ use tauri::Manager;
 
 /// `FilePilot mcp`: the MCP server for AI agents, on stdin/stdout. Returns
 /// the exit code.
+/// The folder for the app's data: Tauri's, unless `FILEPILOT_DATA_DIR` names
+/// another (the tests do), as for `FilePilot mcp` (filepilot_core::paths), so
+/// the window and the agent server always use the same database.
+pub fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    if std::env::var_os("FILEPILOT_DATA_DIR").is_some_and(|d| !d.is_empty()) {
+        return Ok(filepilot_core::paths::app_data_dir());
+    }
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
 pub fn run_mcp() -> i32 {
     // Logs go to stderr: stdout carries the protocol.
     tracing_subscriber::fmt()
@@ -272,7 +282,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 window_frame::splash_status(&app_handle, 10, "Starting up…");
 
-                let app_dir = match app_handle.path().app_data_dir() {
+                let app_dir = match data_dir(&app_handle) {
                     Ok(dir) => dir,
                     Err(e) => {
                         tracing::error!("No app data folder: {}", e);

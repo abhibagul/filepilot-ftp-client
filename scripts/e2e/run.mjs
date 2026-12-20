@@ -493,6 +493,7 @@ function startMcp() {
   const waiting = new Map();
   let buffer = '';
   let next = 1;
+  child.stdin.on('error', () => {}); // writing after it quit: the exit handler reports it
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => {
     buffer += chunk;
@@ -505,10 +506,23 @@ function startMcp() {
       waiting.delete(msg.id);
     }
   });
+  // If the server quits, fail what waits for it at once (it used to hang the run).
+  let exited = null;
+  child.on('exit', (code) => {
+    exited = new Error(`filepilot mcp quit (exit code ${code})`);
+    for (const reject of rejects.values()) reject(exited);
+    rejects.clear();
+  });
+  const rejects = new Map();
   const request = (method, params) =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
+      if (exited) return reject(exited);
       const id = next++;
-      waiting.set(id, resolve);
+      waiting.set(id, (msg) => {
+        rejects.delete(id);
+        resolve(msg);
+      });
+      rejects.set(id, reject);
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     });
   /** A tool call: { failed, text }. */
