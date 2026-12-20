@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { RefreshCw, HardDrive, Server, Eye, Search, X, ChevronDown, Trash2, SlidersHorizontal, ArrowLeft, ArrowRight } from 'lucide-react';
 import { canGo, goBack, goForward, useFolderHistory } from '../../lib/folderHistory';
 import { openBin } from './BinDialog';
@@ -54,7 +54,10 @@ export function FileBrowser({
   const updateTabConnection = useFileSystemStore((s) => s.updateTabConnection);
   const navigateRemote = useFileSystemStore((s) => s.navigateRemote);
 
-  const [activeConnections, setActiveConnections] = useState<any[]>([]);
+  // The open connections, from the app's own list (asking the backend every
+  // few seconds sent an FTP server a NOOP each time and redrew the pane).
+  const sessions = useConnectionStore((s) => s.sessions);
+  const activeConnections = useMemo(() => Object.values(sessions).map((x) => x.info), [sessions]);
   const [showConnDropdown, setShowConnDropdown] = useState(false);
 
   const currentConnId = icon === 'local' ? leftConnectionId : rightConnectionId;
@@ -65,12 +68,6 @@ export function FileBrowser({
   const unixPane = !(icon === 'local' && !leftConnectionId && navigator.userAgent.includes('Windows'));
   const [viewMenu, setViewMenu] = useState<{ x: number; y: number } | null>(null);
 
-  const loadActiveConns = async () => {
-    try {
-      const status = await api.getConnectionStatus();
-      setActiveConnections(status);
-    } catch (_) {}
-  };
 
   const handleSelectConnection = async (connId: string | null, host?: string) => {
     setShowConnDropdown(false);
@@ -119,11 +116,6 @@ export function FileBrowser({
     }
   }, [icon]);
 
-  useEffect(() => {
-    loadActiveConns();
-    const interval = setInterval(loadActiveConns, 3000);
-    return () => clearInterval(interval);
-  }, []);
 
   // Determine current drive (e.g. "C:\" from "C:\Users\...")
   const currentDrive = icon === 'local' && path.match(/^[a-zA-Z]:\\/)
@@ -153,9 +145,6 @@ export function FileBrowser({
           <button
             onClick={() => {
               setShowConnDropdown(!showConnDropdown);
-              if (!showConnDropdown) {
-                loadActiveConns();
-              }
             }}
             className="flex items-center gap-1.5 h-7 px-2 rounded-md bg-surface-1/60 hover:bg-surface-hover border border-border hover:border-brand-500/40 text-text-primary text-[11px] font-semibold cursor-pointer transition-all"
           >
@@ -227,7 +216,6 @@ export function FileBrowser({
                         onClick={async (e) => {
                           e.stopPropagation();
                           await useConnectionStore.getState().disconnect(c.connection_id).catch(() => {});
-                          loadActiveConns();
                         }}
                         title={`Disconnect ${c.host}`}
                         aria-label={`Disconnect ${c.host}`}

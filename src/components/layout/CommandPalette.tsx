@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { 
   Search, FileCode, HelpCircle, Laptop, Server, HardDrive, 
@@ -50,26 +50,13 @@ export function CommandPalette() {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isModeFile, setIsModeFile] = useState(false);
-  const [activeConnections, setActiveConnections] = useState<any[]>([]);
+  // The open connections, from the app's own list (no asking the backend).
+  const sessions = useConnectionStore((s) => s.sessions);
+  const activeConnections = useMemo(() => Object.values(sessions).map((x) => x.info), [sessions]);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  const loadActiveConns = async () => {
-    try {
-      const status = await api.getConnectionStatus();
-      setActiveConnections(status);
-    } catch (_) {}
-  };
-
-  // Poll connection status while open
-  useEffect(() => {
-    if (commandPaletteOpen || filePaletteOpen) {
-      loadActiveConns();
-      const interval = setInterval(loadActiveConns, 3000);
-      return () => clearInterval(interval);
-    }
-  }, [commandPaletteOpen, filePaletteOpen]);
 
   // Synchronize mode based on which palette was opened
   useEffect(() => {
