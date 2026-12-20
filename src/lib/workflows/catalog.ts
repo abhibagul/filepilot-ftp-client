@@ -177,11 +177,16 @@ const findOptions = (p: Record<string, unknown>) => ({
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const t = setTimeout(resolve, ms);
-    signal.addEventListener('abort', () => {
+    // The listener goes when the wait ends: a loop of waits would pile them up.
+    const onAbort = () => {
       clearTimeout(t);
       reject(new StopRun('stopped', 'Stopped'));
-    });
+    };
+    const t = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
   });
 }
 
