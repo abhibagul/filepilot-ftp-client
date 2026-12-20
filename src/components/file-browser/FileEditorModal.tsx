@@ -272,9 +272,7 @@ export function FileEditorModal({
       }
 
       // Show the new size / date in whichever pane lists this file.
-      const fs = useFileSystemStore.getState();
-      if (connectionId === 'local' || connectionId === fs.leftConnectionId) fs.refreshLocal().catch(() => {});
-      else if (connectionId === useConnectionStore.getState().activeConnection?.connection_id) fs.refreshRemote(connectionId).catch(() => {});
+      useFileSystemStore.getState().refreshPlace(connectionId).catch(() => {});
 
       setSaving(false);
       onClose();

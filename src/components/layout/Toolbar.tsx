@@ -91,8 +91,7 @@ export function Toolbar() {
       notify(`Downloading ${url}…`, 'info', 3000);
       await api.downloadUrlToPath(url, connId === 'local' ? null : connId, destPath);
       notify('Download complete.', 'success');
-      if (isLeft) refreshLocal();
-      else refreshRemote(connId);
+      void useFileSystemStore.getState().refreshPlace(connId);
     } catch (err) {
       notify('Failed to download URL: ' + err, 'error', 10000);
     }

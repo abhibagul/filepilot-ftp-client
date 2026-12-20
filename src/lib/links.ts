@@ -62,7 +62,7 @@ export async function createLink(pane: 'local' | 'remote', entry: RemoteEntry): 
   }
 
   const target = isLocal ? entry.path : relativeTarget(link, entry.path);
-  const refresh = () => (pane === 'local' ? fs.refreshLocal() : fs.refreshRemote(connId));
+  const refresh = () => fs.refreshPlace(connId);
   try {
     await invoke('create_symlink', { connectionId: connId, target, link, replace });
     toast.addToast(`Made the link “${name}” → ${target}`, 'success', 4000);

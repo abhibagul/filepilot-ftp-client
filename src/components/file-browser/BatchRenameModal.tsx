@@ -145,7 +145,7 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
     // Ctrl+Z puts the old names back (Settings → Safety).
     recordRenames(connectionId, done);
     const fs = useFileSystemStore.getState();
-    await (pane === 'local' ? fs.refreshLocal() : fs.refreshRemote(connectionId)).catch(() => {});
+    await fs.refreshPlace(connectionId).catch(() => {});
     setRenaming(false);
     if (failures.length > 0) {
       setError(`Could not rename ${failures.length} item(s):\n${failures.join('\n')}`);

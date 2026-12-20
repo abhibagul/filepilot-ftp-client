@@ -77,9 +77,7 @@ export function BinDialog() {
   if (!connectionId) return null;
 
   const refreshPane = () => {
-    const fs = useFileSystemStore.getState();
-    const front = fs.tabs.find((t) => t.id === fs.activeTabId);
-    if (front?.connectionId === connectionId) void fs.refreshRemote(connectionId);
+    void useFileSystemStore.getState().refreshPlace(connectionId).catch(() => {});
   };
 
   const restore = async (ids: string[]) => {

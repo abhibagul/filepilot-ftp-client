@@ -88,6 +88,11 @@ interface FileSystemState {
   navigateRemote: (connectionId: string, path: string, skipSync?: boolean) => Promise<void>;
   refreshLocal: () => Promise<void>;
   refreshRemote: (connectionId: string) => Promise<void>;
+  /**
+   * Something changed on this server (or `'local'`, this computer): re-list
+   * the panes in front that show it; tabs behind list again when shown.
+   */
+  refreshPlace: (place: string) => Promise<void>;
   selectLocal: (path: string, multi?: boolean) => void;
   selectLocalPaths: (paths: string[], overwrite: boolean) => void;
   selectRemote: (path: string, multi?: boolean) => void;
@@ -255,6 +260,20 @@ export function frontFileTab(connectionId?: string | null): boolean {
   return false;
 }
 
+/**
+ * Files tabs whose listings may be out of date: something changed in a place
+ * they show while they were behind another tab. They list again when shown.
+ */
+const staleTabs = new Set<string>();
+
+/** Mark the files tabs (other than the one in front) that show this place (a connection id, or 'local'). */
+const markStale = (tabs: FileSystemTab[], activeTabId: string, place: string) => {
+  for (const t of tabs) {
+    if (t.id === activeTabId || isToolTab(t)) continue;
+    if ((t.leftConnectionId ?? 'local') === place || (place !== 'local' && t.connectionId === place)) staleTabs.add(t.id);
+  }
+};
+
 /** Show a tool (workflow, plugin page, guide, …) as the tab in front. */
 const showTool = (_state: FileSystemState, tabs: FileSystemTab[], id: string): Partial<FileSystemState> => {
   const tab = tabs.find((t) => t.id === id)!;
@@ -358,7 +377,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     });
     focusTabConnection(get().tabs.find((t) => t.id === get().activeTabId));
     // Immediately fetch local root entries
-    get().refreshLocal();
+    void get().navigateLocal(get().localPath);
   },
 
   addMacroEditorTab: (scriptId, title) => {
@@ -602,6 +621,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     const closing = get().tabs.find((t) => t.id === id);
     if (!closing || get().tabs.length <= 1) return;
     forgetTab(id);
+    staleTabs.delete(id);
     set((state) => {
       const filtered = state.tabs.filter((t) => t.id !== id);
       let nextActiveId = state.activeTabId;
@@ -649,7 +669,12 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         ...target,
             };
     });
-    focusTabConnection(get().tabs.find((t) => t.id === id));
+    const shown = get().tabs.find((t) => t.id === id);
+    focusTabConnection(shown);
+    if (shown && staleTabs.delete(id) && !isToolTab(shown)) {
+      void get().navigateLocal(shown.localPath, true);
+      if (shown.connectionId) void get().navigateRemote(shown.connectionId, shown.remotePath, true);
+    }
   },
 
   updateTabConnection: (connectionId, host) => {
@@ -665,7 +690,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     // A server starts in its login folder ('.'), like the right pane.
     const defaultPath = id ? '.' : getDefaultLocalPath();
     set((state) => updateActiveTab(state, { leftConnectionId: id, localPath: defaultPath, localEntries: [] }));
-    await get().refreshLocal();
+    await get().navigateLocal(defaultPath);
   },
 
   setActivePane: (pane) => {
@@ -746,14 +771,23 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     }
   },
 
-  refreshLocal: async () => {
-    const { localPath } = get();
-    await get().navigateLocal(localPath);
-  },
+  // A refresh re-lists the files tab in front, and marks the tabs behind it
+  // that show the same place, so they list again when shown. With a tool tab
+  // in front nothing is listed: its folder state is not on screen.
+  refreshLocal: () => get().refreshPlace(get().leftConnectionId ?? 'local'),
 
-  refreshRemote: async (connectionId: string) => {
-    const { remotePath } = get();
-    await get().navigateRemote(connectionId, remotePath);
+  refreshRemote: (connectionId: string) => get().refreshPlace(connectionId),
+
+  refreshPlace: async (place: string) => {
+    const s = get();
+    markStale(s.tabs, s.activeTabId, place);
+    if (toolInFront(s)) return;
+    const jobs: Promise<void>[] = [];
+    if ((s.leftConnectionId ?? 'local') === place) jobs.push(get().navigateLocal(s.localPath));
+    if (place !== 'local' && s.tabs.find((t) => t.id === s.activeTabId)?.connectionId === place) {
+      jobs.push(get().navigateRemote(place, s.remotePath));
+    }
+    await Promise.all(jobs);
   },
 
   selectLocal: (path: string, multi?: boolean) => {
@@ -816,11 +850,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       const sudo = await import('../lib/sudoUpload');
       if (!sudo.canSudo(connectionId) || !sudo.isPermissionError(err) || !(await sudo.sudoMkdir(connectionId, fullPath))) throw err;
     }
-    if (isLeft) {
-      await get().refreshLocal();
-    } else {
-      await get().refreshRemote(connectionId);
-    }
+    await get().refreshPlace(connectionId);
   },
 
   createFile: async (connectionId, name) => {
@@ -829,11 +859,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     const currentPath = isLeft ? get().localPath : get().remotePath;
     const fullPath = joinPath(currentPath, name, isLocal);
     await api.writeFileContent(connectionId, fullPath, "");
-    if (isLeft) {
-      await get().refreshLocal();
-    } else {
-      await get().refreshRemote(connectionId);
-    }
+    await get().refreshPlace(connectionId);
   },
 
   deleteSelected: async (connectionId, permanent = false) => {
@@ -849,7 +875,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       .map((e) => ({ path: e.path, isDir: e.entry_type === 'directory' }));
     const result = await deleteSafely(connectionId, targets, permanent);
     const failures = result.failures;
-    const refresh = () => (isLeft ? get().refreshLocal() : get().refreshRemote(connectionId));
+    const refresh = () => get().refreshPlace(connectionId);
     // Ctrl+Z (or Undo on the message) puts it back.
     const { recordBinned, useUndoStore } = await import('../lib/undo');
     const undoId = recordBinned(connectionId, result.binned);
@@ -861,20 +887,13 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       undoId ? () => void useUndoStore.getState().undo(undoId) : undefined,
     );
 
-    if (isLeft) {
-      get().clearLocalSelection();
-      await get().refreshLocal();
-    } else {
-      get().clearRemoteSelection();
-      await get().refreshRemote(connectionId);
-    }
+    await get().refreshPlace(connectionId);
     if (failures.length > 0) {
       throw new Error(`Could not delete ${failures.length} item(s):\n${failures.join('\n')}`);
     }
   },
 
   renameEntry: async (connectionId, oldPath, newPath) => {
-    const isLeft = connectionId === 'local' || connectionId === get().leftConnectionId;
     try {
       await api.renameEntry(connectionId, oldPath, newPath);
     } catch (err) {
@@ -884,11 +903,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     }
     // Ctrl+Z puts the old name back (Settings → Safety).
     void import('../lib/undo').then((m) => m.recordRenames(connectionId, [{ from: oldPath, to: newPath }]));
-    if (isLeft) {
-      await get().refreshLocal();
-    } else {
-      await get().refreshRemote(connectionId);
-    }
+    await get().refreshPlace(connectionId);
   },
 
   draggedItem: null,
@@ -936,6 +951,6 @@ useConnectionStore.subscribe((state, prev) => {
   });
   // The active tab's left pane went back to the local disk: list it.
   if (affected.some((t) => t.id === fs.activeTabId && t.leftConnectionId && removed.includes(t.leftConnectionId))) {
-    useFileSystemStore.getState().refreshLocal();
+    void useFileSystemStore.getState().navigateLocal(useFileSystemStore.getState().localPath);
   }
 });

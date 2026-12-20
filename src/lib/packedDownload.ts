@@ -76,7 +76,7 @@ export async function downloadPacked(connectionId: string, folder: { name: strin
       r.links_skipped ? `${r.links_skipped} link${r.links_skipped === 1 ? '' : 's'} left out` : '',
     ].filter(Boolean);
     toast.addToast(`Downloaded “${folder.name}”: ${r.files.toLocaleString()} files${notes.length ? `; ${notes.join('; ')}` : ''}.`, 'success', 8000);
-    await useFileSystemStore.getState().refreshLocal().catch(() => {});
+    await useFileSystemStore.getState().refreshPlace('local').catch(() => {});
   } catch (err) {
     toast.addToast(`Could not unpack “${folder.name}”: ${err}`, 'error', 10000);
   } finally {

@@ -13,7 +13,6 @@ import { invoke } from '@tauri-apps/api/core';
 import * as api from './tauri-api';
 import { useFileSystemStore, joinPath, getParentPath } from '../stores/fileSystemStore';
 import { useToastStore } from '../stores/toastStore';
-import { useConnectionStore } from '../stores/connectionStore';
 import { paneConnectionId, type Pane } from './fileActions';
 import { guardProduction } from './productionGuard';
 import { keepBothName, replaces, type ConflictAction } from '../components/file-browser/conflictView';
@@ -205,14 +204,9 @@ export async function pasteFiles(pane: Pane, intoFolder?: string): Promise<void>
 
   if (mode === 'cut' && failures.length === 0) useFileClipboard.setState({ clip: null });
   const store = useFileSystemStore.getState();
-  if (pane === 'local') void store.refreshLocal();
-  else if (dest) void store.refreshRemote(dest);
-  // A cut also changes the folder it came from, which the other pane may show.
-  if (mode === 'cut') {
-    const other = pane === 'local' ? useConnectionStore.getState().activeConnection?.connection_id : null;
-    if (pane === 'local' && other) void store.refreshRemote(other);
-    else if (pane === 'remote') void store.refreshLocal();
-  }
+  void store.refreshPlace(dest);
+  // A cut also changes the place it came from, which another pane or tab may show.
+  if (mode === 'cut' && src !== dest) void store.refreshPlace(src);
   if (failures.length) notify(`Could not paste ${plural(failures.length)}:\n${failures.join('\n')}`, 'error', 10000);
   else if (queued) notify(`${done ? `${plural(done)} pasted; ` : ''}${plural(queued)} ${mode === 'cut' ? 'moving' : 'copying'}: see Transfers.`, 'info', 4000);
   else notify(`${plural(done)} ${mode === 'cut' ? 'moved' : 'pasted'}.`, 'success', 2500);

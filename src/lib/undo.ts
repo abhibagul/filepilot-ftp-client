@@ -32,10 +32,7 @@ const baseName = (p: string) => p.split(/[/\\]/).filter(Boolean).pop() || p;
 
 /** Show the change where it happened. */
 export function refreshConnection(connectionId: string): void {
-  const fs = useFileSystemStore.getState();
-  const front = fs.tabs.find((t) => t.id === fs.activeTabId);
-  if (front?.connectionId === connectionId) void fs.refreshRemote(connectionId).catch(() => {});
-  if (connectionId === 'local' ? !fs.leftConnectionId : fs.leftConnectionId === connectionId) void fs.refreshLocal().catch(() => {});
+  void useFileSystemStore.getState().refreshPlace(connectionId).catch(() => {});
 }
 
 export const useUndoStore = create<UndoState>((set, get) => ({

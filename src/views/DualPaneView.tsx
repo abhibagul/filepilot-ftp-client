@@ -143,7 +143,7 @@ export function DualPaneView() {
               try {
                 if (t.status === 'completed') {
                   await api.decryptFile(tempDecPath, finalLocalPath, encryptionPassword);
-                  useFileSystemStore.getState().refreshLocal().catch(() => {});
+                  useFileSystemStore.getState().refreshPlace('local').catch(() => {});
                 }
               } catch (err) {
                 useToastStore.getState().addToast(`Decrypting ${f.name} failed: ${err}`, 'error', 8000);

@@ -122,7 +122,6 @@ export function FileRow({
 
   const {
     refreshLocal,
-    refreshRemote,
     renameEntry,
     setDraggedItem,
     selectedLocalPaths,
@@ -136,15 +135,16 @@ export function FileRow({
     : null;
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
-  const lastConnectRequest = useConnectionStore((s) => s.lastConnectRequest);
   // The left pane can also be attached to a server (leftConnectionId).
   const isLocalFs = pane === 'local' && !leftConnectionId;
-  const isSftpSupported = isLocalFs || (pane === 'remote' && !!lastConnectRequest && lastConnectRequest.protocol.toLowerCase() === 'sftp');
   const connectionId = pane === 'local' ? (leftConnectionId || 'local') : activeConnection?.connection_id || '';
+  // This row's own server (either pane), not whichever one is focused.
+  const rowProtocol = useConnectionStore((s) => s.sessions[connectionId]?.request.protocol);
+  const isSftpSupported = isLocalFs || String(rowProtocol ?? '').toLowerCase() === 'sftp';
   const notify = useToastStore.getState().addToast;
   // Cut and not pasted yet: shown faded, as in Explorer.
   const isCut = useFileClipboard((s) => !!s.clip && s.clip.mode === 'cut' && s.clip.conn === connectionId && s.clip.items.some((i) => i.path === entry.path));
-  const refreshPane = () => (pane === 'local' ? refreshLocal() : refreshRemote(connectionId));
+  const refreshPane = () => useFileSystemStore.getState().refreshPlace(connectionId);
 
   const pinItem = useBookmarkStore((s) => s.pinItem);
   const { prompt } = useModalStore();
@@ -486,18 +486,11 @@ export function FileRow({
         notify('Archive created.', 'success');
         await refreshLocal();
       } else {
-        const lastConnectRequest = useConnectionStore.getState().lastConnectRequest;
-        if (!lastConnectRequest) {
-          notify('SSH credentials not found. Reconnect to enable remote compression.', 'error', 8000);
-          return;
-        }
-
-        if (lastConnectRequest.protocol.toLowerCase() !== 'sftp') {
+        const credentials = useConnectionStore.getState().sshCredentials(connectionId);
+        if (!credentials) {
           notify('Remote compression and extraction need an SFTP (SSH) connection.', 'error', 8000);
           return;
         }
-
-        const credentials = useConnectionStore.getState().sshCredentials()!;
 
         const destArchive = archiveName;
         notify(`Compressing on ${credentials.host}…`, 'info', 3000);
@@ -508,12 +501,12 @@ export function FileRow({
 
         await invoke('compress_remote', {
           credentials,
-          parentDir: remotePath,
+          parentDir: pane === 'local' ? localPath : remotePath,
           sources: sourcesBasenames,
           destArchiveName: destArchive,
         });
         notify('Archive created.', 'success');
-        await refreshRemote(connectionId);
+        await refreshPane();
       }
     } catch (err) {
       notify('Compression failed: ' + err, 'error', 10000);
@@ -538,18 +531,11 @@ export function FileRow({
         notify('Archive extracted.', 'success');
         await refreshLocal();
       } else {
-        const lastConnectRequest = useConnectionStore.getState().lastConnectRequest;
-        if (!lastConnectRequest) {
-          notify('SSH credentials not found. Reconnect to enable remote extraction.', 'error', 8000);
-          return;
-        }
-
-        if (lastConnectRequest.protocol.toLowerCase() !== 'sftp') {
+        const credentials = useConnectionStore.getState().sshCredentials(connectionId);
+        if (!credentials) {
           notify('Remote compression and extraction need an SFTP (SSH) connection.', 'error', 8000);
           return;
         }
-
-        const credentials = useConnectionStore.getState().sshCredentials()!;
 
         notify(`Extracting on ${credentials.host}…`, 'info', 3000);
         await invoke('decompress_remote', {
@@ -558,7 +544,7 @@ export function FileRow({
           destDir,
         });
         notify('Archive extracted.', 'success');
-        await refreshRemote(connectionId);
+        await refreshPane();
       }
     } catch (err) {
       notify('Extraction failed: ' + err, 'error', 10000);

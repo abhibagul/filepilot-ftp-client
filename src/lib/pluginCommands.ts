@@ -12,9 +12,7 @@ export async function runCommandOnFiles(pluginId: string, commandId: string, tit
     const message = await runPluginCommand(pluginId, commandId, files, connectionId);
     toast(message || `${title}: done`, 'success', 5000);
     // A command may have saved files next to the ones it was given.
-    const fs = useFileSystemStore.getState();
-    if (connectionId === null || connectionId === fs.leftConnectionId) void fs.refreshLocal();
-    else void fs.refreshRemote(connectionId);
+    void useFileSystemStore.getState().refreshPlace(connectionId ?? 'local').catch(() => {});
   } catch (err) {
     toast(`${title}: ${err instanceof Error ? err.message : String(err)}`, 'error', 9000);
   }

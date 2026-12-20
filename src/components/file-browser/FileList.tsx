@@ -716,7 +716,7 @@ export function FileList({
           }
         } else {
           await api.copyLocalFiles(files.map((f) => f.path), localPath);
-          await useFileSystemStore.getState().refreshLocal();
+          await useFileSystemStore.getState().refreshPlace('local');
         }
       } catch (err) {
         toast.addToast(`Drop failed: ${err}`, 'error', 8000);

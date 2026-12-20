@@ -31,26 +31,31 @@ import { startTourOnce } from './components/layout/Tour';
 installProductionGuard();
 
 let refreshTimeout: ReturnType<typeof setTimeout> | null = null;
+/** Servers that finished transfers since the last refresh. */
+const finishedOn = new Set<string>();
+
+/** Re-list this computer and the servers transfers finished on (tabs behind list again when shown). */
+const refreshAfterTransfers = () => {
+  if (refreshTimeout) clearTimeout(refreshTimeout);
+  refreshTimeout = null;
+  const { refreshLocal, refreshRemote } = useFileSystemStore.getState();
+  refreshLocal().catch(console.error);
+  const ids = new Set(finishedOn);
+  finishedOn.clear();
+  const focused = useConnectionStore.getState().activeConnection?.connection_id;
+  if (focused) ids.add(focused);
+  for (const id of ids) {
+    if (useConnectionStore.getState().sessions[id]) refreshRemote(id).catch(console.error);
+  }
+};
 
 const triggerDebouncedRefresh = () => {
-  if (refreshTimeout) {
-    clearTimeout(refreshTimeout);
-  }
-  refreshTimeout = setTimeout(() => {
-    const { refreshLocal, refreshRemote } = useFileSystemStore.getState();
-    refreshLocal().catch(console.error);
-    const activeConn = useConnectionStore.getState().activeConnection;
-    if (activeConn) {
-      refreshRemote(activeConn.connection_id).catch(console.error);
-    }
-    refreshTimeout = null;
-  }, 2000);
+  if (refreshTimeout) clearTimeout(refreshTimeout);
+  refreshTimeout = setTimeout(refreshAfterTransfers, 2000);
 };
 
 export default function App() {
   const navigateLocal = useFileSystemStore((s) => s.navigateLocal);
-  const refreshLocal = useFileSystemStore((s) => s.refreshLocal);
-  const refreshRemote = useFileSystemStore((s) => s.refreshRemote);
   const loadProfiles = useConnectionStore((s) => s.loadProfiles);
   const updateTransfer = useTransferStore((s) => s.updateTransfer);
   const setOnlineStatus = useTransferStore((s) => s.setOnlineStatus);
@@ -109,18 +114,11 @@ export default function App() {
 
       // Auto-refresh file lists upon successful transfer completion!
       if (status === 'completed') {
+        if (event.payload.connection_id) finishedOn.add(event.payload.connection_id);
         const activeTransfers = useTransferStore.getState().transfers;
         if (activeTransfers.size === 0) {
-          // If queue is empty, cancel any pending debounced refresh and run immediately
-          if (refreshTimeout) {
-            clearTimeout(refreshTimeout);
-            refreshTimeout = null;
-          }
-          refreshLocal().catch(console.error);
-          const activeConn = useConnectionStore.getState().activeConnection;
-          if (activeConn) {
-            refreshRemote(activeConn.connection_id).catch(console.error);
-          }
+          // The queue is empty: refresh now rather than after the pause.
+          refreshAfterTransfers();
         } else {
           // Otherwise, schedule debounced refresh
           triggerDebouncedRefresh();
