@@ -36,8 +36,8 @@ export interface PluginHostEvents {
   onRegisterSetting(setting: Record<string, unknown>): void;
   /** The plugin offers a Test for its settings (registerCheck). */
   onRegisterCheck(): void;
-  /** The plugin wants to hear about uploads (onUpload; needs "uploads"). */
-  onRegisterUploads(): void;
+  /** The plugin wants to hear about uploads (onUpload) or all changes (onChange); needs "uploads". */
+  onRegisterUploads(kind: 'uploads' | 'changes'): void;
   onRefreshPanel(id: string): void;
   /** A step, command or preview of the manifest got its code. */
   onRegisterContribution(kind: 'step' | 'command' | 'preview', id: string): void;
@@ -93,6 +93,7 @@ const __previews = new Map();
 const __settingOptions = new Map();
 let __check = null;
 let __onUpload = null;
+let __onChange = null;
 const __choices = (list) => (Array.isArray(list) ? list.map((o) => (o !== null && typeof o === 'object' ? { value: __text(o.value), label: __text(o.label === undefined ? o.value : o.label) } : { value: __text(o), label: __text(o) })) : undefined);
 
 // What a step or command may use while it runs; FilePilot checks every call
@@ -153,7 +154,13 @@ const FilePilotAPI = Object.freeze({
   onUpload(handler) {
     if (typeof handler !== 'function') throw new Error('onUpload needs a function');
     __onUpload = handler;
-    __post({ type: 'registerUploads' });
+    __post({ type: 'registerUploads', kind: 'uploads' });
+  },
+  /** Hear about files uploaded, deleted, renamed or restored on servers (needs "uploads"). */
+  onChange(handler) {
+    if (typeof handler !== 'function') throw new Error('onChange needs a function');
+    __onChange = handler;
+    __post({ type: 'registerUploads', kind: 'changes' });
   },
   registerCheck(handler) {
     if (typeof handler !== 'function') throw new Error('registerCheck needs a function');
@@ -248,6 +255,10 @@ async function __handle(method, p) {
       if (!__onUpload) return {};
       return __result(await __onUpload(p.files || []));
     }
+    case 'changes_done': {
+      if (!__onChange) return {};
+      return __result(await __onChange(p.files || []));
+    }
     case 'check_run': {
       if (!__check) throw new Error('This plugin has no test');
       const r = await __check();
@@ -271,7 +282,7 @@ async function __handle(method, p) {
     case 'step_run': {
       const step = __steps.get(p.id);
       if (!step) throw new Error('This plugin has no step ' + p.id);
-      return __result(await step(p.params || {}, __context(p.invocation, { testRun: !!p.testRun })));
+      return __result(await step(p.params || {}, __context(p.invocation, { testRun: !!p.testRun, changed: p.changed || [] })));
     }
     case 'command_run': {
       const command = __commands.get(p.id);
@@ -427,8 +438,8 @@ export function startPlugin(
           events.onRegisterCheck();
           return;
         case 'registerUploads':
-          if (declaredPermissions(manifest).includes('uploads')) events.onRegisterUploads();
-          else events.onLog('error', 'Ignored onUpload: the manifest does not ask for "uploads"');
+          if (declaredPermissions(manifest).includes('uploads')) events.onRegisterUploads(m.kind === 'changes' ? 'changes' : 'uploads');
+          else events.onLog('error', `Ignored ${m.kind === 'changes' ? 'onChange' : 'onUpload'}: the manifest does not ask for "uploads"`);
           return;
         case 'registerContribution': {
           const kind = m.kind as 'step' | 'command' | 'preview';

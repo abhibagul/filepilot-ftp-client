@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('../tauri-api', () => ({}));
 vi.mock('../notifications', () => ({ notifyDesktop: vi.fn() }));
-vi.mock('../../stores/transferStore', () => ({ waitForTransfer: vi.fn() }));
+vi.mock('../../stores/transferStore', () => ({ waitForTransfer: vi.fn(), useTransferStore: { getState: () => ({ reports: {} }) } }));
 
 import { duplicateStep, findStep, insertStep, isInside, moveStepBy, moveStepTo, removeStep, updateStep } from './tree';
 import { workflowToCode } from './codegen';

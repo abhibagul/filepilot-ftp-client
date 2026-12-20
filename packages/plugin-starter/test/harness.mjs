@@ -65,6 +65,11 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     registerPanel: (id, options) => registered.panels.set(id, options),
     registerProtocol: (scheme, handler) => (registered.protocol = { scheme, handler }),
     registerSetting: (key, options) => registered.settings.set(key, options),
+    onChange: (fn) => {
+      need('uploads', 'hear about changes');
+      if (typeof fn !== 'function') throw new Error('onChange needs a function');
+      registered.onChange = fn;
+    },
     onUpload: (fn) => {
       need('uploads', 'hear about uploads');
       if (typeof fn !== 'function') throw new Error('onUpload needs a function');
@@ -214,7 +219,7 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     place: (path, server = null) => ({ path, server }),
 
     /** Run a step with its values; { message, log }. A test run only calls steps with "changes": false. */
-    async runStep(id, params = {}, { testRun = false } = {}) {
+    async runStep(id, params = {}, { testRun = false, changed = [] } = {}) {
       const def = (c.steps || []).find((s) => s.id === id);
       if (testRun && def?.changes !== false) throw new Error(`FilePilot does not call “${id}” in test runs: it does not say "changes": false`);
       const places = [];
@@ -227,7 +232,7 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
         }
         if (f.type === 'connection' && v) sshServer ??= v;
       }
-      const { ctx, log, progress } = context(places, { testRun }, sshServer);
+      const { ctx, log, progress } = context(places, { testRun, changed: permissions.has('uploads') ? changed : [] }, sshServer);
       const r = await registered.steps.get(id)(params, ctx);
       return { message: message(r), outcome: outcome(r), log, progress };
     },
@@ -268,6 +273,14 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
       if (!registered.onUpload) throw new Error('The plugin has no onUpload');
       const list = files.map((f) => ({ name: f.path.split('/').filter(Boolean).pop(), isDir: false, url: null, connection: null, ...f }));
       const r = await registered.onUpload(JSON.parse(JSON.stringify(list)));
+      return { message: message(r), outcome: outcome(r) };
+    },
+
+    /** Files were changed on servers: what onChange gets ({ change, path, isDir, url, from, fromUrl, connection }). */
+    async change(files) {
+      if (!registered.onChange) throw new Error('The plugin has no onChange');
+      const list = files.map((f) => ({ name: f.path.split('/').filter(Boolean).pop(), isDir: false, url: null, connection: null, change: 'upload', ...f }));
+      const r = await registered.onChange(JSON.parse(JSON.stringify(list)));
       return { message: message(r), outcome: outcome(r) };
     },
 

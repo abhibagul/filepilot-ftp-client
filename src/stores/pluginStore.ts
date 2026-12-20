@@ -109,6 +109,8 @@ interface PluginState {
   registeredChecks: string[];
   /** Plugins told about uploads (onUpload, with the "uploads" permission). */
   uploadListeners: string[];
+  /** Plugins told about every change: uploads, deletes, renames (onChange). */
+  changeListeners: string[];
   /** Why an enabled plugin is not running, by plugin id. */
   loadErrors: Record<string, string>;
   /** Bumped when a plugin asks for a panel to be drawn again ("pluginId:panelId"). */
@@ -210,10 +212,10 @@ export async function pluginSettingChoices(pluginId: string, key: string): Promi
 }
 
 /** Tell a plugin which files were uploaded (onUpload); what it reports back. */
-export async function sendUploads(pluginId: string, files: unknown[]): Promise<unknown> {
+export async function sendUploads(pluginId: string, files: unknown[], kind: 'uploads' | 'changes' = 'uploads'): Promise<unknown> {
   const rt = runtimes.get(pluginId);
   if (!rt) return undefined;
-  return rt.request('uploads_done', { files });
+  return rt.request(kind === 'changes' ? 'changes_done' : 'uploads_done', { files });
 }
 
 /** Run a plugin's Test of its settings. A failure is a result, not an error. */
@@ -353,6 +355,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     registeredSettings: [],
     registeredChecks: [],
     uploadListeners: [],
+    changeListeners: [],
     loadErrors: {},
     panelRevisions: {},
     registeredCommands: [],
@@ -397,6 +400,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
           registeredSettings: [],
           registeredChecks: [],
           uploadListeners: [],
+          changeListeners: [],
           registeredProtocols: {},
           registeredCommands: [],
           registeredPreviews: [],
@@ -472,8 +476,12 @@ export const usePluginStore = create<PluginState>((set, get) => {
                 if (st) addSetting(st);
                 else appendLog(manifest.id, 'error', `Ignored setting "${String(raw.key ?? '')}": a key is letters, digits, ".", "_" and "-"`);
               },
-              onRegisterUploads: () =>
-                set((s) => ({ uploadListeners: s.uploadListeners.includes(manifest.id) ? s.uploadListeners : [...s.uploadListeners, manifest.id] })),
+              onRegisterUploads: (kind) =>
+                set((s) =>
+                  kind === 'changes'
+                    ? { changeListeners: s.changeListeners.includes(manifest.id) ? s.changeListeners : [...s.changeListeners, manifest.id] }
+                    : { uploadListeners: s.uploadListeners.includes(manifest.id) ? s.uploadListeners : [...s.uploadListeners, manifest.id] },
+                ),
               onRegisterCheck: () =>
                 set((s) => ({ registeredChecks: s.registeredChecks.includes(manifest.id) ? s.registeredChecks : [...s.registeredChecks, manifest.id] })),
               onRefreshPanel: (id) =>

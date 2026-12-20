@@ -190,7 +190,14 @@ pub struct DirReport {
     /// Neither files nor folders (sockets, devices…) or names no real file
     /// can have: not copied.
     pub left_out: usize,
+    /// Where the copied files went (destination paths), so what a sync
+    /// changed can be acted on (e.g. a CDN cache cleared); at most
+    /// [`MAX_COPIED_PATHS`], `copied` counts them all.
+    pub copied_paths: Vec<String>,
 }
+
+/// Most destination paths a folder report lists.
+pub const MAX_COPIED_PATHS: usize = 5000;
 
 impl DirReport {
     /// What was in the source but not copied (links to folders, excluded,
@@ -1092,6 +1099,7 @@ impl TransferEngine {
         let done_bytes = AtomicU64::new(0);
         let in_flight: std::sync::Mutex<HashMap<usize, u64>> = std::sync::Mutex::new(HashMap::new());
         let copied = AtomicUsize::new(0);
+        let copied_paths: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
         let conflicts = AtomicUsize::new(0);
         // Files the sync check found unchanged after all.
         let skipped_later = AtomicUsize::new(0);
@@ -1112,6 +1120,7 @@ impl TransferEngine {
                 let in_flight = &in_flight;
                 let done_bytes = &done_bytes;
                 let copied = &copied;
+                let copied_paths = &copied_paths;
                 let conflicts = &conflicts;
                 let skipped_later = &skipped_later;
                 let failures = &failures;
@@ -1170,6 +1179,10 @@ impl TransferEngine {
                                 } else {
                                     copied.fetch_add(1, Ordering::Relaxed);
                                     done_bytes.fetch_add(item.size, Ordering::Relaxed);
+                                    let mut paths = copied_paths.lock().unwrap_or_else(|e| e.into_inner());
+                                    if paths.len() < MAX_COPIED_PATHS {
+                                        paths.push(item.dest.clone());
+                                    }
                                 }
                                 emit(TransferStatus::InProgress);
                                 return;
@@ -1206,6 +1219,8 @@ impl TransferEngine {
         }
 
         report.copied = copied.into_inner();
+        report.copied_paths = copied_paths.into_inner().unwrap_or_else(|e| e.into_inner());
+        report.copied_paths.sort();
         report.conflicts = conflicts.into_inner();
         report.skipped += skipped_later.into_inner();
         report.failed = failures.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -1587,6 +1602,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(report.copied, 23);
+        assert_eq!(report.copied_paths.len(), 23);
         assert!(report.failed.is_empty());
         assert!(dst.join("empty").is_dir());
         assert_eq!(std::fs::read(dst.join("a/b/two.bin")).unwrap().len(), 300_000);

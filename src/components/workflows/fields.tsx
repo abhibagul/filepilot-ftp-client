@@ -9,6 +9,8 @@ import { Switch } from '../layout/settings/PreferencesCards';
 import { FolderPicker } from '../layout/FolderPicker';
 import { ContextMenu, type MenuItem } from '../layout/sidebar/ContextMenu';
 import { useConnectionStore } from '../../stores/connectionStore';
+import { usePluginStore } from '../../stores/pluginStore';
+import { safeIcon } from '../../lib/pluginIcon';
 import { useToastStore } from '../../stores/toastStore';
 import { EVENT_FIELDS } from '../../stores/automationStore';
 import { resolveConnection } from '../../lib/macroSandbox';
@@ -33,7 +35,16 @@ export const STEP_ICONS: Record<string, LucideIcon> = {
   BellRing, Box, Braces, Copy, FileArchive, FileText, FolderInput, FolderPlus, GitBranch, Globe, History, Link, Lock, LockOpen, MessageCircleQuestion, MessageSquare, OctagonX, PackageOpen, PencilLine, Puzzle, RefreshCcw, Repeat, ScrollText, Send, ShieldCheck, SquareTerminal, Timer, Trash2, Webhook, Workflow: WorkflowIcon,
 };
 
-export function StepIcon({ name, group, size = 14 }: { name: string; group: StepGroup; size?: number }) {
+/** The plugin of a step kind ("plugin:<id>/<step>"), or null for FilePilot's own steps. */
+const pluginOfKind = (kind?: string) => (kind && kind.startsWith('plugin:') ? kind.slice(7).split('/')[0] : null);
+
+/** A step's icon: a plugin's step shows its plugin's own picture, when it has one. */
+export function StepIcon({ name, group, size = 14, kind }: { name: string; group: StepGroup; size?: number; kind?: string }) {
+  const pluginId = pluginOfKind(kind);
+  const picture = usePluginStore((s) => (pluginId ? safeIcon(s.plugins.find((p) => p.manifest.id === pluginId)?.icon) : undefined));
+  if (picture) {
+    return <img src={picture} alt="" aria-hidden draggable={false} className="shrink-0 w-7 h-7 rounded-lg object-contain bg-white/90 p-0.5" />;
+  }
   const Icon = STEP_ICONS[name] ?? Box;
   return (
     <span className={`shrink-0 w-7 h-7 rounded-lg flex items-center justify-center ${GROUP_COLORS[group]}`} aria-hidden>

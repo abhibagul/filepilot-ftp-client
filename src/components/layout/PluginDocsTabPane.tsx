@@ -416,6 +416,8 @@ FilePilotAPI.registerPanel('counter', {
                 ['fp-narrow / fp-wide', 'Shown only when the panel is narrow (the side bar) or 600 px and wider (opened in a tab): one panel, two layouts.'],
                 ['input[data-filter="x"], [data-filter-item="x"], [data-filter-empty="x"]', 'Filter as you type, done by FilePilot: items whose text (or data-filter-text) lacks a typed word hide; the empty note shows when none is left.'],
                 ['select or checkbox with data-action', 'Acts as soon as it changes, with the panel’s values.'],
+                ['data-tip="…", fp-info, tip-start / tip-end', 'A tooltip on hover and keyboard focus; fp-info is a small “i” to hang an explanation on (give it tabindex="0").'],
+                ['fp-tabs > button[aria-selected]', 'A row of tabs inside the panel (each a button with data-action).'],
               ]}
             />
             <Code copy>{`render: () => \`

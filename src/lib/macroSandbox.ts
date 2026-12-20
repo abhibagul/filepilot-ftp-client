@@ -8,7 +8,7 @@ import * as api from './tauri-api';
 import { useMacroStore } from '../stores/macroStore';
 import { useAlertStore } from '../stores/alertStore';
 import { useConnectionStore } from '../stores/connectionStore';
-import { waitForTransfer } from '../stores/transferStore';
+import { useTransferStore, waitForTransfer } from '../stores/transferStore';
 import { FP_CALL_NAMES } from './fpApi';
 import { wildcardToRegExp } from './automationRules';
 import { notifyDesktop } from './notifications';
@@ -166,8 +166,37 @@ function placeName(connId: string, path: string): string {
 }
 
 /** The calls a script can make (`await fp.name(...)`). See lib/fpApi.ts. */
-export function createApi(log: (line: string) => void, testRun = false) {
+/** A change a workflow made on a server, for later steps (e.g. clear a CDN's cache of just those files). */
+export interface RunChange {
+  connectionId: string;
+  path: string;
+  change: 'upload' | 'delete' | 'rename';
+  isDir?: boolean;
+  from?: string;
+}
+
+/**
+ * Where a folder copy put its files, from its report (sent just before it
+ * ends): the destination paths, or null when it was one file.
+ */
+async function copiedPaths(transferId: string): Promise<string[] | null> {
+  for (let i = 0; i < 10; i++) {
+    const report = useTransferStore.getState().reports[transferId];
+    if (report) return report.copied_paths ?? [];
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return null;
+}
+
+export function createApi(log: (line: string) => void, testRun = false, record: (c: RunChange) => void = () => {}) {
   const resolve = (where: unknown) => resolveConnection(where, log);
+  /** What a copy changed: the files of a folder copy, else the one file. */
+  const recordCopy = async (transferId: string, dest: string, toPath: string) => {
+    if (dest === 'local') return;
+    const paths = await copiedPaths(transferId);
+    if (paths === null) record({ connectionId: dest, path: toPath, change: 'upload' });
+    else for (const p of paths) record({ connectionId: dest, path: p, change: 'upload' });
+  };
   /** null for this computer, as the transfer commands expect. */
   const transferId = (id: string) => (id === 'local' ? null : id);
   const wouldDo = (what: string) => {
@@ -218,6 +247,7 @@ export function createApi(log: (line: string) => void, testRun = false) {
       const id = await api.migrateFolders(transferId(src), fromPath, transferId(dest), toPath, false, { skipUnchanged: true });
       const t = await waitForTransfer(id);
       if (t.status !== 'completed') throw new Error(t.error || `Copy ${t.status}`);
+      await recordCopy(id, dest, toPath);
       return true;
     },
 
@@ -231,6 +261,8 @@ export function createApi(log: (line: string) => void, testRun = false) {
       const id = await api.migrateFolders(transferId(src), fromPath, transferId(dest), toPath, true);
       const t = await waitForTransfer(id);
       if (t.status !== 'completed') throw new Error(t.error || `Move ${t.status}`);
+      await recordCopy(id, dest, toPath);
+      if (src !== 'local') record({ connectionId: src, path: fromPath, change: 'delete' });
       return true;
     },
 
@@ -251,6 +283,7 @@ export function createApi(log: (line: string) => void, testRun = false) {
       if (testRun) return wouldDo(`delete ${isDir ? 'the folder ' : ''}${placeName(c, entry.path)}`);
       log(`Deleting ${placeName(c, entry.path)}`);
       await api.deleteEntry(c, entry.path, isDir);
+      if (c !== 'local') record({ connectionId: c, path: entry.path, change: 'delete', isDir });
       return true;
     },
 
@@ -266,6 +299,7 @@ export function createApi(log: (line: string) => void, testRun = false) {
       }
       log(`Renaming ${placeName(c, oldPath)} → ${newName}`);
       await api.renameEntry(c, oldPath, newPath);
+      if (c !== 'local') record({ connectionId: c, path: newPath, change: 'rename', from: oldPath });
       return newPath;
     },
 
@@ -295,6 +329,7 @@ export function createApi(log: (line: string) => void, testRun = false) {
         return wouldDo(`write ${String(content ?? '').length} characters to ${placeName(c, path)}`);
       }
       await api.writeFileContent(c, path, content);
+      if (c !== 'local') record({ connectionId: c, path, change: 'upload' });
       return true;
     },
 
@@ -486,6 +521,11 @@ export function createApi(log: (line: string) => void, testRun = false) {
         if (already) resolveDone(already);
         const result = await finished;
         log(`Sync ${result.status}: ${result.message}`);
+        // The files it copied, for later steps (a sync to a server).
+        if (destProfile !== null && result.status !== 'failed' && result.status !== 'cancelled') {
+          const dest = await resolve(to);
+          for (const p of (await copiedPaths(started.transfer_id)) ?? []) record({ connectionId: dest, path: p, change: 'upload' });
+        }
         if (result.status === 'failed' || result.status === 'cancelled') throw new Error(result.message);
         if (result.status === 'partial') throw new Error(`Some files failed: ${result.message}`);
         // The id stays the same for these two folders: its conflicts can be reviewed.

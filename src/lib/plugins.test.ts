@@ -23,7 +23,7 @@ vi.mock('@tauri-apps/api/core', () => ({
     return null;
   }),
 }));
-vi.mock('../stores/transferStore', () => ({ waitForTransfer: vi.fn() }));
+vi.mock('../stores/transferStore', () => ({ waitForTransfer: vi.fn(), useTransferStore: { getState: () => ({ reports: {} }) } }));
 vi.mock('./notifications', () => ({ notifyDesktop: vi.fn() }));
 
 import { buildWorkerSource, describeAbilities } from './pluginHost';
@@ -267,7 +267,7 @@ describe('plugins in workflows and menus', () => {
       return { message: 'ok' };
     });
     await runPluginCommand(manifest.id, 'wc', [{ name: 'a b.css', path: '/var/www/html/css/a b.css', isDir: false }, { name: 'x', path: '/etc/x', isDir: false }], 'c1');
-    expect(seen[0].connection).toEqual({ id: 'p1', name: 'Shop', website: { url: 'https://shop.example.com', root: '/var/www/html' } });
+    expect(seen[0].connection).toEqual({ id: 'p1', name: 'Shop', website: { url: 'https://shop.example.com', root: '/var/www/html' }, production: false });
     expect(seen[0].files.map((f: any) => f.url)).toEqual(['https://shop.example.com/css/a%20b.css', null]);
   });
 

@@ -69,6 +69,20 @@ interface AskForm {
 interface StepContext extends PluginContext {
   /** A test run: say what you would do, change nothing (only steps with "changes": false are called in test runs). */
   testRun: boolean;
+  /**
+   * What earlier steps of this run changed on servers (copied, synced,
+   * written, deleted, renamed), with their web addresses; needs "uploads"
+   * (else empty). E.g. clear a CDN's cache of just the files a Sync copied.
+   */
+  changed: ChangedFile[];
+}
+
+/** A change on a server (onChange, ctx.changed in steps). */
+interface ChangedFile extends UploadedFile {
+  change: 'upload' | 'delete' | 'rename' | 'restore';
+  /** A rename's old path and old web address. */
+  from?: string;
+  fromUrl?: string | null;
 }
 
 /** A file or folder just uploaded (onUpload). */
@@ -78,7 +92,8 @@ interface UploadedFile {
   isDir: boolean;
   /** Its web address, from its connection's website; null when it has none. */
   url: string | null;
-  connection: { id: string | null; name: string; website: PluginWebsite | null };
+  /** production: the connection is marked as a production server. */
+  connection: { id: string | null; name: string; website: PluginWebsite | null; production: boolean };
 }
 
 /** A connection's website: its address and the server folder it is served from. */
@@ -93,7 +108,7 @@ interface CommandContext extends PluginContext {
   /** The server they are on (its name), or null for this computer. */
   server: string | null;
   /** That connection: its saved profile's id (stable, unlike the name), name and website; null for this computer. */
-  connection: { id: string | null; name: string; website: PluginWebsite | null } | null;
+  connection: { id: string | null; name: string; website: PluginWebsite | null; production: boolean } | null;
   /**
    * FilePilot asks the person for the website of this connection, with your
    * suggestion filled in, and saves it in the connection's settings. Resolves
@@ -260,6 +275,8 @@ declare const FilePilotAPI: {
    * (isDir). Return a sentence to show it, or nothing to stay quiet.
    */
   onUpload(handler: (files: UploadedFile[]) => Promise<Outcome> | Outcome): void;
+  /** Like onUpload, for every change on servers: uploads, deletes, renames, files back from the bin (needs "uploads"). */
+  onChange(handler: (files: ChangedFile[]) => Promise<Outcome> | Outcome): void;
   /** A file preview listed in "contributes.previews": return HTML (no scripts). */
   registerPreview(id: string, render: (file: PreviewFile) => Promise<string> | string): void;
   /** A connection type (manifest "protocol"). */

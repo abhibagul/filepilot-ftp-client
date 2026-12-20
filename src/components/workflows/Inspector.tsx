@@ -48,7 +48,7 @@ export function Inspector({
   return (
     <div className="flex flex-col min-h-0 h-full">
       <div className="px-4 pt-4 pb-3 border-b border-border flex items-start gap-2.5">
-        {def && <StepIcon name={def.icon} group={def.group} />}
+        {def && <StepIcon name={def.icon} group={def.group} kind={def.kind} />}
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-bold text-text-primary">{def?.title ?? step.kind}</h3>
           <p className="text-[11px] text-text-secondary leading-snug mt-0.5">{def?.description ?? 'A step from a plugin that is not installed.'}</p>

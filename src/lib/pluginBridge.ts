@@ -14,6 +14,7 @@ import type { Location } from './workflows/types';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useModalStore } from '../stores/modalStore';
 import { isProduction, webUrlFor } from './connectionMeta';
+import { describeChanges } from './changedFiles';
 import { askPerson, cleanOutcome, endRun, reportProgress, runStopped, startRun, type PluginOutcome } from './pluginUi';
 
 export interface PluginInfo {
@@ -307,7 +308,15 @@ export function pluginStepDef(plugin: PluginInfo, step: PluginStep): StepDef {
       if (ctx.signal.aborted) throw new StopRun('stopped', 'Stopped');
       const r = await withInvocation(
         { pluginId: plugin.id, grants, interactive: ctx.interactive, allowProduction: !!ctx.workflow.allowProduction, log: ctx.log, signal: ctx.signal },
-        (invocation) => found.runtime.request('step_run', { id: step.id, params: values, invocation, testRun: ctx.testRun })
+        (invocation) =>
+          found.runtime.request('step_run', {
+            id: step.id,
+            params: values,
+            invocation,
+            testRun: ctx.testRun,
+            // What earlier steps changed on servers: only for plugins that may know which files change.
+            changed: has(plugin.id, 'uploads') ? describeChanges(ctx.changed ?? []) : [],
+          })
       );
       const outcome = cleanOutcome(r);
       // Figures and details go to the run's log, under the message.
@@ -385,7 +394,7 @@ export async function runPluginCommandOutcome(
     connectionId: conn === 'local' ? undefined : conn,
   };
   // The connection, its website, and each file's web address (when it has one).
-  const connection = conn === 'local' ? null : { id: profile?.id ?? null, name: server, website: websiteOf(conn) };
+  const connection = conn === 'local' ? null : { id: profile?.id ?? null, name: server, website: websiteOf(conn), production: !!(profile && isProduction(profile)) };
   const withUrls = files.map((f) => ({ ...f, url: profile ? webUrlFor(profile, f.path) : null }));
   try {
     const r = await withInvocation(inv, (invocation) => found.runtime.request('command_run', { id: commandId, invocation, files: withUrls, server, connection }));

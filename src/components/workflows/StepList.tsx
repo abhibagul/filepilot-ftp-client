@@ -150,7 +150,7 @@ function StepCard(
         } ${step.enabled ? '' : 'opacity-55'}`}
       >
         <GripVertical size={14} className="text-text-muted shrink-0 cursor-grab opacity-50 group-hover:opacity-100" aria-hidden />
-        <StepIcon name={def?.icon ?? 'Puzzle'} group={def?.group ?? 'Advanced'} />
+        <StepIcon name={def?.icon ?? 'Puzzle'} group={def?.group ?? 'Advanced'} kind={step.kind} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="text-[10px] font-bold uppercase tracking-wider text-text-muted">{title}</span>

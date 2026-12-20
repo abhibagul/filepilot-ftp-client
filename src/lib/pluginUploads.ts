@@ -1,66 +1,35 @@
 /**
- * Plugins with the "uploads" permission hear about files after they are
- * uploaded (FilePilotAPI.onUpload), a few seconds after uploads stop, in one
- * batch: each file's path, whether it is a folder (a folder upload is one
- * transfer), its connection and its web address from the connection's website.
+ * Plugins with the "uploads" permission hear about changes on servers, a few
+ * seconds after they stop, in one batch: onUpload gets uploads; onChange gets
+ * uploads, deletes, renames and files back from the bin. Each item has its
+ * path, whether it is a folder (a folder upload is one transfer), its
+ * connection and its web address from the connection's website.
  */
 import { usePluginStore, sendUploads } from '../stores/pluginStore';
-import { useConnectionStore } from '../stores/connectionStore';
-import { useTransferStore } from '../stores/transferStore';
 import { useToastStore } from '../stores/toastStore';
-import { webUrlFor } from './connectionMeta';
 import { cleanOutcome } from './pluginUi';
+import type { FileChange } from './tauri-api';
+import { describeChanges, describeUploads, type Pending } from './changedFiles';
 
-/** Wait this long after the last upload before telling plugins. */
+export { describeChanges, describeUploads } from './changedFiles';
+export type { ChangedFile, UploadedFile, ChangeKind } from './changedFiles';
+
+/** Wait this long after the last change before telling plugins. */
 const QUIET_MS = 3000;
-/** But never longer than this while uploads keep finishing. */
+/** But never longer than this while changes keep coming. */
 const MOST_MS = 20000;
 
-export interface UploadedFile {
-  name: string;
-  path: string;
-  isDir: boolean;
-  url: string | null;
-  connection: { id: string | null; name: string; website: { url: string; root: string } | null };
-}
-
-interface Pending {
-  transferId: string;
-  connectionId: string;
-  path: string;
-}
-
-/** Turn the uploads into what plugins get (the connection's website and the file's address). */
-export function describeUploads(items: Pending[]): UploadedFile[] {
-  const cs = useConnectionStore.getState();
-  const reports = useTransferStore.getState().reports;
-  const seen = new Set<string>();
-  const out: UploadedFile[] = [];
-  for (const it of items) {
-    const key = `${it.connectionId}\n${it.path}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const session = cs.sessions[it.connectionId];
-    const profile = cs.profiles.find((p) => p.id === session?.profileId);
-    const url = profile?.options?.ui_web_url?.trim();
-    const website = url && /^https?:\/\//i.test(url) ? { url, root: profile?.options?.ui_web_root?.trim() || '/' } : null;
-    out.push({
-      name: it.path.split('/').filter(Boolean).pop() ?? it.path,
-      path: it.path,
-      isDir: !!reports[it.transferId],
-      url: profile ? webUrlFor(profile, it.path) : null,
-      connection: { id: profile?.id ?? null, name: profile?.name ?? session?.info.host ?? it.connectionId, website },
-    });
-  }
-  return out;
-}
-
-async function tell(files: UploadedFile[]) {
+async function tell(items: Pending[]) {
   const store = usePluginStore.getState();
-  for (const pluginId of store.uploadListeners) {
+  const jobs: [string, unknown[], 'uploads' | 'changes'][] = [];
+  const uploads = describeUploads(items);
+  const changes = describeChanges(items);
+  for (const id of store.changeListeners) if (changes.length) jobs.push([id, changes, 'changes']);
+  for (const id of store.uploadListeners) if (uploads.length && !store.changeListeners.includes(id)) jobs.push([id, uploads, 'uploads']);
+  for (const [pluginId, files, kind] of jobs) {
     const name = store.plugins.find((p) => p.manifest.id === pluginId)?.manifest.name ?? pluginId;
     try {
-      const outcome = cleanOutcome(await sendUploads(pluginId, files));
+      const outcome = cleanOutcome(await sendUploads(pluginId, files, kind));
       const message = outcome.message ?? outcome.title;
       if (message) useToastStore.getState().addToast(`${name}: ${message}`, outcome.status === 'error' ? 'error' : 'success', outcome.status === 'error' ? 9000 : 5000);
     } catch (err) {
@@ -74,24 +43,38 @@ export function installPluginUploads(): () => void {
   let pending: Pending[] = [];
   let quiet: ReturnType<typeof setTimeout> | null = null;
   let first = 0;
+  const listening = () => {
+    const s = usePluginStore.getState();
+    return s.uploadListeners.length + s.changeListeners.length > 0;
+  };
   const flush = () => {
     quiet = null;
     const items = pending;
     pending = [];
-    if (items.length && usePluginStore.getState().uploadListeners.length) void tell(describeUploads(items));
+    if (items.length && listening()) void tell(items);
   };
-  const onEvent = (e: Event) => {
-    const ev = (e as CustomEvent).detail as { type?: string; transferId?: string; connectionId?: string | null; remotePath?: string } | undefined;
-    if (ev?.type !== 'upload_completed' || !ev.connectionId || ev.connectionId === 'local' || !ev.remotePath) return;
-    if (!usePluginStore.getState().uploadListeners.length) return;
+  const add = (p: Pending) => {
+    if (!listening()) return;
     if (!pending.length) first = Date.now();
-    pending.push({ transferId: String(ev.transferId ?? ''), connectionId: ev.connectionId, path: ev.remotePath });
+    pending.push(p);
     if (quiet) clearTimeout(quiet);
     quiet = setTimeout(flush, Date.now() - first > MOST_MS ? 0 : QUIET_MS);
   };
-  window.addEventListener('filepilot:automation', onEvent);
+  const onUpload = (e: Event) => {
+    const ev = (e as CustomEvent).detail as { type?: string; transferId?: string; connectionId?: string | null; remotePath?: string } | undefined;
+    if (ev?.type !== 'upload_completed' || !ev.connectionId || ev.connectionId === 'local' || !ev.remotePath) return;
+    add({ change: 'upload', transferId: String(ev.transferId ?? ''), connectionId: ev.connectionId, path: ev.remotePath });
+  };
+  const onChange = (e: Event) => {
+    const c = (e as CustomEvent).detail as FileChange | undefined;
+    if (!c || c.connectionId === 'local') return;
+    add({ change: c.change, connectionId: c.connectionId, path: c.path, isDir: c.isDir, from: c.from });
+  };
+  window.addEventListener('filepilot:automation', onUpload);
+  window.addEventListener('filepilot:file-changed', onChange);
   return () => {
-    window.removeEventListener('filepilot:automation', onEvent);
+    window.removeEventListener('filepilot:automation', onUpload);
+    window.removeEventListener('filepilot:file-changed', onChange);
     if (quiet) clearTimeout(quiet);
   };
 }

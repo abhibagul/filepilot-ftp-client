@@ -22,8 +22,11 @@ vi.mock('./tauri-api', () => ({
   }),
   connect: vi.fn(),
 }));
+// A folder copy's report: where its files went.
+const reports: Record<string, { copied_paths?: string[] }> = {};
 vi.mock('../stores/transferStore', () => ({
   waitForTransfer: vi.fn(async () => ({ status: 'completed' })),
+  useTransferStore: { getState: () => ({ reports }) },
 }));
 
 import { useConnectionStore } from '../stores/connectionStore';
@@ -85,6 +88,24 @@ describe('test runs', () => {
     await fp.delete(null, 'C:/temp/old.tmp');
     await fp.copy(null, 'C:/Reports', 'Shop server', '/backups');
     expect(calls).toEqual(['delete local C:/temp/old.tmp', 'migrate']);
+  });
+
+  it('note what they changed on servers, for later steps', async () => {
+    const changed: unknown[] = [];
+    const fp = createApi(() => {}, false, (c) => changed.push(c));
+    reports['transfer-1'] = { copied_paths: ['/backups/Reports/a.pdf', '/backups/Reports/b.pdf'] };
+    const dest = await resolveConnection('Shop server');
+    await fp.copy(null, 'C:/Reports', 'Shop server', '/backups/Reports');
+    await fp.delete('Shop server', '/old/site');
+    expect(changed).toEqual([
+      { connectionId: dest, path: '/backups/Reports/a.pdf', change: 'upload' },
+      { connectionId: dest, path: '/backups/Reports/b.pdf', change: 'upload' },
+      { connectionId: dest, path: '/old/site', change: 'delete', isDir: true },
+    ]);
+    // Nothing for this computer.
+    changed.length = 0;
+    await fp.copy('Shop server', '/a', null, 'C:/a');
+    expect(changed).toEqual([]);
   });
 });
 

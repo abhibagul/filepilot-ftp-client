@@ -3,7 +3,7 @@
  * and how it runs (and test-runs). The editor, the block library, the guide's
  * step reference and "Show as code" all come from here.
  */
-import { runMacroInSandbox, describeRun, type createApi, type AutomationContext } from '../macroSandbox';
+import { runMacroInSandbox, describeRun, type createApi, type AutomationContext, type RunChange } from '../macroSandbox';
 import { wildcardToRegExp } from '../automationRules';
 import { allVars, itemVars } from './tokens';
 import type { Location, Step, StepResult, StepStatus, Workflow, WorkflowRun } from './types';
@@ -85,6 +85,8 @@ export interface StepContext {
   step: Step;
   /** Ask a yes/no question (only when interactive). */
   ask(question: string): Promise<boolean>;
+  /** What earlier steps of this run changed on servers (copied, synced, written, deleted, renamed). */
+  changed: RunChange[];
 }
 
 export interface StepOutcome {

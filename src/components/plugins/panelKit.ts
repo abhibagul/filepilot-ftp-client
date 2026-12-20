@@ -206,6 +206,25 @@ progress.ok::-webkit-progress-value { background: var(--fp-ok); }
 progress.warn::-webkit-progress-value { background: var(--fp-warn); }
 progress.error::-webkit-progress-value { background: var(--fp-error); }
 
+/* Tooltips: data-tip="…" on anything (an fp-info "i" for an explanation), on hover and keyboard focus. */
+[data-tip] { position: relative; }
+[data-tip]:hover::after, [data-tip]:focus-visible::after {
+  content: attr(data-tip); position: absolute; z-index: 20; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%);
+  width: max-content; max-width: 220px; padding: 6px 8px; border-radius: 6px; white-space: normal; text-align: left;
+  background: var(--fp-text); color: var(--fp-bg); font-size: 11px; font-weight: 500; line-height: 1.4; pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0,0,0,.25);
+}
+[data-tip].tip-end:hover::after, [data-tip].tip-end:focus-visible::after { left: auto; right: 0; transform: none; }
+[data-tip].tip-start:hover::after, [data-tip].tip-start:focus-visible::after { left: 0; transform: none; }
+.fp-info { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%;
+  border: 1px solid var(--fp-border-2); color: var(--fp-muted); font-size: 9.5px; font-weight: 700; font-style: normal; cursor: help; flex-shrink: 0; }
+.fp-info::before { content: 'i'; }
+
+/* Tabs inside a panel: buttons with aria-selected in a .fp-tabs row */
+.fp-tabs { display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--fp-sunken); border: 1px solid var(--fp-border); }
+.fp-tabs > button { flex: 1; height: 26px; border: none; background: transparent; color: var(--fp-text-2); font-size: 11.5px; }
+.fp-tabs > button[aria-selected="true"] { background: var(--fp-card); color: var(--fp-text); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+
 /* Details that open */
 details { border: 1px solid var(--fp-border); border-radius: 10px; background: var(--fp-card); }
 details > summary { cursor: pointer; padding: 8px 12px; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 6px; }

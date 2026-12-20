@@ -142,9 +142,26 @@ export async function createDirectory(connectionId: string, path: string, recurs
   return invoke('create_directory', { connectionId, path, recursive });
 }
 
+/** A change made on a server (delete, rename, back from the bin), for plugins that may know (the "uploads" permission). */
+export interface FileChange {
+  connectionId: string;
+  change: 'delete' | 'rename' | 'restore';
+  path: string;
+  isDir: boolean;
+  /** A rename's old path. */
+  from?: string;
+}
+
+/** Say a change happened (files on this computer are not announced). */
+export function announceChange(c: FileChange) {
+  if (c.connectionId === 'local' || typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('filepilot:file-changed', { detail: c }));
+}
+
 export async function deleteEntry(connectionId: string, path: string, isDirectory: boolean): Promise<void> {
   checkWriteLock(connectionId);
-  return invoke('delete_entry', { connectionId, path, isDirectory });
+  await invoke('delete_entry', { connectionId, path, isDirectory });
+  announceChange({ connectionId, change: 'delete', path, isDir: isDirectory });
 }
 
 // ── The bin (deleting on a server moves there) ───────────────────────
@@ -170,7 +187,9 @@ export interface BinOutcome {
 /** Move to the server's bin; then erase what is older than `keepDays`. */
 export async function binDelete(connectionId: string, paths: string[], keepDays?: number): Promise<BinOutcome[]> {
   checkWriteLock(connectionId);
-  return invoke('bin_delete', { connectionId, targets: paths.map((path) => ({ path })), keepDays: keepDays ?? null });
+  const out = await invoke<BinOutcome[]>('bin_delete', { connectionId, targets: paths.map((path) => ({ path })), keepDays: keepDays ?? null });
+  for (const o of Array.isArray(out) ? out : []) if (!o.error) announceChange({ connectionId, change: 'delete', path: o.path, isDir: !!o.item?.is_dir });
+  return out;
 }
 
 export async function binList(connectionId: string): Promise<{ root: string; roots?: string[]; items: BinItem[] }> {
@@ -179,7 +198,9 @@ export async function binList(connectionId: string): Promise<{ root: string; roo
 
 export async function binRestore(connectionId: string, ids: string[]): Promise<{ id: string; restored_to?: string | null; error?: string | null }[]> {
   checkWriteLock(connectionId);
-  return invoke('bin_restore', { connectionId, ids });
+  const out = await invoke<{ id: string; restored_to?: string | null; error?: string | null }[]>('bin_restore', { connectionId, ids });
+  for (const o of Array.isArray(out) ? out : []) if (o.restored_to && !o.error) announceChange({ connectionId, change: 'restore', path: o.restored_to, isDir: false });
+  return out;
 }
 
 /** Erase from the bin for good; no ids: empty it. */
@@ -210,7 +231,8 @@ export async function renameEntry(connectionId: string, oldPath: string, newPath
   if (renameGuard && !(await renameGuard(connectionId, oldPath, newPath))) {
     throw new Error('Cancelled: nothing was changed on the production server.');
   }
-  return invoke('rename_entry', { connectionId, oldPath, newPath });
+  await invoke('rename_entry', { connectionId, oldPath, newPath });
+  announceChange({ connectionId, change: 'rename', path: newPath, from: oldPath, isDir: false });
 }
 
 export interface DriveInfo {
@@ -375,6 +397,8 @@ export interface FolderTransferReport {
   excluded?: number;
   /** Special files and impossible names, not copied. */
   left_out?: number;
+  /** Where the copied files went (at most 5000). */
+  copied_paths?: string[];
 }
 
 // ── Profiles ──────────────────────────────────────────────────────

@@ -52,11 +52,9 @@ export function pluginIconName(m?: Partial<PluginManifest> | null): string | und
   return known(m.icon) ?? known(m.panels?.[0]?.icon) ?? known(m.contributes?.steps?.[0]?.icon);
 }
 
-/** A plugin's own picture, if it is a small SVG or PNG data: address (nothing else is shown). */
-export function safeIcon(uri?: string | null): string | undefined {
-  if (!uri || uri.length > 100_000) return undefined;
-  return /^data:image\/(svg\+xml|png);base64,[A-Za-z0-9+/]+=*$/.test(uri) ? uri : undefined;
-}
+import { safeIcon } from '../../lib/pluginIcon';
+
+export { safeIcon };
 
 /** A plugin's icon: its own picture, or a named icon in the app's quiet green tint (grey when off). */
 export function PluginTile({ icon, image, size = 32, muted = false }: { id?: string; icon?: string; image?: string | null; size?: number; muted?: boolean }) {

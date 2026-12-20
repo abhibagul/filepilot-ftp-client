@@ -41,7 +41,7 @@ function BlockButton({ def, onPick, onDragStart, onDragEnd, compact }: { def: St
       title={def.description}
       className="w-full flex items-start gap-2.5 text-left p-2 rounded-lg border border-transparent hover:border-border hover:bg-surface-hover bg-transparent cursor-pointer"
     >
-      <StepIcon name={def.icon} group={def.group} size={13} />
+      <StepIcon name={def.icon} group={def.group} size={13} kind={def.kind} />
       <span className="min-w-0">
         <span className="block text-xs font-semibold text-text-primary">{def.title}</span>
         {!compact && <span className="block text-[11px] text-text-muted leading-snug">{def.description}</span>}

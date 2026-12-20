@@ -54,7 +54,7 @@ vi.mock('../tauri-api', () => ({
     return `https://files.example.com${p}?expires=${secs}`;
   }),
 }));
-vi.mock('../../stores/transferStore', () => ({ waitForTransfer: vi.fn(async () => ({ status: 'completed' })) }));
+vi.mock('../../stores/transferStore', () => ({ waitForTransfer: vi.fn(async () => ({ status: 'completed' })), useTransferStore: { getState: () => ({ reports: {} }) } }));
 vi.mock('../notifications', () => ({ notifyDesktop: vi.fn(async () => {}) }));
 
 import { useConnectionStore } from '../../stores/connectionStore';

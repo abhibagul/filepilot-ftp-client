@@ -3,7 +3,7 @@
  * (no user code); the "Run JavaScript" step and code workflows run in the
  * sandboxed worker. Every step gets a result; a test run changes nothing.
  */
-import { createApi, type AutomationContext } from '../macroSandbox';
+import { createApi, type AutomationContext, type RunChange } from '../macroSandbox';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { isProduction } from '../connectionMeta';
 import { fillTokens } from './tokens';
@@ -109,7 +109,9 @@ export async function runWorkflow(wf: Workflow, opts: EngineOptions = {}): Promi
   const log = (line: string) => {
     if (run.log.length < 2000) run.log.push(`[${time(now())}] ${line}`);
   };
-  const fp = createApi(log, testRun);
+  // What the run's steps changed on servers, for later steps.
+  const changes: RunChange[] = [];
+  const fp = createApi(log, testRun, (c) => changes.push(c));
 
   const rootVars: Record<string, unknown> = {
     ...(event ?? {}),
@@ -190,6 +192,7 @@ export async function runWorkflow(wf: Workflow, opts: EngineOptions = {}): Promi
           return nested;
         },
         seen,
+        changed: changes,
         ask: opts.ask ?? (async () => false),
       };
 

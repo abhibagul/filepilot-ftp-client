@@ -33,7 +33,7 @@ function StepPreview({ steps, names, depth = 0 }: { steps: Step[]; names: Names;
         return (
           <li key={s.id} style={{ paddingLeft: depth * 18 }}>
             <div className="flex items-start gap-2">
-              {def && <StepIcon name={def.icon} group={def.group} size={12} />}
+              {def && <StepIcon name={def.icon} group={def.group} size={12} kind={def.kind} />}
               <span className="text-[11px] text-text-primary leading-snug pt-1.5">{def ? def.summary(s.params, names) : s.kind}</span>
             </div>
             {!!s.children?.length && <StepPreview steps={s.children} names={names} depth={depth + 1} />}
