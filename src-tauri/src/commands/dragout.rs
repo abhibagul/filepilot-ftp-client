@@ -7,12 +7,14 @@
 //! random token the page registered for that one file, valid ten minutes,
 //! and nothing else is served.
 
+use crate::logger::{emit_log, LogLevel};
 use crate::state::AppState;
+use filepilot_core::transfer::{TransferProgress, TransferStatus};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, State};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 const VALID: Duration = Duration::from_secs(600);
@@ -105,20 +107,94 @@ async fn answer(app: AppHandle, stream: tokio::net::TcpStream) -> std::io::Resul
     let Some(conn) = conn else {
         return stream.write_all(b"HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
     };
+    // Shown in the Transfers panel and the log like any download.
+    let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+    let mut progress = TransferProgress {
+        id: format!("dragout-{}", uuid::Uuid::new_v4()),
+        source_path: path.clone(),
+        dest_path: format!("Dropped outside FilePilot: {}", name),
+        is_upload: false,
+        total_bytes: None,
+        transferred_bytes: 0,
+        speed_bps: 0,
+        eta_seconds: None,
+        status: TransferStatus::InProgress,
+        error: None,
+    };
+    emit_log(&app, LogLevel::Command, &format!("drag out: {}", path));
+
     let (size, mut body) = {
         let provider = conn.provider.read().await;
         let size = provider.stat(&path).await.ok().and_then(|e| e.size);
         match provider.read_file(&path, 0).await {
             Ok(body) => (size, body),
-            Err(_) => return stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await,
+            Err(e) => {
+                fail(&app, &mut progress, &connection_id, &e.to_string());
+                return stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            }
         }
     };
+    progress.total_bytes = size;
+    report(&app, &progress, &connection_id);
     let length = size.map(|s| format!("Content-Length: {}\r\n", s)).unwrap_or_default();
-    stream
-        .write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n{}Cache-Control: no-store\r\nConnection: close\r\n\r\n", length).as_bytes())
-        .await?;
-    tokio::io::copy(&mut body, &mut stream).await?;
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n{}Cache-Control: no-store\r\nConnection: close\r\n\r\n", length);
+    if let Err(e) = stream.write_all(head.as_bytes()).await {
+        fail(&app, &mut progress, &connection_id, &e.to_string());
+        return Err(e);
+    }
+
+    let started = Instant::now();
+    let mut last = Instant::now();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match body.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                fail(&app, &mut progress, &connection_id, &e.to_string());
+                return Err(e);
+            }
+        };
+        if let Err(e) = stream.write_all(&buf[..n]).await {
+            // Explorer stopped reading: the drop was cancelled or failed.
+            fail(&app, &mut progress, &connection_id, &e.to_string());
+            return Err(e);
+        }
+        progress.transferred_bytes += n as u64;
+        if last.elapsed() >= Duration::from_millis(250) {
+            last = Instant::now();
+            let secs = started.elapsed().as_secs_f64().max(0.001);
+            progress.speed_bps = (progress.transferred_bytes as f64 / secs) as u64;
+            progress.eta_seconds = progress
+                .total_bytes
+                .filter(|_| progress.speed_bps > 0)
+                .map(|t| t.saturating_sub(progress.transferred_bytes) / progress.speed_bps);
+            report(&app, &progress, &connection_id);
+        }
+    }
+    progress.status = TransferStatus::Completed;
+    progress.eta_seconds = Some(0);
+    report(&app, &progress, &connection_id);
+    emit_log(&app, LogLevel::Response, &format!("drag out finished: {} ({} bytes)", name, progress.transferred_bytes));
     stream.shutdown().await
+}
+
+#[derive(serde::Serialize, Clone)]
+struct ProgressEvent<'a> {
+    #[serde(flatten)]
+    progress: &'a TransferProgress,
+    connection_id: &'a str,
+}
+
+fn report(app: &AppHandle, progress: &TransferProgress, connection_id: &str) {
+    let _ = app.emit("transfer-progress", ProgressEvent { progress, connection_id });
+}
+
+fn fail(app: &AppHandle, progress: &mut TransferProgress, connection_id: &str, error: &str) {
+    progress.status = TransferStatus::Failed;
+    progress.error = Some(error.to_string());
+    report(app, progress, connection_id);
+    emit_log(app, LogLevel::Error, &format!("drag out failed: {}: {}", progress.source_path, error));
 }
 
 #[cfg(test)]
