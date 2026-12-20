@@ -531,7 +531,8 @@ async function sshTests(id) {
     assert(done.by_server && done.folders === 2 && done.files === 2, `Unexpected summary: ${JSON.stringify(done)}`);
     const modes = await app('fp', 'ssh', [id, `stat -c '%a %n' ${base}/perm ${base}/perm/sub ${base}/perm/a.php ${base}/perm/sub/b.css`]);
     const text = String(modes.stdout ?? modes);
-    assert(/^750 .*\/perm$/m.test(text) && /^750 .*\/sub$/m.test(text), `Folders: ${text}`);
+    // A folder may keep its set-group-ID bit (2750): GNU chmod keeps it on folders, as on shared hosting.
+    assert(/^[0-7]?750 .*\/perm$/m.test(text) && /^[0-7]?750 .*\/sub$/m.test(text), `Folders: ${text}`);
     assert(/^640 .*a\.php$/m.test(text) && /^640 .*b\.css$/m.test(text), `Files: ${text}`);
     const bad = await app('server', id, 'chmodTree', [`${base}/perm`, '79x', '644']).then(() => null, (e) => String(e));
     assert(bad && /Not a permission mode/.test(bad), `A bad mode was taken: ${bad}`);

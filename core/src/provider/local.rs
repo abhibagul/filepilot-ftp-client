@@ -281,6 +281,21 @@ impl TransferProvider for LocalProvider {
         .map_err(|e| ProviderError::Protocol(format!("set mtime task: {}", e)))??;
         Ok(())
     }
+
+    /// An octal mode ("644", "2775"), as `capabilities().can_chmod` promises on Unix.
+    #[cfg(unix)]
+    async fn set_permissions(&self, path: &str, permissions: &str) -> Result<(), ProviderError> {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = u32::from_str_radix(permissions.trim(), 8)
+            .ok()
+            .filter(|m| *m <= 0o7777)
+            .ok_or_else(|| ProviderError::Protocol(format!("Not a permission mode: {}", permissions)))?;
+        fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).await.map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => ProviderError::NotFound(path.to_string()),
+            std::io::ErrorKind::PermissionDenied => ProviderError::PermissionDenied(path.to_string()),
+            _ => ProviderError::Io(e),
+        })
+    }
 }
 
 fn get_permissions_string(metadata: &std::fs::Metadata) -> Option<String> {
