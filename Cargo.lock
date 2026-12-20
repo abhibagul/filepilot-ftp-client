@@ -1786,6 +1786,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "trash",
+ "unicode-normalization",
  "uuid",
  "windows-sys 0.60.2",
  "winreg",

@@ -220,8 +220,14 @@ pub async fn compare_directories(
             .await?;
     }
 
-    let local_map: HashMap<String, LocalItem> = local_items.into_iter().collect();
-    let remote_map: HashMap<String, RemoteItem> = remote_items.into_iter().collect();
+    // Names compared in one Unicode form: macOS may write "é" as e + accent
+    // where the server has é; else one file looks like two (each "missing"
+    // on the other side, which a two-way sync could take for a delete).
+    use unicode_normalization::UnicodeNormalization;
+    let nfc = |s: &str| s.nfc().collect::<String>();
+    let local_map: HashMap<String, LocalItem> = local_items.into_iter().map(|(k, v)| (nfc(&k), v)).collect();
+    let remote_map: HashMap<String, RemoteItem> = remote_items.into_iter().map(|(k, v)| (nfc(&k), v)).collect();
+    let not_compared: Vec<String> = not_compared.iter().map(|p| nfc(p)).collect();
 
     // Determine job_id and fetch last synced states
     let is_manual = options.job_id.is_none();
