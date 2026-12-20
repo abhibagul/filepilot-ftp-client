@@ -460,13 +460,17 @@ export function createApi(log: (line: string) => void, testRun = false) {
         return { status: 'success', message: `Would copy ${preview.to_copy} file(s)` };
       }
       log(`Syncing ${label(srcProfile, fromPath)} → ${label(destProfile, toPath)}`);
-      let unlisten: (() => void) | undefined;
-      const finished = new Promise<{ status: string; message: string }>((resolveDone) => {
-        void listen<{ job_id: string; status: string; message: string }>('sync-job-finished', (e) => {
-          if (e.payload.job_id === started?.job_id) resolveDone({ status: e.payload.status, message: e.payload.message });
-        }).then((u) => (unlisten = u));
-      });
+      // Listen before starting: a sync with nothing to copy can finish at once.
+      // Results that arrive before the job id is known are kept and matched after.
+      const early = new Map<string, { status: string; message: string }>();
+      let resolveDone: (r: { status: string; message: string }) => void = () => {};
+      const finished = new Promise<{ status: string; message: string }>((r) => (resolveDone = r));
       let started: { job_id: string; transfer_id: string } | undefined;
+      const unlisten = await listen<{ job_id: string; status: string; message: string }>('sync-job-finished', (e) => {
+        const result = { status: e.payload.status, message: e.payload.message };
+        if (!started) early.set(e.payload.job_id, result);
+        else if (e.payload.job_id === started.job_id) resolveDone(result);
+      });
       try {
         started = await invoke<{ job_id: string; transfer_id: string }>('run_sync_once', {
           sync: {
@@ -478,6 +482,8 @@ export function createApi(log: (line: string) => void, testRun = false) {
             options: { skip_unchanged: true, concurrency: 4, exclude: options.exclude ?? [] },
           },
         });
+        const already = early.get(started.job_id);
+        if (already) resolveDone(already);
         const result = await finished;
         log(`Sync ${result.status}: ${result.message}`);
         if (result.status === 'failed' || result.status === 'cancelled') throw new Error(result.message);
@@ -485,7 +491,7 @@ export function createApi(log: (line: string) => void, testRun = false) {
         // The id stays the same for these two folders: its conflicts can be reviewed.
         return { ...result, jobId: started.job_id, sourceProfile: srcProfile, destProfile: destProfile };
       } finally {
-        unlisten?.();
+        unlisten();
       }
     },
 
