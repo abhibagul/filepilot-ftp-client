@@ -449,11 +449,14 @@ fn join_remote(dir: &str, name: &str) -> String {
 
 fn entry_from_listing(file: &FtpFile, line: &str, full_path: &str) -> RemoteEntry {
     let is_dir = file.is_directory();
+    // "lrwxrwxrwx … current -> releases/42": a link (opened like a folder
+    // when it leads to one; a folder upload leaves links to folders out).
+    let is_link = file.is_symlink() || line.trim_start().starts_with('l');
     RemoteEntry {
         name: file.name().to_string(),
         path: full_path.to_string(),
-        entry_type: if is_dir { EntryType::Directory } else { EntryType::File },
-        size: if is_dir { None } else { Some(file.size() as u64) },
+        entry_type: if is_link { EntryType::Symlink } else if is_dir { EntryType::Directory } else { EntryType::File },
+        size: if is_dir || is_link { None } else { Some(file.size() as u64) },
         modified: Some(listed_time(chrono::DateTime::<chrono::Utc>::from(file.modified()), line, chrono::Utc::now())),
         permissions: parse_ftp_permissions(line).or_else(|| {
             Some(if is_dir { "drwxr-xr-x".to_string() } else { "-rw-r--r--".to_string() })
@@ -861,6 +864,15 @@ impl TransferProvider for FtpProvider {
         if !listed {
             let lines = if in_folder { ftp.list(None).await } else { ftp.list(Some(path)).await }
                 .map_err(|e| ProviderError::Protocol(format!("list: {}", e)))?;
+            // "LIST <file>" answers with that file itself: not a folder (a
+            // link to a file, opened, must not show as a folder of one).
+            if !in_folder {
+                let base = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
+                let parsed: Vec<FtpFile> = lines.iter().filter_map(|l| FtpFile::from_str(l).ok()).collect();
+                if parsed.len() == 1 && !parsed[0].is_directory() && parsed[0].name() == base {
+                    return Err(ProviderError::Protocol(format!("{} is not a folder", path)));
+                }
+            }
             let mut recent: Option<(String, chrono::DateTime<chrono::Utc>)> = None;
             for line in lines {
                 if let Ok(file) = FtpFile::from_str(&line) {
@@ -1150,6 +1162,17 @@ mod tests {
         assert_eq!(listed_time(parsed, dated, now), parsed);
         let recent = chrono::Utc.with_ymd_and_hms(2027, 1, 2, 9, 0, 0).unwrap();
         assert_eq!(listed_time(recent, line, now), recent);
+    }
+
+    #[test]
+    fn links_in_listings_are_links() {
+        let line = "lrwxrwxrwx   1 u g   12 Dec 18 01:52 current -> releases/42";
+        let file = FtpFile::from_str(line).unwrap();
+        let e = entry_from_listing(&file, line, "/www/current");
+        assert_eq!((e.name.as_str(), e.entry_type), ("current", EntryType::Symlink));
+        let plain = "-rw-r--r--   1 u g   12 Dec 18 01:52 index.php";
+        let e = entry_from_listing(&FtpFile::from_str(plain).unwrap(), plain, "/www/index.php");
+        assert_eq!(e.entry_type, EntryType::File);
     }
 
     #[test]
