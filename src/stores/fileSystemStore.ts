@@ -274,6 +274,35 @@ const markStale = (tabs: FileSystemTab[], activeTabId: string, place: string) =>
   }
 };
 
+/** Is a tab still showing this connection (in either pane)? */
+const shownInTab = (connId: string) =>
+  useFileSystemStore.getState().tabs.some((t) => t.connectionId === connId || t.leftConnectionId === connId);
+
+/**
+ * Disconnect a server no tab shows any more, after its unfinished transfers
+ * (queued, running, paused) end. Shown again meanwhile: it stays connected.
+ */
+async function disconnectWhenUnused(connId: string): Promise<void> {
+  if (shownInTab(connId)) return;
+  const { useTransferStore } = await import('./transferStore');
+  const busy = () =>
+    [...useTransferStore.getState().transfers.values()].some(
+      (t) => t.connection_id === connId && !['completed', 'failed', 'cancelled'].includes(t.status)
+    );
+  if (busy()) {
+    await new Promise<void>((resolve) => {
+      const stop = useTransferStore.subscribe(() => {
+        if (!busy()) {
+          stop();
+          resolve();
+        }
+      });
+    });
+  }
+  if (shownInTab(connId) || !useConnectionStore.getState().sessions[connId]) return;
+  await useConnectionStore.getState().disconnect(connId).catch(() => {});
+}
+
 /** Show a tool (workflow, plugin page, guide, …) as the tab in front. */
 const showTool = (_state: FileSystemState, tabs: FileSystemTab[], id: string): Partial<FileSystemState> => {
   const tab = tabs.find((t) => t.id === id)!;
@@ -641,13 +670,11 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       };
     });
     focusTabConnection(get().tabs.find((t) => t.id === get().activeTabId));
-    // Close the tab's connections unless another tab still shows them.
-    const stillUsed = (connId: string) =>
-      get().tabs.some((t) => t.connectionId === connId || t.leftConnectionId === connId);
-    for (const connId of [closing.connectionId, closing.leftConnectionId]) {
-      if (connId && !stillUsed(connId)) {
-        useConnectionStore.getState().disconnect(connId).catch(() => {});
-      }
+    // Close the tab's connections unless another tab still shows them, once
+    // their transfers are done (queued ones would otherwise start on a closed
+    // connection and fail).
+    for (const connId of new Set([closing.connectionId, closing.leftConnectionId])) {
+      if (connId) void disconnectWhenUnused(connId);
     }
   },
 
