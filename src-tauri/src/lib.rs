@@ -95,6 +95,7 @@ pub fn run() {
             commands::bin::measure_paths,
             commands::file_ops::rename_entry,
             commands::file_ops::get_system_drives,
+            commands::drives::drive_details,
             commands::file_ops::set_permissions,
             commands::file_ops::read_file_content,
             commands::file_ops::read_file_binary,

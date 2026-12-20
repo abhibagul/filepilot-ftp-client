@@ -36,6 +36,22 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
       if (cmd === 'start_ssh_pty_session' && (window as any).__mockSshFail) {
         throw (window as any).__mockSshFail;
       }
+      // The usual folders (lib/localPlaces): Audio 1, Document 6, Download 7, Picture 8, Video 10, Desktop 18, Home 21.
+      if (cmd === 'plugin:path|resolve_directory') {
+        const dirs: Record<number, string> = { 1: 'Music', 6: 'Documents', 7: 'Downloads', 8: 'Pictures', 10: 'Videos', 18: 'Desktop', 21: '' };
+        const sub = dirs[args?.directory];
+        if (sub === undefined) return 'C:\\Users\\abbyb\\AppData';
+        return sub ? `C:\\Users\\abbyb\\${sub}` : 'C:\\Users\\abbyb';
+      }
+      if (cmd === 'drive_details') {
+        const G = 1024 ** 3;
+        return [
+          { path: 'C:\\', label: 'Windows (C:)', kind: 'fixed', total: 476 * G, free: 81 * G },
+          { path: 'D:\\', label: 'Data (D:)', kind: 'fixed', total: 931 * G, free: 22 * G },
+          { path: 'E:\\', label: 'USB drive (E:)', kind: 'removable', total: 58 * G, free: 41 * G },
+          { path: 'Z:\\', label: 'Network drive (Z:)', kind: 'network', total: 2000 * G, free: 640 * G },
+        ];
+      }
       if (cmd === 'autostart_enabled' || cmd === 'started_hidden') return false;
       if (cmd === 'set_tray' || cmd === 'set_autostart' || cmd === 'hide_to_tray' || cmd === 'quit_app') return null;
       if (cmd === 'chmod_tree') return { folders: 12, files: 340, failed: [], by_server: true };

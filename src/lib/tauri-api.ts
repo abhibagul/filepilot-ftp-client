@@ -213,6 +213,19 @@ export async function renameEntry(connectionId: string, oldPath: string, newPath
   return invoke('rename_entry', { connectionId, oldPath, newPath });
 }
 
+export interface DriveInfo {
+  path: string;
+  label: string;
+  kind: 'fixed' | 'removable' | 'network' | 'cdrom' | 'other';
+  total?: number | null;
+  free?: number | null;
+}
+
+/** This computer's drives with their names and space (USB sticks and shares too). */
+export async function driveDetails(): Promise<DriveInfo[]> {
+  return invoke('drive_details');
+}
+
 export async function getSystemDrives(): Promise<string[]> {
   return invoke('get_system_drives');
 }

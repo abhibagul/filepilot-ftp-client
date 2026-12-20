@@ -1,5 +1,10 @@
-import { useState, useEffect, useMemo } from 'react';
-import { RefreshCw, HardDrive, Server, Eye, Search, X, ChevronDown, Trash2, SlidersHorizontal, ArrowLeft, ArrowRight } from 'lucide-react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { formatBytes } from '../../lib/formatters';
+import { useBookmarkStore } from '../../stores/bookmarkStore';
+import { PlaceIcon } from './PlaceIcon';
+import { useLocalPlaces, samePath } from '../../lib/localPlaces';
+import { RefreshCw, HardDrive, Server, Eye, Search, X, Pin, Check, Usb, Network, Disc, ChevronDown, Trash2, SlidersHorizontal, ArrowLeft, ArrowRight } from 'lucide-react';
 import { canGo, goBack, goForward, useFolderHistory } from '../../lib/folderHistory';
 import { openBin } from './BinDialog';
 import { useSafetyStore } from '../../lib/safety';
@@ -15,7 +20,6 @@ import { useConnectionStore } from '../../stores/connectionStore';
 import { PreviewSidebar } from './PreviewSidebar';
 import { PaneConnectionBanner } from './PaneConnectionBanner';
 import * as api from '../../lib/tauri-api';
-import { Select } from '../ui/Select';
 
 interface FileBrowserProps {
   title: string;
@@ -69,6 +73,36 @@ export function FileBrowser({
   const [viewMenu, setViewMenu] = useState<{ x: number; y: number } | null>(null);
 
 
+  // The pane's menu opens under its button, drawn over the page.
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const menuPlace = (): React.CSSProperties => {
+    const r = menuButtonRef.current?.getBoundingClientRect();
+    if (!r) return { left: 0, top: 0 };
+    const top = r.bottom + 6;
+    return { left: Math.max(8, Math.min(r.left, window.innerWidth - 328)), top, maxHeight: Math.max(200, window.innerHeight - top - 12) };
+  };
+  useEffect(() => {
+    if (!showConnDropdown) return;
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setShowConnDropdown(false);
+      }
+    };
+    window.addEventListener('keydown', esc, true);
+    return () => window.removeEventListener('keydown', esc, true);
+  }, [showConnDropdown]);
+
+  // The usual folders of this computer and the pinned ones, for the pane's menu.
+  const places = useLocalPlaces();
+  const localPins = useBookmarkStore((s) => s.pinnedItems).filter((p) => p.isLocal);
+  /** Show a folder of this computer here (switching back from a server first). */
+  const openLocal = async (to: string) => {
+    setShowConnDropdown(false);
+    if (useFileSystemStore.getState().leftConnectionId) await setLeftConnectionId(null);
+    await useFileSystemStore.getState().navigateLocal(to);
+  };
+
   const handleSelectConnection = async (connId: string | null, host?: string) => {
     setShowConnDropdown(false);
     if (icon === 'local') {
@@ -94,7 +128,8 @@ export function FileBrowser({
   const showPreview = icon === 'local' ? showLocalPreview : showRemotePreview;
   const setShowPreview = icon === 'local' ? setShowLocalPreview : setShowRemotePreview;
 
-  const [drives, setDrives] = useState<string[]>([]);
+  // This computer's drives, for the pane's menu (looked up again each time it opens: USB sticks come and go).
+  const [drives, setDrives] = useState<api.DriveInfo[]>([]);
   const [filterText, setFilterText] = useState('');
 
   const selectedEntry = selectedPaths.size === 1
@@ -107,20 +142,8 @@ export function FileBrowser({
   }, [path]);
 
   useEffect(() => {
-    if (icon === 'local') {
-      api.getSystemDrives()
-        .then((sysDrives) => {
-          setDrives(sysDrives);
-        })
-        .catch(console.error);
-    }
-  }, [icon]);
-
-
-  // Determine current drive (e.g. "C:\" from "C:\Users\...")
-  const currentDrive = icon === 'local' && path.match(/^[a-zA-Z]:\\/)
-    ? path.substring(0, 3)
-    : drives[0] || 'C:\\';
+    if (icon === 'local' && showConnDropdown) api.driveDetails().then(setDrives).catch(() => {});
+  }, [icon, showConnDropdown]);
 
   return (
     <div
@@ -143,6 +166,9 @@ export function FileBrowser({
             top would cut the front tab off from the pane it runs into. */}
         <div className="flex items-center gap-1.5 shrink-0 relative">
           <button
+            ref={menuButtonRef}
+            aria-haspopup="menu"
+            aria-expanded={showConnDropdown}
             onClick={() => {
               setShowConnDropdown(!showConnDropdown);
             }}
@@ -164,90 +190,114 @@ export function FileBrowser({
             <ChevronDown size={8} className="text-text-secondary shrink-0" />
           </button>
 
-          {showConnDropdown && (
+          {showConnDropdown && createPortal(
             <>
-              <div className="fixed inset-0 z-40" onClick={() => setShowConnDropdown(false)} />
-              <div className="absolute left-0 top-full mt-1.5 w-48 bg-surface-2 border border-border rounded-lg shadow-xl p-1 z-50 text-left text-[11px] animate-fade-in">
-                <div className="px-2 py-1 text-[11px] uppercase tracking-wider text-text-muted font-bold border-b border-border/50 mb-1">
-                  Switch Connection
-                </div>
-                
-                <button
-                  onClick={() => handleSelectConnection(null)}
-                  className="w-full text-left px-2 py-1.5 rounded hover:bg-surface-hover text-text-primary font-semibold flex items-center gap-1.5 cursor-pointer border-none bg-transparent"
-                >
-                  <HardDrive size={10} className="text-accent-cyan" />
-                  <span>Local Drive</span>
-                </button>
+              <div className="fixed inset-0 z-[140]" onClick={() => setShowConnDropdown(false)} />
+              <div
+                role="menu"
+                aria-label="Show in this pane"
+                // Over everything (the bottom panel must not cut it), as tall as the window allows.
+                style={menuPlace()}
+                className="fixed w-80 overflow-y-auto bg-surface-1 border border-border rounded-xl shadow-xl p-1.5 z-[150] text-left text-[12px]"
+              >
+                {icon === 'local' && (
+                  <>
+                    <MenuHeading>Folders</MenuHeading>
+                    <div className="grid grid-cols-2 gap-1 px-0.5 pb-1">
+                      {places.map((pl) => (
+                        <PlaceTile
+                          key={pl.id}
+                          icon={<PlaceIcon id={pl.id} size={15} />}
+                          label={pl.label}
+                          title={pl.path}
+                          current={!leftConnectionId && samePath(path, pl.path)}
+                          onClick={() => void openLocal(pl.path)}
+                        />
+                      ))}
+                    </div>
+                    {places.length === 0 && (
+                      <PlaceRow icon={<HardDrive size={13} />} label="This computer" current={!leftConnectionId} onClick={() => void handleSelectConnection(null)} />
+                    )}
+                    {drives.length > 0 && <MenuHeading>Drives</MenuHeading>}
+                    {drives.map((d) => (
+                      <DriveRow
+                        key={d.path}
+                        drive={d}
+                        current={!leftConnectionId && path.toLowerCase().startsWith(d.path.toLowerCase()) && (d.path !== '/' || !drives.some((o) => o.path !== '/' && path.startsWith(o.path)))}
+                        onClick={() => void openLocal(d.path)}
+                      />
+                    ))}
+                    {localPins.length > 0 && (
+                      <>
+                        <MenuHeading>Pinned</MenuHeading>
+                        {localPins.map((pin) => (
+                          <PlaceRow
+                            key={pin.id}
+                            icon={<Pin size={13} />}
+                            label={pin.name}
+                            title={pin.path}
+                            current={!leftConnectionId && samePath(path, pin.path)}
+                            onClick={() => void openLocal(pin.path)}
+                          />
+                        ))}
+                      </>
+                    )}
+                  </>
+                )}
 
+                {(icon === 'remote' || activeConnections.length > 0) && <MenuHeading>{icon === 'local' ? 'Servers' : 'Show in this pane'}</MenuHeading>}
+                {icon === 'remote' && activeConnections.length === 0 && (
+                  <p className="px-2.5 py-2 text-[11.5px] text-text-muted">No server is connected.</p>
+                )}
                 {activeConnections.map((c) => {
                   const isOppositeActive = icon === 'local' ? (rightConnectionId === c.connection_id) : (leftConnectionId === c.connection_id);
                   const isSelected = currentConnId === c.connection_id;
-
+                  const blocked = isOppositeActive && !isSelected;
                   return (
-                    <div key={c.connection_id} className="flex items-center gap-0.5 mt-0.5">
-                    <button
-                      disabled={isOppositeActive && !isSelected}
-                      onClick={() => handleSelectConnection(c.connection_id, c.host)}
-                      className={`flex-1 min-w-0 text-left px-2 py-1.5 rounded font-semibold flex items-center justify-between gap-1.5 border-none bg-transparent
-                        ${isOppositeActive && !isSelected
-                          ? 'text-text-muted cursor-not-allowed opacity-40'
-                          : 'hover:bg-surface-hover text-text-primary cursor-pointer'
-                        }`}
-                      title={isOppositeActive ? `${c.host} (Active on opposite pane)` : `Switch to ${c.host}`}
-                    >
-                      <div className="flex items-center gap-1.5 truncate">
-                        <Server size={10} className={isSelected ? 'text-brand-400' : 'text-text-secondary'} />
-                        <span className="truncate">{c.host}</span>
-                      </div>
-                      {isOppositeActive && !isSelected ? (
-                        <span className="text-[11px] text-red-400 font-bold uppercase shrink-0">In Use</span>
-                      ) : (
-                        <span className="text-[11px] bg-brand-500/10 text-brand-400 px-1 rounded uppercase font-mono shrink-0">
-                          {c.protocol}
-                        </span>
-                      )}
-                    </button>
-                    {/* Close a connection that is no longer needed (switching
-                        keeps the previous one open so you can switch back). */}
-                    {!isOppositeActive && (
+                    <div key={c.connection_id} className="group flex items-center gap-0.5">
                       <button
                         type="button"
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          await useConnectionStore.getState().disconnect(c.connection_id).catch(() => {});
-                        }}
-                        title={`Disconnect ${c.host}`}
-                        aria-label={`Disconnect ${c.host}`}
-                        className="p-1 rounded text-text-muted hover:text-accent-red hover:bg-surface-hover border-none bg-transparent cursor-pointer shrink-0"
+                        role="menuitem"
+                        disabled={blocked}
+                        onClick={() => handleSelectConnection(c.connection_id, c.host)}
+                        className={`flex-1 min-w-0 text-left h-8 px-2.5 rounded-md flex items-center gap-2 border-none bg-transparent ${
+                          blocked ? 'text-text-muted cursor-not-allowed opacity-50' : `cursor-pointer hover:bg-surface-hover ${isSelected ? 'text-text-primary font-semibold' : 'text-text-primary'}`
+                        }`}
+                        title={blocked ? `${c.host} is shown in the other pane` : `Show ${c.host} here`}
                       >
-                        <X size={10} />
+                        <Server size={13} className={isSelected ? 'text-brand-500' : 'text-text-muted'} />
+                        <span className="truncate flex-1">{c.host}</span>
+                        <span className="text-[10.5px] text-text-muted uppercase shrink-0">{blocked ? 'other pane' : c.protocol}</span>
+                        {isSelected && <Check size={13} className="text-brand-500 shrink-0" />}
                       </button>
-                    )}
+                      {/* Close a connection that is no longer needed (switching
+                          keeps the previous one open so you can switch back). */}
+                      {!isOppositeActive && (
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            await useConnectionStore.getState().disconnect(c.connection_id).catch(() => {});
+                          }}
+                          title={`Disconnect ${c.host}`}
+                          aria-label={`Disconnect ${c.host}`}
+                          className="w-7 h-7 rounded-md inline-flex items-center justify-center text-text-muted hover:text-accent-red hover:bg-surface-hover border-none bg-transparent cursor-pointer shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
                     </div>
                   );
                 })}
               </div>
-            </>
+            </>,
+            document.body
           )}
           
         </div>
 
         {!(icon === 'remote' && !rightConnectionId) && (
           <>
-        {/* Windows Drive Selector (Outside for local pane symmetry) */}
-          {icon === 'local' && !leftConnectionId && drives.length > 1 && (
-            <div className="relative shrink-0 flex items-center">
-              <Select
-                value={currentDrive}
-                onChange={(v) => onNavigate(v)}
-                size="sm"
-                fullWidth={false}
-                aria-label="Drive"
-                options={drives.map((d) => ({ value: d, label: d.substring(0, 2) }))}
-              />
-            </div>
-          )}
   
           {/* Path and filter. In a narrow pane they get a row of their own. */}
           <div className="order-last basis-full @lg:order-none @lg:basis-auto flex-1 min-w-0 flex items-center gap-1.5">
@@ -423,5 +473,77 @@ export function FileBrowser({
         )}
       </div>
     </div>
+  );
+}
+
+function MenuHeading({ children }: { children: React.ReactNode }) {
+  return <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-semibold text-text-muted first:pt-1">{children}</div>;
+}
+
+function PlaceRow({ icon, label, title, current, onClick }: { icon: React.ReactNode; label: string; title?: string; current?: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      title={title}
+      className={`w-full h-8 px-2.5 rounded-md flex items-center gap-2 text-left border-none bg-transparent cursor-pointer hover:bg-surface-hover ${current ? 'text-text-primary font-semibold' : 'text-text-primary'}`}
+    >
+      <span className={current ? 'text-brand-500' : 'text-text-muted'}>{icon}</span>
+      <span className="truncate flex-1">{label}</span>
+      {current && <Check size={13} className="text-brand-500 shrink-0" />}
+    </button>
+  );
+}
+
+/** A usual folder as a tile in the menu's grid. */
+function PlaceTile({ icon, label, title, current, onClick }: { icon: React.ReactNode; label: string; title?: string; current?: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      title={title}
+      aria-current={current ? 'location' : undefined}
+      className={`h-9 px-2.5 rounded-lg flex items-center gap-2 text-left border cursor-pointer text-[12px] ${
+        current ? 'bg-brand-500/10 border-brand-500/40 text-text-primary font-semibold' : 'bg-surface-2/60 border-transparent hover:bg-surface-hover text-text-primary'
+      }`}
+    >
+      <span className={current ? 'text-brand-500' : 'text-text-muted'}>{icon}</span>
+      <span className="truncate">{label}</span>
+    </button>
+  );
+}
+
+/** A drive: its name, and how full it is. */
+function DriveRow({ drive, current, onClick }: { drive: api.DriveInfo; current?: boolean; onClick: () => void }) {
+  const Icon = drive.kind === 'removable' ? Usb : drive.kind === 'network' ? Network : drive.kind === 'cdrom' ? Disc : HardDrive;
+  const used = drive.total && drive.free != null ? 1 - drive.free / drive.total : null;
+  const tone = used == null ? '' : used > 0.95 ? 'bg-accent-red' : used > 0.85 ? 'bg-amber-500' : 'bg-brand-500';
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      title={drive.path}
+      aria-current={current ? 'location' : undefined}
+      className="w-full px-2.5 py-1.5 rounded-md flex items-center gap-2.5 text-left border-none bg-transparent cursor-pointer hover:bg-surface-hover"
+    >
+      <Icon size={15} className={current ? 'text-brand-500 shrink-0' : 'text-text-muted shrink-0'} />
+      <span className="flex-1 min-w-0">
+        <span className={`block truncate text-[12px] text-text-primary ${current ? 'font-semibold' : ''}`}>{drive.label}</span>
+        {used != null && (
+          <>
+            <span className="block h-1 mt-1 rounded-full bg-surface-3 overflow-hidden">
+              <span className={`block h-full rounded-full ${tone}`} style={{ width: `${Math.max(2, Math.round(used * 100))}%` }} />
+            </span>
+            <span className="block mt-0.5 text-[10.5px] text-text-muted tabular-nums">
+              {formatBytes(drive.free)} free of {formatBytes(drive.total)}
+            </span>
+          </>
+        )}
+      </span>
+      {current && <Check size={13} className="text-brand-500 shrink-0" />}
+    </button>
   );
 }

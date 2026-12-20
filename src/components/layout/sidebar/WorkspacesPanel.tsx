@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { HardDrive, Home, Monitor, FileText, Download, Image, Pin, X } from 'lucide-react';
+import { HardDrive, Pin, X } from 'lucide-react';
+import { useLocalPlaces } from '../../../lib/localPlaces';
+import { PlaceIcon } from '../../file-browser/PlaceIcon';
 import { useBookmarkStore, type PinnedItem } from '../../../stores/bookmarkStore';
 import * as api from '../../../lib/tauri-api';
 
@@ -15,33 +17,14 @@ export function WorkspacesPanel({ onOpenLocal, onPinClick }: { onOpenLocal: (pat
   const unpinItem = useBookmarkStore((s) => s.unpinItem);
   const localPins = pinnedItems.filter((p) => p.isLocal);
   const [drives, setDrives] = useState<string[]>([]);
-  const [places, setPlaces] = useState<Place[]>([]);
+  const places: Place[] = useLocalPlaces().map((pl) => ({ label: pl.label, path: pl.path, icon: <PlaceIcon id={pl.id} /> }));
 
   useEffect(() => {
     api
       .getSystemDrives()
       .then((d) => setDrives(Array.isArray(d) ? d.filter((x) => typeof x === 'string') : []))
       .catch(() => setDrives([]));
-    (async () => {
-      try {
-        const p = await import('@tauri-apps/api/path');
-        const entries: [string, () => Promise<string>, React.ReactNode][] = [
-          ['Home', p.homeDir, <Home size={13} />],
-          ['Desktop', p.desktopDir, <Monitor size={13} />],
-          ['Documents', p.documentDir, <FileText size={13} />],
-          ['Downloads', p.downloadDir, <Download size={13} />],
-          ['Pictures', p.pictureDir, <Image size={13} />],
-        ];
-        const found: Place[] = [];
-        for (const [label, get, icon] of entries) {
-          const path = await get().catch(() => '');
-          if (typeof path === 'string' && path) found.push({ label, path, icon });
-        }
-        setPlaces(found);
-      } catch {
-        setPlaces([]);
-      }
-    })();
+    // (The usual folders come from lib/localPlaces, shared with the panes' menus.)
   }, []);
 
   const row = 'flex items-center gap-2 w-full px-2 py-1.5 rounded-md text-left text-xs text-text-secondary hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer';

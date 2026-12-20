@@ -10,6 +10,7 @@ pub mod queue;
 pub mod scheduler;
 pub mod security_sync;
 pub mod ssh;
+pub mod drives;
 pub mod permissions;
 pub mod sudo;
 pub mod server;
