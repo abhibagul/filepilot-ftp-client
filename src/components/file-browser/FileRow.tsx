@@ -50,7 +50,7 @@ import { DangerAction, IconAction, MenuRow, MenuSeparator, PrimaryAction, Submen
 import { cellText, DEFAULT_COLUMNS, type IdNames } from './columns';
 import type { ShownColumn } from '../../lib/viewPrefs';
 import { ChangePermissionsModal } from './ChangePermissionsModal';
-import { ImagePreviewModal } from './ImagePreviewModal';
+import { IMAGE_NAME, ImagePreviewModal } from './ImagePreviewModal';
 import { SinglePropertiesModal } from './SinglePropertiesModal';
 import { invoke } from '@tauri-apps/api/core';
 import { guardProduction } from '../../lib/productionGuard';
@@ -114,7 +114,17 @@ export function FileRow({
   const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
   const [permissionsModalOpen, setPermissionsModalOpen] = useState(false);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
-  const isImage = /\.(png|jpe?g|gif|webp|svg|ico|bmp)$/i.test(entry.name);
+  const isImage = IMAGE_NAME.test(entry.name);
+  /** The pictures in this row's folder, by name (as people number them: 2 before 10). */
+  const folderImages = () => {
+    const fs = useFileSystemStore.getState();
+    const all = pane === 'local' ? fs.localEntries : fs.remoteEntries;
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    return all
+      .filter((e) => e.entry_type !== 'directory' && IMAGE_NAME.test(e.name))
+      .sort((a, b) => collator.compare(a.name, b.name))
+      .map((e) => ({ path: e.path, name: e.name, size: e.size }));
+  };
   const menuRef = useRef<HTMLDivElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   const closeMenu = () => setMenuOpen(false);
@@ -963,6 +973,7 @@ export function FileRow({
           filePath={entry.path}
           fileName={entry.name}
           fileSize={entry.size}
+          siblings={folderImages()}
         />,
         document.body
       )}
