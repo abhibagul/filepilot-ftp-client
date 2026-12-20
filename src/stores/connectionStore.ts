@@ -235,3 +235,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     };
   },
 }));
+
+/** How a pane's place is named in Properties: 'Local' for this computer, else the server's protocol (SFTP, FTP, S3…). */
+export function protocolLabel(connectionId: string | null | undefined): string {
+  if (!connectionId || connectionId === 'local') return 'Local';
+  return useConnectionStore.getState().sessions[connectionId]?.info.protocol.toUpperCase() || 'Remote';
+}

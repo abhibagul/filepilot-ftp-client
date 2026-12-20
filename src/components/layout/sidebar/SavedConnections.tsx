@@ -268,7 +268,7 @@ export function SavedConnections({ onConnect, onPinClick, onImportBackup, onExpo
       items: [
         {
           kind: 'item',
-          label: `Test all ${regular.length} connections`,
+          label: regular.length === 1 ? 'Test the connection' : `Test all ${regular.length} connections`,
           icon: <Activity size={12} />,
           onSelect: () => useConnectionTestStore.getState().open('All connections', regular),
         },
@@ -437,7 +437,7 @@ export function SavedConnections({ onConnect, onPinClick, onImportBackup, onExpo
                 openWithToast(filtered[0]);
               }
             }}
-            placeholder={`Search ${regular.length} connections`}
+            placeholder={regular.length === 1 ? 'Search 1 connection' : `Search ${regular.length} connections`}
             aria-label="Search saved connections"
             className="w-full h-7 pl-6 pr-2 bg-surface-1 border border-border rounded-md text-[11px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-brand-500"
           />

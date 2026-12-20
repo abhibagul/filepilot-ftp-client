@@ -6,7 +6,7 @@ import { FileRow } from './FileRow';
 import { BatchRenameModal } from './BatchRenameModal';
 import { PropertiesModal } from './PropertiesModal';
 import { useFileSystemStore, joinPath } from '../../stores/fileSystemStore';
-import { useConnectionStore } from '../../stores/connectionStore';
+import { protocolLabel, useConnectionStore } from '../../stores/connectionStore';
 import { useToastStore } from '../../stores/toastStore';
 import { captureDrop, isOsFileDrag, stageDrop } from '../../lib/osDrop';
 import { useModalStore } from '../../stores/modalStore';
@@ -824,7 +824,7 @@ export function FileList({
           isOpen={isPropertiesOpen}
           onClose={() => setIsPropertiesOpen(false)}
           currentPath={pane === 'local' ? localPath : remotePath}
-          protocol={pane === 'local' ? 'Local' : activeConnection?.protocol.toUpperCase() || 'Remote'}
+          protocol={protocolLabel(paneConnId)}
           entries={entries}
         />
       </div>
@@ -992,7 +992,7 @@ export function FileList({
         isOpen={isPropertiesOpen}
         onClose={() => setIsPropertiesOpen(false)}
         currentPath={pane === 'local' ? localPath : remotePath}
-        protocol={pane === 'local' ? 'Local' : activeConnection?.protocol.toUpperCase() || 'Remote'}
+        protocol={protocolLabel(paneConnId)}
         entries={entries}
       />
     </div>

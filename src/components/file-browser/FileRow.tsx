@@ -33,7 +33,7 @@ import type { RemoteEntry } from '../../types/file';
 import { formatBytes, formatDate, getFileExtension } from '../../lib/formatters';
 import { useFileSystemStore, joinPath, getParentPath } from '../../stores/fileSystemStore';
 import { useToastStore } from '../../stores/toastStore';
-import { useConnectionStore } from '../../stores/connectionStore';
+import { protocolLabel, useConnectionStore } from '../../stores/connectionStore';
 import { useBookmarkStore } from '../../stores/bookmarkStore';
 import * as api from '../../lib/tauri-api';
 import { FileEditorModal } from './FileEditorModal';
@@ -979,7 +979,7 @@ export function FileRow({
           entry={entry}
           pane={pane}
           connectionId={connectionId}
-          protocol={isLocalFs ? 'Local' : pane === 'local' ? 'Remote' : activeConnection?.protocol.toUpperCase() || 'Remote'}
+          protocol={protocolLabel(connectionId)}
         />,
         document.body
       )}
