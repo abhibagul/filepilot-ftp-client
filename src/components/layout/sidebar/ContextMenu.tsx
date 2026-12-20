@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useClampedPosition, useMenuKeys } from '../../../lib/useMenuKeys';
 
 export type MenuItem =
@@ -7,7 +8,11 @@ export type MenuItem =
   | { kind: 'separator' }
   | { kind: 'custom'; render: (close: () => void) => ReactNode };
 
-/** A small right-click menu at (x, y). Closes on Escape, outside click or a choice. */
+/**
+ * A small right-click menu at (x, y). Closes on Escape, outside click or a choice.
+ * Drawn at the top of the page: inside a side panel or a pane (which may be a
+ * layer of its own while it animates) it would go behind other parts.
+ */
 export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   // Keep the menu inside the window.
@@ -26,13 +31,13 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
     };
   }, [onClose]);
 
-  return (
+  return createPortal(
     <div
       ref={ref}
       role="menu"
       aria-orientation="vertical"
       onContextMenu={(e) => e.preventDefault()}
-      className="fixed z-[90] min-w-[200px] max-w-[260px] py-1 bg-surface-1 border border-border rounded-lg shadow-2xl text-xs text-left animate-fade-in"
+      className="fixed z-[160] min-w-[200px] max-w-[260px] py-1 bg-surface-1 border border-border rounded-lg shadow-2xl text-xs text-left animate-fade-in"
       style={{ left: pos.left, top: pos.top }}
     >
       {items.map((it, i) => {
@@ -66,6 +71,7 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
           </button>
         );
       })}
-    </div>
+    </div>,
+    document.body,
   );
 }
