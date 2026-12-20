@@ -88,6 +88,7 @@ export function IconAction({
   label,
   name,
   onSelect,
+  danger,
 }: {
   icon: ReactNode;
   /** The short word under the icon. */
@@ -95,6 +96,8 @@ export function IconAction({
   /** The full name, for screen readers and the tooltip. */
   name: string;
   onSelect: () => void;
+  /** Delete: bright red, the one colour besides the download buttons. */
+  danger?: boolean;
 }) {
   return (
     <button
@@ -104,7 +107,11 @@ export function IconAction({
       title={name}
       onClick={onSelect}
       // A bordered button, so it doesn't look like a loose icon.
-      className="group flex-1 min-w-0 flex flex-col items-center justify-center gap-1.5 h-[50px] rounded-[8px] border border-border bg-surface-2/60 cursor-pointer transition-colors shadow-[0_1px_1px_rgba(0,30,43,0.04)] text-text-secondary hover:bg-surface-hover hover:border-border-hover hover:text-text-primary focus-visible:bg-surface-hover"
+      className={`group flex-1 min-w-0 flex flex-col items-center justify-center gap-1.5 h-[50px] rounded-[8px] border cursor-pointer transition-colors shadow-[0_1px_1px_rgba(0,30,43,0.04)] ${
+        danger
+          ? 'border-red-500 bg-red-500/10 text-red-600 dark:text-red-400 font-medium hover:bg-red-600 hover:border-red-600 hover:text-white focus-visible:bg-red-600 focus-visible:text-white'
+          : 'border-border bg-surface-2/60 text-text-secondary hover:bg-surface-hover hover:border-border-hover hover:text-text-primary focus-visible:bg-surface-hover'
+      }`}
     >
       <span className="flex" aria-hidden>
         {icon}

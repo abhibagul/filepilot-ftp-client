@@ -870,7 +870,7 @@ export function FileRow({
               />
             )}
             <IconAction icon={<Info size={14} />} label="Info" name="Properties" onSelect={handleProperties} />
-            <IconAction icon={<Trash2 size={14} />} label="Delete" name="Delete" onSelect={handleDelete} />
+            <IconAction icon={<Trash2 size={14} />} label="Delete" name="Delete" danger onSelect={handleDelete} />
           </div>
 
           {openGroup.length > 0 && <MenuSeparator />}
