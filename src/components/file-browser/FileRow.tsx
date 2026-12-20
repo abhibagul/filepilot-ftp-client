@@ -438,8 +438,7 @@ export function FileRow({
     const parentPath = entry.entry_type === 'directory' ? entry.path : getParentPath(entry.path, isLocalFs);
     const newPath = joinPath(parentPath, name, isLocalFs);
     try {
-      await api.writeFileContent(connectionId, newPath, '');
-      await refreshPane();
+      await useFileSystemStore.getState().createFileAt(connectionId, newPath);
     } catch (err) {
       notify('Failed to create file: ' + err, 'error', 8000);
     }

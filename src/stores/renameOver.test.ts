@@ -51,3 +51,14 @@ describe('messages', () => {
     expect(readableMessage('550 Error writing file')).toBe('550 Error writing file');
   });
 });
+
+describe('a new file', () => {
+  it('is never written over an existing one (it would be emptied)', async () => {
+    const write = vi.mocked((await import('@tauri-apps/api/core')).invoke);
+    write.mockClear();
+    await expect(useFileSystemStore.getState().createFileAt('c1', '/www/a.txt')).rejects.toThrow('“a.txt” already exists here.');
+    expect(write.mock.calls.some(([cmd]) => cmd === 'write_file_content')).toBe(false);
+    await useFileSystemStore.getState().createFileAt('c1', '/www/new.txt');
+    expect(write.mock.calls.some(([cmd]) => cmd === 'write_file_content')).toBe(true);
+  });
+});

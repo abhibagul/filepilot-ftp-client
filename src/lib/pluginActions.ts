@@ -59,6 +59,11 @@ export async function newPlugin() {
     if (!parent) return;
     const sep = parent.includes('\\') ? '\\' : '/';
     const folder = `${parent.replace(/[/\\]+$/, '')}${sep}${slugify(name)}`;
+    // Never over a plugin already there: its files would be replaced by the starter's.
+    if (await api.getFileMetadata('local', folder).then(() => true, () => false)) {
+      toast(`There is already a folder “${slugify(name)}” there: choose another folder or name.`, 'error', 8000);
+      return;
+    }
     await api.createDirectory('local', folder, true);
     for (const [file, content] of Object.entries(starterFiles(name.trim()))) {
       await api.writeFileContent('local', `${folder}${sep}${file}`, content);

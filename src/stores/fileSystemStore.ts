@@ -101,6 +101,8 @@ interface FileSystemState {
   clearRemoteSelection: () => void;
   createDirectory: (connectionId: string, name: string) => Promise<void>;
   createFile: (connectionId: string, name: string) => Promise<void>;
+  /** A new empty file at `path` (never over an existing one), then the place is refreshed. */
+  createFileAt: (connectionId: string, path: string) => Promise<void>;
   /** Delete the selection, to the bin when it is on, unless `permanent`. */
   deleteSelected: (connectionId: string, permanent?: boolean) => Promise<void>;
   renameEntry: (connectionId: string, oldPath: string, newPath: string) => Promise<void>;
@@ -884,8 +886,17 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     const isLeft = connectionId === 'local' || connectionId === get().leftConnectionId;
     const isLocal = connectionId === 'local';
     const currentPath = isLeft ? get().localPath : get().remotePath;
-    const fullPath = joinPath(currentPath, name, isLocal);
-    await api.writeFileContent(connectionId, fullPath, "");
+    await get().createFileAt(connectionId, joinPath(currentPath, name, isLocal));
+  },
+
+  createFileAt: async (connectionId, path) => {
+    // Writing an empty file over one that exists would empty it.
+    const taken = await api.getFileMetadata(connectionId, path).then(
+      () => true,
+      () => false
+    );
+    if (taken) throw new Error(`“${path.split(/[/\\]/).pop()}” already exists here.`);
+    await api.writeFileContent(connectionId, path, '');
     await get().refreshPlace(connectionId);
   },
 
