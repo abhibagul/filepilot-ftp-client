@@ -921,6 +921,15 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
   },
 
   renameEntry: async (connectionId, oldPath, newPath) => {
+    // Never over another item: this computer and many servers would replace it
+    // without asking. (Only the case changing is the same item.)
+    if (newPath.toLowerCase() !== oldPath.toLowerCase()) {
+      const taken = await api.getFileMetadata(connectionId, newPath).then(
+        () => true,
+        () => false
+      );
+      if (taken) throw new Error(`“${newPath.split(/[/\\]/).pop()}” already exists here.`);
+    }
     try {
       await api.renameEntry(connectionId, oldPath, newPath);
     } catch (err) {
