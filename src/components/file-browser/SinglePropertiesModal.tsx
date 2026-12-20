@@ -1,7 +1,16 @@
-import { useState } from 'react';
-import { FileText, Folder, Calendar, Shield, HardDrive, Hash, Copy, Check, X } from 'lucide-react';
-import type { RemoteEntry } from '../../types/file';
+/**
+ * Properties of one file or folder: what it is, how big, when changed, who
+ * may do what with it, and where it is.
+ */
+import { useEffect, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { Archive, Check, Copy, File, FileCode, FileImage, FileText, Folder, Link2, Loader2, X } from 'lucide-react';
+import type { RemoteEntry } from '../../types/file';
+import { formatBytes } from '../../lib/formatters';
+import { measurePaths } from '../../lib/tauri-api';
+import { useConnectionStore } from '../../stores/connectionStore';
+import { useIdNames } from '../../lib/idNames';
+import { kindLabel, kindOf, octalOf, permissionWords, type FileKind } from './propertiesView';
 
 interface SinglePropertiesModalProps {
   isOpen: boolean;
@@ -12,184 +21,200 @@ interface SinglePropertiesModalProps {
   protocol: string;
 }
 
-export function SinglePropertiesModal({
-  isOpen,
-  onClose,
-  entry,
-  pane,
-  connectionId,
-  protocol,
-}: SinglePropertiesModalProps) {
-  const [checksum, setChecksum] = useState<string>('Click Calculate');
+const ICONS: Record<FileKind, typeof File> = { folder: Folder, link: Link2, image: FileImage, archive: Archive, code: FileCode, text: FileText };
+
+const exact = (bytes: number) => `${formatBytes(bytes)}${bytes >= 1024 ? ` (${bytes.toLocaleString()} bytes)` : ''}`;
+
+/** One line: the label on the left, the value on the right. */
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[104px_minmax(0,1fr)] gap-3 py-2 border-b border-border/60 last:border-b-0">
+      <dt className="text-[12px] text-text-muted">{label}</dt>
+      <dd className="m-0 text-[12px] text-text-primary min-w-0">{children}</dd>
+    </div>
+  );
+}
+
+const smallButton =
+  'shrink-0 inline-flex items-center gap-1 h-6 px-2 rounded-[6px] border border-border bg-surface-1 text-[11px] font-semibold text-text-secondary hover:text-text-primary hover:bg-surface-hover cursor-pointer disabled:opacity-50 disabled:cursor-default';
+
+export function SinglePropertiesModal({ isOpen, onClose, entry, pane, connectionId, protocol }: SinglePropertiesModalProps) {
+  const [checksum, setChecksum] = useState<string | null>(null);
   const [calculating, setCalculating] = useState(false);
   const [copied, setCopied] = useState(false);
-
-  if (!isOpen) return null;
+  const [folderSize, setFolderSize] = useState<{ files: number; folders: number; bytes: number; complete: boolean } | null>(null);
+  const [measuring, setMeasuring] = useState(false);
 
   const isFolder = entry.entry_type === 'directory';
   // A file on the local disk (the left pane may also be attached to a server).
-  const isLocalFile = pane === 'local' && (!connectionId || connectionId === 'local');
-  const extension = entry.name.split('.').pop()?.toUpperCase() || 'File';
-  const fileType = isFolder ? 'Folder' : `${extension} File`;
+  const isLocal = !connectionId || connectionId === 'local';
+  const host = useConnectionStore((s) => (connectionId && !isLocal ? s.sessions[connectionId]?.info.host : undefined));
+  const names = useIdNames(isLocal ? null : connectionId, isOpen && !!(entry.owner || entry.group));
 
-  const formatBytes = (bytes?: number) => {
-    if (bytes === undefined || bytes === null) return '—';
-    if (bytes === 0) return '0 Bytes';
-    const k = 1024;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i] + ` (${bytes.toLocaleString()} bytes)`;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const kind = kindOf(entry.name, entry.entry_type);
+  const Icon = ICONS[kind];
+  const octal = octalOf(entry.permissions);
+  const words = permissionWords(entry.permissions);
+  const who = (id: string | undefined, table?: Record<string, string>) => {
+    if (!id) return null;
+    const name = table?.[id];
+    return name && name !== id ? (
+      <>
+        {name} <span className="text-text-muted">({id})</span>
+      </>
+    ) : (
+      id
+    );
   };
+  const owner = who(entry.owner ?? undefined, names?.users);
+  const group = who(entry.group ?? undefined, names?.groups);
+  const parent = entry.path.replace(/[/\\][^/\\]*$/, '') || entry.path;
 
-  const formatDate = (dateStr?: string) => {
-    if (!dateStr) return '—';
-    return new Date(dateStr).toLocaleString(undefined, {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    });
-  };
-
-  const handleCalculateChecksum = async () => {
-    if (isFolder || !isLocalFile) return;
+  const calculateChecksum = async () => {
     setCalculating(true);
     try {
       setChecksum(await invoke<string>('local_file_sha256', { path: entry.path }));
-    } catch (err: any) {
-      setChecksum('Calculation failed: ' + err.toString());
+    } catch (err) {
+      setChecksum(`Could not calculate: ${err}`);
     } finally {
       setCalculating(false);
     }
   };
 
-  const handleCopyPath = () => {
-    navigator.clipboard.writeText(entry.path);
+  const measureFolder = async () => {
+    if (!connectionId && !isLocal) return;
+    setMeasuring(true);
+    try {
+      setFolderSize(await measurePaths(isLocal ? 'local' : connectionId!, [{ path: entry.path, isDir: true }]));
+    } catch {
+      setFolderSize(null);
+    } finally {
+      setMeasuring(false);
+    }
+  };
+
+  const copyPath = () => {
+    void navigator.clipboard.writeText(entry.path);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      {/* Backdrop */}
+    <div role="dialog" aria-modal="true" aria-labelledby="props-title" className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-
-      {/* Modal Box */}
-      <div className="relative w-full max-w-sm bg-surface-1 border border-border rounded-xl shadow-2xl overflow-hidden animate-fade-in text-xs flex flex-col text-text-primary">
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-border/80 bg-surface-0 shrink-0">
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 rounded-lg bg-[#00b857]/10 text-[#00b857]">
-              {isFolder ? <Folder size={15} /> : <FileText size={15} />}
-            </div>
-            <span className="font-bold text-text-primary text-sm">Properties</span>
+      <div className="relative w-full max-w-md max-h-[85vh] bg-surface-1 border border-border rounded-[14px] shadow-2xl overflow-hidden animate-fade-in flex flex-col text-left text-text-primary">
+        {/* What it is */}
+        <div className="flex items-start gap-3 px-5 pt-5 pb-4 border-b border-border">
+          <div className="w-11 h-11 rounded-[10px] bg-surface-2 border border-border text-text-secondary shrink-0 flex items-center justify-center" aria-hidden>
+            <Icon size={20} />
           </div>
-          <button aria-label="Close"
+          <div className="flex-1 min-w-0 pt-0.5">
+            <h3 id="props-title" className="m-0 text-[13.5px] font-bold text-text-primary break-all leading-snug">
+              {entry.name}
+            </h3>
+            <p className="m-0 mt-0.5 text-[12px] text-text-secondary">
+              {kindLabel(entry.name, entry.entry_type)}
+              {!isFolder && entry.size != null ? ` · ${formatBytes(entry.size)}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Close"
             onClick={onClose}
-            className="p-1 rounded-lg hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-colors cursor-pointer border-none bg-transparent"
+            className="w-7 h-7 -mr-1 rounded-[6px] flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer"
           >
             <X size={15} />
           </button>
         </div>
 
-        {/* Body */}
-        <div className="p-5 space-y-4 overflow-y-auto max-h-[70vh] scrollbar-thin">
-          {/* File Name & Type */}
-          <div className="flex items-start gap-3 bg-surface-0/40 p-3 rounded-lg border border-border/60">
-            <div className="p-3 bg-surface-2 rounded-lg border border-border shrink-0 text-[#00b857] flex items-center justify-center">
-              {isFolder ? <Folder size={24} /> : <FileText size={24} />}
-            </div>
-            <div className="min-w-0 flex-1">
-              <span className="font-bold text-text-primary text-[13px] truncate block" title={entry.name}>
-                {entry.name}
-              </span>
-              <span className="text-[11px] text-[#00b857] font-semibold mt-0.5 block">{fileType}</span>
-            </div>
-          </div>
-
-          {/* Properties Grid */}
-          <div className="space-y-3">
-            {/* Location */}
-            <div className="space-y-1">
-              <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider block">Location</span>
-              <div className="flex items-center gap-1.5 bg-surface-0 border border-border/80 rounded px-2 py-1.5 min-h-[28px]">
-                <HardDrive size={11} className="text-text-muted shrink-0" />
-                <span className="font-mono text-[11px] truncate flex-1 text-text-primary" title={entry.path}>
-                  {entry.path}
-                </span>
-                <button
-                  onClick={handleCopyPath}
-                  className="p-1 hover:bg-surface-hover text-text-secondary hover:text-text-primary rounded border-none bg-transparent cursor-pointer transition-colors"
-                  title="Copy path"
-                >
-                  {copied ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
-                </button>
-              </div>
-            </div>
-
-            {/* Storage Info */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider block mb-1">Size</span>
-                <span className="text-[11px] text-text-primary block font-semibold">
-                  {isFolder ? '—' : formatBytes(entry.size)}
-                </span>
-              </div>
-              <div>
-                <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider block mb-1">Storage Type</span>
-                <span className="text-[11px] text-text-primary block font-semibold uppercase">{protocol}</span>
-              </div>
-            </div>
-
-            {/* Timestamps */}
-            <div>
-              <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider block mb-1">Modified Time</span>
-              <div className="flex items-center gap-1.5 text-text-primary font-medium">
-                <Calendar size={11} className="text-text-muted" />
-                <span>{formatDate(entry.modified)}</span>
-              </div>
-            </div>
-
-            {/* Permissions / Remote Metadata */}
-            <div>
-              <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider block mb-1">Permissions</span>
-              <div className="flex items-center gap-1.5 text-text-primary font-medium">
-                <Shield size={11} className="text-text-muted" />
-                <span className="font-mono">{entry.permissions || '—'}</span>
-              </div>
-            </div>
-
-            {/* Owner (SFTP/FTP Only) */}
-            {pane === 'remote' && entry.owner && (
-              <div>
-                <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider block mb-1">Owner</span>
-                <span className="text-[11px] text-text-primary block font-mono">{entry.owner}</span>
-              </div>
+        {/* Details */}
+        <div className="px-5 py-2 overflow-y-auto">
+          <dl className="m-0">
+            {isFolder ? (
+              <Row label="Contents">
+                {folderSize ? (
+                  <span>
+                    {exact(folderSize.bytes)}
+                    <span className="block text-text-muted text-[11.5px]">
+                      {folderSize.complete ? '' : 'At least '}
+                      {folderSize.files.toLocaleString()} {folderSize.files === 1 ? 'file' : 'files'} in {folderSize.folders.toLocaleString()}{' '}
+                      {folderSize.folders === 1 ? 'folder' : 'folders'}
+                      {folderSize.complete ? '' : ' (counting stopped there)'}
+                    </span>
+                  </span>
+                ) : (
+                  <button type="button" onClick={() => void measureFolder()} disabled={measuring} className={smallButton}>
+                    {measuring ? <Loader2 size={11} className="animate-spin" /> : null}
+                    {measuring ? 'Counting…' : 'Calculate size'}
+                  </button>
+                )}
+              </Row>
+            ) : (
+              <Row label="Size">{entry.size != null ? exact(entry.size) : '—'}</Row>
             )}
-
-            {/* MD5 Checksum (Local Files Only) */}
-            {isLocalFile && !isFolder && (
-              <div>
-                <span className="text-[11px] font-bold text-text-secondary uppercase tracking-wider block mb-1">SHA-256 Checksum</span>
-                <div className="flex items-center gap-1.5 bg-surface-0 border border-border/80 rounded px-2 py-1.5 font-mono text-[11px] text-text-secondary min-h-[28px] break-all select-all">
-                  <Hash size={11} className="text-text-muted shrink-0" />
-                  <span className="flex-1 truncate">{checksum}</span>
-                  {checksum === 'Click Calculate' && (
-                    <button
-                      onClick={handleCalculateChecksum}
-                      disabled={calculating}
-                      className="px-2 py-0.5 bg-[#00b857] hover:bg-[#009b46] disabled:bg-surface-2 text-white font-sans font-bold text-[11px] rounded border-none cursor-pointer transition-all shrink-0"
-                    >
-                      {calculating ? 'Calculating...' : 'Calculate'}
-                    </button>
-                  )}
-                </div>
-              </div>
+            <Row label="Modified">
+              {entry.modified ? new Date(entry.modified).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—'}
+            </Row>
+            {entry.permissions && (
+              <Row label="Permissions">
+                <span className="inline-flex items-center gap-2">
+                  <span className="font-mono">{entry.permissions}</span>
+                  {octal && <span className="px-1.5 py-px rounded-[4px] bg-surface-2 border border-border font-mono text-[11px] text-text-secondary">{octal}</span>}
+                </span>
+                {words && <span className="block mt-0.5 text-[11.5px] text-text-muted">{words}</span>}
+              </Row>
             )}
+            {owner && <Row label="Owner">{owner}</Row>}
+            {group && <Row label="Group">{group}</Row>}
+            <Row label="On">{isLocal ? 'This computer' : `${protocol}${host ? ` · ${host}` : ''}`}</Row>
+            {!isFolder && isLocal && pane === 'local' && (
+              <Row label="SHA-256">
+                {checksum ? (
+                  <span className="font-mono text-[11px] break-all select-all text-text-secondary">{checksum}</span>
+                ) : (
+                  <button type="button" onClick={() => void calculateChecksum()} disabled={calculating} className={smallButton}>
+                    {calculating ? <Loader2 size={11} className="animate-spin" /> : null}
+                    {calculating ? 'Calculating…' : 'Calculate'}
+                  </button>
+                )}
+              </Row>
+            )}
+          </dl>
+
+          {/* Where it is */}
+          <div className="mt-2 mb-3 p-3 rounded-[9px] bg-surface-2/70 border border-border">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span className="text-[12px] text-text-muted">Location</span>
+              <button type="button" onClick={copyPath} className={smallButton} title="Copy the full path">
+                {copied ? <Check size={11} className="text-brand-600 dark:text-brand-300" /> : <Copy size={11} />}
+                {copied ? 'Copied' : 'Copy path'}
+              </button>
+            </div>
+            <p className="m-0 font-mono text-[11.5px] text-text-primary break-all leading-relaxed" title={entry.path}>
+              {parent}
+              <span className="text-text-muted">{entry.path.slice(parent.length, parent.length + 1)}</span>
+              <span className="font-semibold">{entry.path.slice(parent.length + 1)}</span>
+            </p>
           </div>
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-end px-5 py-4 border-t border-border/85 bg-surface-0 shrink-0">
+        <div className="flex items-center justify-end px-5 py-3 border-t border-border bg-surface-2/50">
           <button
+            type="button"
             onClick={onClose}
             className="h-8 px-4 rounded-[7px] border border-border bg-surface-1 text-text-primary text-[12px] font-semibold cursor-pointer hover:bg-surface-hover transition-colors"
           >
