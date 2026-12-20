@@ -6,6 +6,8 @@ import { useConnectionStore } from '../../stores/connectionStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { canSudo, isPermissionError, sudoSave } from '../../lib/sudoUpload';
+import { useModalStore } from '../../stores/modalStore';
+import { useToastStore } from '../../stores/toastStore';
 
 interface FileEditorModalProps {
   isOpen: boolean;
@@ -68,6 +70,10 @@ export function FileEditorModal({
   const [error, setError] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
+  /** The text as read (or last saved): to see unsaved edits and changes made elsewhere meanwhile. */
+  const loadedRef = useRef<string | null>(null);
+  /** A save is under way: a second click or Ctrl+S waits for it. */
+  const savingRef = useRef(false);
   const monacoRef = useRef<any>(null);
   const [decorations, setDecorations] = useState<string[]>([]);
   const [collaborators, setCollaborators] = useState<Record<string, { line: number; col: number }>>({});
@@ -197,9 +203,11 @@ export function FileEditorModal({
 
     setLoading(true);
     setError(null);
+    loadedRef.current = null;
 
     api.readFileContent(connectionId, filePath)
       .then((val) => {
+        loadedRef.current = val;
         setContent(val);
         setLoading(false);
       })
@@ -219,10 +227,43 @@ export function FileEditorModal({
     }
   }, [editorRef, initialLine, loading]);
 
-  const handleSave = async () => {
+  /** Close, asking first when there are edits that were not saved. */
+  const requestClose = async () => {
+    if (loadedRef.current !== null && content !== loadedRef.current) {
+      const ok = await useModalStore
+        .getState()
+        .confirm('Discard your changes?', `Your changes to “${fileName}” have not been saved.`, { danger: true, confirmLabel: 'Discard changes' });
+      if (!ok) return;
+    }
+    onClose();
+  };
+
+  /** Save, then close (the button) or keep editing (Ctrl+S). */
+  const handleSave = async (close = true) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
+      // Changed elsewhere since it was opened (someone else, a deploy…)?
+      // Saving would silently undo that: ask.
+      const opened = loadedRef.current;
+      if (opened !== null) {
+        const now = await api.readFileContent(connectionId, filePath).catch(() => null);
+        if (now !== null && now !== opened && now !== content) {
+          const ok = await useModalStore
+            .getState()
+            .confirm('Changed since you opened it', `“${fileName}” was changed by someone or something else after you opened it. Save over those changes?`, {
+              danger: true,
+              confirmLabel: 'Save over them',
+            });
+          if (!ok) {
+            setSaving(false);
+            savingRef.current = false;
+            return;
+          }
+        }
+      }
       try {
         await api.writeFileContent(connectionId, filePath, content);
       } catch (err) {
@@ -271,16 +312,23 @@ export function FileEditorModal({
         console.error('Failed to dispatch version backup to vault:', backupErr);
       }
 
+      loadedRef.current = content;
+      savingRef.current = false;
       // Show the new size / date in whichever pane lists this file.
       useFileSystemStore.getState().refreshPlace(connectionId).catch(() => {});
 
       setSaving(false);
-      onClose();
+      if (close) onClose();
+      else useToastStore.getState().addToast(`Saved ${fileName}`, 'success', 2000);
     } catch (err) {
       setError(String(err));
       setSaving(false);
+    } finally {
+      savingRef.current = false;
     }
   };
+  const saveRef = useRef(handleSave);
+  saveRef.current = handleSave;
 
   if (!isOpen) return null;
 
@@ -297,7 +345,7 @@ export function FileEditorModal({
             <p className="text-[11px] text-text-muted truncate mt-0.5 font-mono">{filePath}</p>
           </div>
           <button aria-label="Close"
-            onClick={onClose}
+            onClick={() => void requestClose()}
             className="p-1 rounded-md hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors border-none bg-transparent cursor-pointer"
           >
             <X size={16} />
@@ -311,7 +359,7 @@ export function FileEditorModal({
               <Loader2 size={28} className="text-brand-500 animate-spin" />
               <span className="text-xs text-text-muted">Loading file content...</span>
             </div>
-          ) : error && content === '' ? (
+          ) : error && loadedRef.current === null ? (
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
               <div className="p-3 bg-accent-red/10 rounded-full text-accent-red mb-3">
                 <AlertCircle size={28} />
@@ -331,6 +379,8 @@ export function FileEditorModal({
                 onMount={(editor, monaco) => {
                   setEditorRef(editor);
                   monacoRef.current = monaco;
+                  // Ctrl+S (Cmd+S) saves and keeps the file open.
+                  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void saveRef.current(false));
                 }}
                 height="100%"
                 language={getEditorLanguage(fileName)}
@@ -370,14 +420,14 @@ export function FileEditorModal({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={onClose}
+              onClick={() => void requestClose()}
               disabled={saving}
               className="px-3.5 py-1.5 bg-surface-3 hover:bg-surface-hover border border-border text-xs font-semibold text-text-primary rounded-lg transition-all cursor-pointer border-none disabled:opacity-50"
             >
               Cancel
             </button>
             <button
-              onClick={handleSave}
+              onClick={() => void handleSave()}
               disabled={loading || saving}
               className="flex items-center gap-1.5 px-4 py-1.5 bg-brand-600 hover:bg-brand-500 disabled:bg-brand-600/50 text-white font-semibold text-xs rounded-lg shadow-lg hover:shadow-brand-500/20 active:scale-95 transition-all cursor-pointer border-none disabled:opacity-50"
             >
@@ -389,7 +439,7 @@ export function FileEditorModal({
               ) : (
                 <>
                   <Save size={13} />
-                  <span>Save & Upload</span>
+                  <span>Save</span>
                 </>
               )}
             </button>
