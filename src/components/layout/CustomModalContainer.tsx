@@ -95,7 +95,7 @@ export function CustomModalContainer() {
                 onClick={() => closeConfirm(false)}
                 className="h-8 px-3 rounded-[7px] border border-border bg-transparent text-[12px] font-semibold text-text-secondary hover:text-text-primary hover:bg-surface-hover cursor-pointer transition-colors"
               >
-                Cancel
+                {confirmConfig.cancelLabel || 'Cancel'}
               </button>
               <button
                 onClick={() => closeConfirm(true, checked)}

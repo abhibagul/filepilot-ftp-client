@@ -163,6 +163,13 @@ pub async fn close_splashscreen(app: tauri::AppHandle) {
 }
 
 fn show_main(app: &tauri::AppHandle) {
+    // Started at sign-in: the window stays hidden (the tray opens it).
+    if crate::background::started_in_background() {
+        if let Some(splash) = app.get_webview_window("splashscreen") {
+            let _ = splash.close();
+        }
+        return;
+    }
     // Show the main window first, so there's no moment with neither on screen.
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.show();

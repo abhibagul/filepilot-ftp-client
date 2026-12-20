@@ -15,7 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["devtools"] }
+tauri = { version = "2", features = ["devtools", "tray-icon"] }
 tauri-plugin-opener = "2"
 unicode-normalization = "0.1"
 tauri-plugin-process = "2"
@@ -72,6 +72,7 @@ winreg = "0.55"
 tauri-plugin-updater = "2"
 # A link opened while FilePilot runs goes to the open window.
 tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
 
 [dev-dependencies]
 bcrypt-pbkdf = "0.10"

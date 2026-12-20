@@ -2,6 +2,7 @@ mod commands;
 mod mcp_broker;
 mod state;
 pub mod logger;
+mod background;
 mod scheduler;
 mod secrets;
 mod shell;
@@ -54,15 +55,19 @@ pub fn run() {
     // A second FilePilot started with a link hands it to this one and quits.
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-        use tauri::{Emitter, Manager};
+        use tauri::Emitter;
         if let Some(link) = commands::links::link_in(argv) {
             let _ = app.emit("server-link", link);
         }
-        if let Some(w) = app.get_webview_window("main") {
-            let _ = w.unminimize();
-            let _ = w.set_focus();
-        }
+        // Also from the tray, where it may be hidden.
+        background::show_main_window(app);
     }));
+    // Started at sign-in when the user asked for it: in the tray (see background).
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_autostart::init(
+        tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+        Some(vec![background::BACKGROUND_ARG]),
+    ));
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
@@ -242,6 +247,12 @@ pub fn run() {
             commands::diagnostics::app_info,
             commands::permissions::chmod_tree,
             commands::diagnostics::open_data_folder,
+            background::set_tray,
+            background::hide_to_tray,
+            background::quit_app,
+            background::started_hidden,
+            background::autostart_enabled,
+            background::set_autostart,
             commands::backup::export_app_settings,
             commands::backup::import_app_settings,
         ])
@@ -255,7 +266,12 @@ pub fn run() {
                 window_frame::setup(&main, true);
             }
             if let Some(splash) = app.get_webview_window("splashscreen") {
-                window_frame::setup(&splash, false);
+                if background::started_in_background() {
+                    // Started at sign-in: straight to the tray, no splash.
+                    let _ = splash.close();
+                } else {
+                    window_frame::setup(&splash, false);
+                }
             }
             // Local copies of files edited in an external editor last time.
             commands::external_edit::clean_old_copies();

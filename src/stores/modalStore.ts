@@ -4,6 +4,8 @@ export interface ConfirmOptions {
   /** Red styling, for destructive actions (e.g. on a production server). */
   danger?: boolean;
   confirmLabel?: string;
+  /** The other button's words (default "Cancel"), e.g. "Quit". */
+  cancelLabel?: string;
   /**
    * A box to tick under the message (Delete: "Delete permanently"). Ticked,
    * the button takes `confirmLabel` and turns red.

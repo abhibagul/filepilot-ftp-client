@@ -288,6 +288,7 @@ export function startWorkflows() {
 
   // The schedule clock.
   setInterval(() => {
+    if (schedulesPaused()) return;
     const minute = minuteOf(new Date());
     const { workflows } = useWorkflowStore.getState();
     for (const wf of dueWorkflows(workflows, minute, scheduleMarks())) {
@@ -361,6 +362,7 @@ export function startWorkflows() {
     }
   };
   setInterval(() => {
+    if (schedulesPaused()) return;
     const now = Date.now();
     for (const wf of useWorkflowStore.getState().workflows) {
       if (!wf.enabled || wf.trigger.type !== 'folder' || checking.has(wf.id)) continue;
@@ -376,4 +378,19 @@ export function startWorkflows() {
       if (triggerMatches(wf, event)) start(wf, { event, triggerLabel: describeEvent(event) });
     }
   });
+}
+
+/** Scheduled and folder-watching workflows held back (from the tray, or Settings). Remembered. */
+const PAUSED_KEY = 'filepilot_schedules_paused';
+export function schedulesPaused(): boolean {
+  return typeof localStorage !== 'undefined' && localStorage.getItem(PAUSED_KEY) === 'true';
+}
+export function setSchedulesPaused(paused: boolean): void {
+  if (paused) localStorage.setItem(PAUSED_KEY, 'true');
+  else localStorage.removeItem(PAUSED_KEY);
+}
+
+/** Workflows that run by themselves (on a schedule, or when files appear): what the background is for. */
+export function automaticWorkflowCount(): number {
+  return useWorkflowStore.getState().workflows.filter((w) => w.enabled && (w.trigger.type === 'schedule' || w.trigger.type === 'folder')).length;
 }

@@ -1,4 +1,5 @@
 import { installQuitGuard } from './lib/quitGuard';
+import { installBackground } from './lib/background';
 import { WINDOW_SHOWN_EVENT } from './components/ui/BrandMark';
 import { useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
@@ -73,6 +74,8 @@ export default function App() {
   useEffect(() => installHistoryKeys(), []);
   // Closing with transfers running or unsaved edits asks first.
   useEffect(() => installQuitGuard(), []);
+  // Running in the background: the tray and its settings.
+  useEffect(() => void installBackground(), []);
   // The first-run tour, once.
   useEffect(() => startTourOnce(), []);
 

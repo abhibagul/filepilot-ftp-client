@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { BackgroundCards } from './settings/BackgroundCard';
 import { useShallow } from 'zustand/react/shallow';
 import { SiteImportPanel } from './SiteImportPanel';
 import { AutomationPanel } from './AutomationPanel';
@@ -536,6 +537,9 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                   Changes are saved as you make them.
                   {generalSaved && <span className="text-accent-green font-semibold">Saved</span>}
                 </p>
+                <SettingsSection title="Running in the background" description="So workflows on a schedule keep running when the window is closed.">
+                  <BackgroundCards />
+                </SettingsSection>
                 <SettingsSection title="Transfers" description="How files are copied to and from servers.">
                 {/* Parallel Transfers */}
                 <div className="space-y-3.5 p-4 bg-surface-3 rounded-2xl border border-border shadow-sm transition-all hover:shadow-md">

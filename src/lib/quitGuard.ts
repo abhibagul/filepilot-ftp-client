@@ -35,14 +35,19 @@ export function installQuitGuard(): () => void {
     .then(({ getCurrentWindow }) => {
       const win = getCurrentWindow();
       return win.onCloseRequested(async (event) => {
-        const warning = quitWarning();
-        if (!warning) return;
+        // Decided here: keep running in the tray, or quit (asking first when
+        // something would be lost).
         event.preventDefault();
         if (asking) return;
         asking = true;
         try {
-          const ok = await useModalStore.getState().confirm('Quit FilePilot?', warning, { danger: true, confirmLabel: 'Quit anyway' });
-          if (ok) await win.destroy();
+          const { onWindowClose } = await import('./background');
+          if ((await onWindowClose()) !== 'quit') return;
+          const warning = quitWarning();
+          if (warning && !(await useModalStore.getState().confirm('Quit FilePilot?', warning, { danger: true, confirmLabel: 'Quit anyway' }))) return;
+          // The whole app (a tray icon would otherwise keep it running).
+          const { invoke } = await import('@tauri-apps/api/core');
+          await invoke('quit_app').catch(() => win.destroy());
         } finally {
           asking = false;
         }
