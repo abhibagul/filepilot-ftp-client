@@ -7,6 +7,7 @@ import { usePluginStore, renderPluginPanel, sendPluginPanelAction } from '../../
 import { useModalStore } from '../../stores/modalStore';
 import { PANEL_KIT_CSS } from './panelKit';
 import { PanelIcon } from './PluginParts';
+import { applyFilter } from './panelFilter';
 
 // Plugin HTML is shown only after this: no scripts, event handlers, frames,
 // forms or embedded objects. Buttons work through data-action (see the docs).
@@ -53,6 +54,8 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
   const [busy, setBusy] = useState(false);
   // <i data-icon="Cloud"> in the panel: drawn by the app, into those elements.
   const [icons, setIcons] = useState<{ el: Element; name: string }[]>([]);
+  // What was typed in filter boxes: kept when the panel is drawn again.
+  const filters = useRef<Record<string, string>>({});
 
   const panel = usePluginStore((s) => s.registeredPanels.find((p) => p.pluginId === pluginId && p.id === panelId));
   const revision = usePluginStore((s) => s.panelRevisions[`${pluginId}:${panelId}`] || 0);
@@ -64,6 +67,16 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
     try {
       const html = await renderPluginPanel(pluginId, panelId);
       shadowRef.current.innerHTML = panelMarkup(html);
+      for (const input of Array.from(shadowRef.current.querySelectorAll<HTMLInputElement>('input[data-filter]'))) {
+        const group = input.dataset.filter || '';
+        const q = filters.current[group];
+        if (q) input.value = q;
+        else filters.current[group] = input.value;
+        applyFilter(shadowRef.current, group, input.value);
+      }
+      shadowRef.current.querySelectorAll<HTMLElement>('[data-filter-empty]').forEach((el) => {
+        if (!filters.current[el.dataset.filterEmpty || '']) el.setAttribute('data-filter-hidden', '');
+      });
       setIcons(Array.from(shadowRef.current.querySelectorAll('i[data-icon]')).map((el) => ({ el, name: el.getAttribute('data-icon') || '' })));
       setStatus('ready');
     } catch (err: any) {
@@ -90,9 +103,24 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
         return;
       }
       const target = path.find((el) => el instanceof HTMLElement && el.dataset?.action) as HTMLElement | undefined;
-      const root = shadowRef.current;
-      if (!target || !root) return;
+      // A list or a checkbox acts when it changes (below), not when clicked.
+      if (!target || target instanceof HTMLSelectElement || (target instanceof HTMLInputElement && (target.type === 'checkbox' || target.type === 'radio'))) return;
       e.preventDefault();
+      await run(target);
+    };
+    const onChange = (e: Event) => {
+      const target = e.composedPath()[0];
+      if ((target instanceof HTMLSelectElement || target instanceof HTMLInputElement) && target.dataset.action) void run(target);
+    };
+    const onInput = (e: Event) => {
+      const target = e.composedPath()[0];
+      if (!(target instanceof HTMLInputElement) || !target.dataset.filter || !shadowRef.current) return;
+      filters.current[target.dataset.filter] = target.value;
+      applyFilter(shadowRef.current, target.dataset.filter, target.value);
+    };
+    const run = async (target: HTMLElement) => {
+      const root = shadowRef.current;
+      if (!root) return;
       if (busyRef.current || target.hasAttribute('disabled')) return;
       // data-confirm="Clear everything?": asked first, in the app's own dialog.
       const question = target.dataset.confirm;
@@ -126,7 +154,13 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
       }
     };
     host.addEventListener('click', onClick);
-    return () => host.removeEventListener('click', onClick);
+    host.addEventListener('change', onChange);
+    host.addEventListener('input', onInput);
+    return () => {
+      host.removeEventListener('click', onClick);
+      host.removeEventListener('change', onChange);
+      host.removeEventListener('input', onInput);
+    };
   }, [status, draw, pluginId, panelId, panel?.title]);
 
   if (!panel) {

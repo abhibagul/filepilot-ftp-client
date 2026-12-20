@@ -42,7 +42,7 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  *   ssh?: (command: string) => Promise<string> | string,
  * }} [options]
  */
-export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } = {}) {
+export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir } = {}) {
   // `dir`: another plugin folder (a URL or a path), e.g. a test fixture.
   const base = dir ? (dir instanceof URL ? dir : pathToFileURL(String(dir))) : root;
   const folder = base.href.endsWith('/') ? base : new URL(`${base.href}/`);
@@ -52,7 +52,7 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } =
   const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), settings: new Map(), protocol: null, check: null };
   // Settings listed in manifest.json come first; the code may add more.
   for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
-  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings } };
+  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [] };
   const store = new Map(Object.entries(files).map(([p, d]) => [norm(p), typeof d === 'string' ? new TextEncoder().encode(d) : d]));
   const need = (p, what) => {
     if (!permissions.has(p)) throw new Error(`${manifest.name} has no permission to ${what} (it needs "${p}" in manifest.json)`);
@@ -73,6 +73,15 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } =
     // The saved value, else the default the settings form shows, else null.
     getSetting: async (key) => record.settings[key] ?? (registered.settings.get(key)?.default != null ? String(registered.settings.get(key).default) : null),
     saveSetting: async (key, value) => void (record.settings[key] = String(value)),
+    getSecret: async (name) => {
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(String(name))) throw new Error(`Invalid secret name '${name}'`);
+      return record.secrets[name] || null;
+    },
+    saveSecret: async (name, value) => {
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(String(name))) throw new Error(`Invalid secret name '${name}'`);
+      if (value) record.secrets[name] = String(value);
+      else delete record.secrets[name];
+    },
     notify: async (title, body) => void record.notifications.push({ title, body }),
     log: (level, message) => void record.logs.push(`${level}: ${message}`),
     http: async (url, options = {}) => {
@@ -132,6 +141,15 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } =
       },
       ...(run.command
         ? {
+            askWebsite: async (suggestion = {}) => {
+              const conn = run.connection;
+              if (!conn) throw new Error('Only a saved connection has a website (files on this computer have none)');
+              if (run.website === null) return null;
+              const site = { url: String((run.website || suggestion).url || ''), root: String((run.website || suggestion).root || '/') };
+              record.websites.push({ connection: conn.name, ...site });
+              conn.website = site;
+              return site;
+            },
             ask: async (form) => {
               if (!form || !Array.isArray(form.fields)) throw new Error('ctx.ask needs { title, fields: [...] }');
               asked.push(form);
@@ -214,10 +232,25 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } =
      * person answers its question (null: cancels); `stopAfter`: press Stop
      * after that many progress reports. { message, outcome, log, progress, asked }.
      */
-    async runCommand(id, files, { server = null, answers, stopAfter } = {}) {
-      const list = files.map((f) => (typeof f === 'string' ? { path: f, isDir: false } : f)).map((f) => ({ name: f.path.split('/').pop(), ...f }));
+    async runCommand(id, files, { server = null, connection, answers, stopAfter, website } = {}) {
+      // The connection's website gives each file its web address, as in FilePilot.
+      const conn = connection === undefined ? (server ? { id: `profile-${server}`, name: server, website: null } : null) : connection;
+      const urlOf = (path) => {
+        const w = conn && conn.website;
+        if (!w) return null;
+        const n = (s) => '/' + s.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        const root = n(w.root || '/');
+        const p = n(path);
+        const rel = root === '/' ? p.slice(1) : p === root ? '' : p.startsWith(`${root}/`) ? p.slice(root.length + 1) : null;
+        if (rel === null) return null;
+        return `${w.url.replace(/\/+$/, '')}/${rel.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`;
+      };
+      const list = files
+        .map((f) => (typeof f === 'string' ? { path: f, isDir: false } : f))
+        .map((f) => ({ name: f.path.split('/').pop(), ...f, url: urlOf(f.path) }));
       const places = list.map((f) => ({ path: f.path, kind: f.isDir ? 'folder' : 'file' }));
-      const { ctx, log, progress, asked } = context(places, { files: list, server }, server, { command: true, answers, stopAfter });
+      // `website`: what the person enters when the plugin asks for the connection's website (null: cancels).
+      const { ctx, log, progress, asked } = context(places, { files: list, server, connection: conn }, server, { command: true, answers, stopAfter, connection: conn, website });
       const r = await registered.commands.get(id)(ctx);
       return { message: message(r), outcome: outcome(r), log, progress, asked };
     },

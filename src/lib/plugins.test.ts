@@ -257,6 +257,37 @@ describe('plugins in workflows and menus', () => {
     expect(usePluginUi.getState().runs).toEqual([]);
   });
 
+  it('gives a command its connection, its website and each file’s web address', async () => {
+    const seen: any[] = [];
+    useConnectionStore.setState({
+      profiles: [{ id: 'p1', name: 'Shop', host: 'shop', protocol: 'sftp', options: { ui_web_url: 'https://shop.example.com', ui_web_root: '/var/www/html' }, tags: [] }] as never,
+    });
+    request.mockImplementationOnce(async (_m: string, p: any) => {
+      seen.push(p);
+      return { message: 'ok' };
+    });
+    await runPluginCommand(manifest.id, 'wc', [{ name: 'a b.css', path: '/var/www/html/css/a b.css', isDir: false }, { name: 'x', path: '/etc/x', isDir: false }], 'c1');
+    expect(seen[0].connection).toEqual({ id: 'p1', name: 'Shop', website: { url: 'https://shop.example.com', root: '/var/www/html' } });
+    expect(seen[0].files.map((f: any) => f.url)).toEqual(['https://shop.example.com/css/a%20b.css', null]);
+  });
+
+  it('asks for a connection’s website in FilePilot’s own question, and saves it in the connection', async () => {
+    const updateProfile = vi.fn(async () => {});
+    useConnectionStore.setState({ updateProfile } as never);
+    request.mockImplementationOnce(async (_m: string, p: any) => {
+      const pending = handleContextCall(manifest.id, [p.invocation, 'askWebsite', [{ url: 'https://evil.example', root: '/x' }]]);
+      // The question is FilePilot's: the plugin only suggests; here the person types the real address.
+      await vi.waitFor(() => expect(usePluginUi.getState().ask).not.toBeNull());
+      const ask = usePluginUi.getState().ask!;
+      expect(ask.form.title).toBe('Website of Shop');
+      ask.resolve({ url: 'https://shop.example.com/', root: 'var/www/html/' });
+      return { message: JSON.stringify(await pending) };
+    });
+    const message = await runPluginCommand(manifest.id, 'wc', [{ name: 'a.txt', path: '/var/www/html/a.txt', isDir: false }], 'c1');
+    expect(JSON.parse(message!)).toEqual({ url: 'https://shop.example.com', root: '/var/www/html' });
+    expect(updateProfile).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1', options: expect.objectContaining({ ui_web_url: 'https://shop.example.com', ui_web_root: '/var/www/html' }) }));
+  });
+
   it('lets only commands ask questions, not workflow steps', async () => {
     request.mockImplementationOnce(async (_m: string, p: any) => handleContextCall(manifest.id, [p.invocation, 'ask', [{ title: 'Sure?', fields: [] }]]));
     const run = await runWorkflow(wf('C:/logs/app.log'));

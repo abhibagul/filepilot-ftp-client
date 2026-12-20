@@ -245,6 +245,11 @@ export async function handlePluginCall(pluginId: string, pluginName: string, met
       else await invoke('save_setting', { key: settingKey(args[0]), value: String(args[1] ?? '') });
       return null;
     }
+    case 'getSecret':
+      return (await invoke<string | null>('get_plugin_secret', { pluginId, key: String(args[0] ?? '') })) ?? null;
+    case 'saveSecret':
+      await invoke('set_plugin_secret', { pluginId, key: String(args[0] ?? ''), value: String(args[1] ?? '') });
+      return null;
     case 'notify': {
       const [title, body] = args.map((a) => String(a ?? '').slice(0, 300));
       // A toast, not a dialog: a plugin must not be able to interrupt the user.

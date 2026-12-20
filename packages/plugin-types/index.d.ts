@@ -9,6 +9,8 @@ interface PluginFile {
   path: string;
   isDir: boolean;
   size?: number;
+  /** Its web address, from its connection's website (connection settings → Website); null when it has none or the file is outside it. */
+  url?: string | null;
 }
 
 /** A place chosen in a step's "location" field. */
@@ -69,11 +71,25 @@ interface StepContext extends PluginContext {
   testRun: boolean;
 }
 
+/** A connection's website: its address and the server folder it is served from. */
+interface PluginWebsite {
+  url: string;
+  root: string;
+}
+
 interface CommandContext extends PluginContext {
   /** The files the user chose. */
   files: PluginFile[];
   /** The server they are on (its name), or null for this computer. */
   server: string | null;
+  /** That connection: its saved profile's id (stable, unlike the name), name and website; null for this computer. */
+  connection: { id: string | null; name: string; website: PluginWebsite | null } | null;
+  /**
+   * FilePilot asks the person for the website of this connection, with your
+   * suggestion filled in, and saves it in the connection's settings. Resolves
+   * to the website, or null when they cancel.
+   */
+  askWebsite(suggestion?: { url?: string; root?: string }): Promise<PluginWebsite | null>;
   /**
    * Ask before going on, in a FilePilot dialog: numbers come back as
    * numbers, toggles as true or false. Resolves to null when the person
@@ -246,6 +262,9 @@ declare const FilePilotAPI: {
   /** The value the user saved, else the setting's default, else null. */
   getSetting(key: string): Promise<string | null>;
   saveSetting(key: string, value: string): Promise<void>;
+  /** A secret of your own (e.g. one token per account), kept in the system keychain; names are letters, digits, . _ - (up to 64). Saving "" removes it. */
+  getSecret(name: string): Promise<string | null>;
+  saveSecret(name: string, value: string): Promise<void>;
   /** A short message in FilePilot. */
   notify(title: string, body?: string): Promise<void>;
   /**

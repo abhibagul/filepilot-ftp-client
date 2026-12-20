@@ -33,7 +33,14 @@ export const PANEL_KIT_CSS = `
   line-height: 1.5;
 }
 *, *::before, *::after { box-sizing: border-box; }
-.fp-root { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.fp-root { padding: 12px; display: flex; flex-direction: column; gap: 12px; container-type: inline-size; container-name: fp; }
+
+/* Wide and narrow: the panel in the side bar, or opened in a tab (600 px and up). */
+@container fp (min-width: 600px) { .fp-narrow { display: none !important; } }
+@container fp (max-width: 599.98px) { .fp-wide { display: none !important; } }
+
+/* Filtering as you type: <input data-filter="sites">, items data-filter-item="sites". */
+[data-filter-hidden] { display: none !important; }
 
 /* Text */
 h1, h2, h3, h4 { margin: 0; color: var(--fp-text); line-height: 1.3; }
@@ -106,6 +113,17 @@ button[data-busy]::after {
 button.primary[data-busy]::after { border-color: #fff transparent #fff #fff; }
 @keyframes fp-spin { to { transform: rotate(360deg); } }
 
+/* A switch: <button class="fp-switch" role="switch" aria-checked="true" data-action="…" aria-label="…"></button> */
+button.fp-switch { width: 36px; height: 20px; padding: 0; border-radius: 999px; border: none; background: var(--fp-border-2); position: relative; flex-shrink: 0; }
+button.fp-switch::before { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--fp-text-2); transition: transform .15s, background-color .15s; }
+button.fp-switch[aria-checked="true"] { background: var(--fp-brand); }
+button.fp-switch[aria-checked="true"]::before { transform: translateX(16px); background: #fff; }
+button.fp-switch:hover { filter: brightness(1.1); background: var(--fp-border-2); }
+button.fp-switch[aria-checked="true"]:hover { background: var(--fp-brand); }
+button.fp-switch[data-busy] { color: transparent; }
+button.fp-switch[data-busy]::after { display: none; }
+button.fp-switch[data-busy]::before { opacity: .5; }
+
 /* Fields */
 .fp-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .fp-field > label, label.fp-label { font-size: 11.5px; font-weight: 600; color: var(--fp-text-2); }
@@ -142,6 +160,14 @@ label.fp-check { display: inline-flex; align-items: center; gap: 7px; font-size:
 .fp-list > li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; min-width: 0; }
 .fp-list > li + li { border-top: 1px solid var(--fp-border); }
 .fp-list > li.clickable:hover { background: var(--fp-hover); }
+/* A whole row you click: <li><button class="fp-item" data-action="…">…</button></li> */
+.fp-list > li:has(> button.fp-item) { padding: 0; }
+button.fp-item { width: 100%; height: auto; min-height: 44px; padding: 8px 12px; border: none; border-radius: 0; background: transparent; justify-content: flex-start; gap: 10px; text-align: left; font-weight: 400; }
+button.fp-item:hover { background: var(--fp-hover); border-color: transparent; }
+button.fp-item[data-busy] { color: inherit !important; }
+button.fp-item[data-busy]::after { right: 12px; }
+.fp-chevron { color: var(--fp-muted); flex-shrink: 0; }
+input[type=search]::-webkit-search-cancel-button { filter: grayscale(1); }
 .fp-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .fp-item-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fp-item-sub { font-size: 11px; color: var(--fp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

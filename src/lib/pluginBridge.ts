@@ -13,7 +13,7 @@ import type { PluginRuntime } from './pluginHost';
 import type { Location } from './workflows/types';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useModalStore } from '../stores/modalStore';
-import { isProduction } from './connectionMeta';
+import { isProduction, webUrlFor } from './connectionMeta';
 import { askPerson, cleanOutcome, endRun, reportProgress, runStopped, startRun, type PluginOutcome } from './pluginUi';
 
 export interface PluginInfo {
@@ -52,6 +52,8 @@ interface Invocation {
   lastProgressLog?: number;
   /** The person cancelled a question the command asked. */
   askCancelled?: boolean;
+  /** A command run on a server: that connection (its website may be asked for). */
+  connectionId?: string;
 }
 
 const stopped = (inv: Invocation) => (inv.runId ? runStopped(inv.runId) : !!inv.signal?.aborted);
@@ -96,6 +98,9 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       if (answer === null) inv.askCancelled = true;
       return answer;
     }
+    case 'askWebsite':
+      if (!inv.runId || !inv.interactive) throw new Error(`${name} can only ask for a website in a command you started`);
+      return askConnectionWebsite(inv, name, a[0]);
     case 'progress': {
       if (inv.runId) return reportProgress(inv.runId, a[0], a[1], a[2]);
       // A workflow step: a line in the run's log now and then.
@@ -147,6 +152,51 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
     default:
       throw new Error(`Unknown call ctx.${method}`);
   }
+}
+
+/** A connection's website, as plugins see it: its address and the server folder it is served from. */
+export interface PluginWebsite {
+  url: string;
+  root: string;
+}
+
+function websiteOf(connectionId: string): PluginWebsite | null {
+  const profile = profileOf(connectionId);
+  const url = profile?.options?.ui_web_url?.trim();
+  return url && /^https?:\/\//i.test(url) ? { url, root: profile?.options?.ui_web_root?.trim() || '/' } : null;
+}
+
+/**
+ * FilePilot's own question: the website of the command's connection, saved
+ * in that connection's settings (Open in Browser uses it too). A plugin may
+ * suggest values, never save them by itself.
+ */
+async function askConnectionWebsite(inv: Invocation, pluginName: string, raw: unknown): Promise<PluginWebsite | null> {
+  const profile = inv.connectionId ? profileOf(inv.connectionId) : undefined;
+  if (!profile) throw new Error('Only a saved connection has a website (files on this computer have none)');
+  const s = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const current = websiteOf(inv.connectionId!);
+  const suggestedUrl = typeof s.url === 'string' && /^https?:\/\/\S+$/i.test(s.url) ? s.url : '';
+  const suggestedRoot = typeof s.root === 'string' && s.root.startsWith('/') ? s.root : '';
+  const answer = await askPerson(inv.pluginId, pluginName, {
+    title: `Website of ${profile.name}`,
+    message: `${pluginName} needs to know which website this connection serves. FilePilot saves it in the connection's settings, where Open in Browser uses it too.`,
+    submit: 'Save',
+    fields: [
+      { key: 'url', label: 'Website address', placeholder: 'https://example.com', default: current?.url || suggestedUrl, required: true },
+      { key: 'root', label: 'Server folder it is served from', placeholder: '/public_html', default: current?.root || suggestedRoot || '/', required: true, help: 'The folder with the site’s index.html or index.php.' },
+    ],
+  });
+  if (!answer) {
+    inv.askCancelled = true;
+    return null;
+  }
+  const url = String(answer.url || '').trim().replace(/\/+$/, '');
+  const root = '/' + String(answer.root || '/').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!/^https?:\/\/[^/\s]+/i.test(url)) throw new Error('The website address starts with https://');
+  await useConnectionStore.getState().updateProfile({ ...profile, options: { ...(profile.options ?? {}), ui_web_url: url, ui_web_root: root } });
+  inv.log(`Website of ${profile.name} set to ${url} (folder ${root})`);
+  return { url, root };
 }
 
 /** A plugin runs SSH commands on a server only after you allowed it once. */
@@ -325,9 +375,20 @@ export async function runPluginCommandOutcome(
   const runId = `run-${++invocationSeq}-${Date.now().toString(36)}`;
   const title = (found.manifest as { contributes?: { commands?: { id: string; title: string }[] } }).contributes?.commands?.find((c) => c.id === commandId)?.title ?? commandId;
   startRun({ id: runId, pluginId, pluginName: found.manifest.name, title });
-  const inv: Invocation = { pluginId, grants, interactive: true, allowProduction, log: (line) => logTo(pluginId, 'info', line), runId };
+  const inv: Invocation = {
+    pluginId,
+    grants,
+    interactive: true,
+    allowProduction,
+    log: (line) => logTo(pluginId, 'info', line),
+    runId,
+    connectionId: conn === 'local' ? undefined : conn,
+  };
+  // The connection, its website, and each file's web address (when it has one).
+  const connection = conn === 'local' ? null : { id: profile?.id ?? null, name: server, website: websiteOf(conn) };
+  const withUrls = files.map((f) => ({ ...f, url: profile ? webUrlFor(profile, f.path) : null }));
   try {
-    const r = await withInvocation(inv, (invocation) => found.runtime.request('command_run', { id: commandId, invocation, files, server }));
+    const r = await withInvocation(inv, (invocation) => found.runtime.request('command_run', { id: commandId, invocation, files: withUrls, server, connection }));
     const outcome = cleanOutcome(r);
     // Cancelled at its question and nothing to report: nothing to say either.
     if (inv.askCancelled && !outcome.message && !outcome.title) return undefined;

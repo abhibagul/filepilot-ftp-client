@@ -106,6 +106,8 @@ function __context(invocation, extra) {
     ask: (form) => c('ask', [__plain(form)]),
     /** Say how far it got; false once the person pressed Stop. */
     progress: (done, total, text) => c('progress', [Number(done) || 0, Number(total) || 0, __text(text)]),
+    /** FilePilot asks the person for the website of this command's connection (and saves it there). */
+    askWebsite: (suggestion) => c('askWebsite', [__plain(suggestion || {})]),
   }));
 }
 // Plain data only crosses to FilePilot (functions and the like are dropped).
@@ -167,6 +169,9 @@ const FilePilotAPI = Object.freeze({
   },
   log(level, message) { __post({ type: 'log', level: __text(level), message: __text(message) }); },
   getSetting(key) { return __call('getSetting', [__text(key)]); },
+  /** A secret of the plugin's own (a token per account…), kept in the system keychain. */
+  getSecret(name) { return __call('getSecret', [__text(name)]); },
+  saveSecret(name, value) { return __call('saveSecret', [__text(name), __text(value)]); },
   saveSetting(key, value) { return __call('saveSetting', [__text(key), __text(value)]); },
   notify(title, body) { return __call('notify', [__text(title), __text(body)]); },
   /** A web request through FilePilot (needs "network"; internet addresses only). */
@@ -258,7 +263,7 @@ async function __handle(method, p) {
     case 'command_run': {
       const command = __commands.get(p.id);
       if (!command) throw new Error('This plugin has no command ' + p.id);
-      return __result(await command(__context(p.invocation, { files: p.files || [], server: p.server || null })));
+      return __result(await command(__context(p.invocation, { files: p.files || [], server: p.server || null, connection: p.connection || null })));
     }
     case 'preview_render': {
       const preview = __previews.get(p.id);
