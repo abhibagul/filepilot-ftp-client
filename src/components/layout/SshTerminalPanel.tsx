@@ -6,9 +6,7 @@ import { SearchAddon } from 'xterm-addon-search';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useFileSystemStore, toolInFront } from '../../stores/fileSystemStore';
 import { invoke } from '@tauri-apps/api/core';
-import { 
-  Globe, 
-  Key, 
+import {   
   RefreshCw, 
   Sliders, 
   Trash2, 
@@ -16,11 +14,9 @@ import {
   Plus,
   X,
   Play,
-  Monitor,
   Terminal as TermIcon,
   Folder as FolderIcon,
   File as FileIcon,
-  Zap,
   Download,
   FileCode,
   Pin,
@@ -29,8 +25,19 @@ import {
   Maximize2,
   Minimize2,
   Move,
-  LayoutGrid
+  LayoutGrid,
+  FolderSync,
+  SquareTerminal,
+  FolderInput,
+  Columns2,
+  Eraser,
+  PanelRight,
+  Loader2,
+  Unplug,
 } from 'lucide-react';
+import { useThemeStore } from '../../stores/themeStore';
+import { terminalTheme } from './ssh/terminalTheme';
+import { FollowToggle, IconButton, StatusDot } from './ssh/SshControls';
 
 import { SplitPane } from './SplitPane';
 import { useWorkflowStore } from '../../stores/workflowStore';
@@ -121,6 +128,9 @@ export function SshTerminalPanel() {
   const [sshUser, setSshUser] = useState('root');
   const [sshPass, setSshPass] = useState('');
   const [showSettings, setShowSettings] = useState(false);
+  /** Per session: why it is not connected (the error), and whether it ever was. */
+  const [tabNotes, setTabNotes] = useState<Record<string, { error?: string; ended?: boolean }>>({});
+  const appTheme = useThemeStore((s) => s.theme);
 
   // Macro panel state
   const [showMacroPanel, setShowMacroPanel] = useState(true);
@@ -224,24 +234,16 @@ export function SshTerminalPanel() {
       if (lastHostRef.current === currentReqKey) return;
       lastHostRef.current = currentReqKey;
 
-      setTabs((prev) => {
-        const exists = prev.some(
-          (t) =>
-            t.host === lastConnectRequest.host &&
-            t.user === (lastConnectRequest.username || 'root')
-        );
-        if (exists) {
-          const tab = prev.find(
-            (t) =>
-              t.host === lastConnectRequest.host &&
-              t.user === (lastConnectRequest.username || 'root')
-          );
-          if (tab) {
-            setActiveTabId(tab.id);
-          }
-          return prev;
-        }
-
+      // Decided here, not inside a state update: React may run those twice
+      // (development), which made a session whose id was not the one in front.
+      const existing = globalTabs.find(
+        (t) => t.host === lastConnectRequest.host && t.user === (lastConnectRequest.username || 'root')
+      );
+      if (existing) {
+        setActiveTabId(existing.id);
+        return;
+      }
+      {
         const tabId = crypto.randomUUID();
         const newTab: TerminalTab = {
           id: tabId,
@@ -256,10 +258,10 @@ export function SshTerminalPanel() {
           panes: [tabId],
           activePaneId: tabId,
         };
+        setTabs((prev) => [...prev, newTab]);
         setActiveTabId(tabId);
         setShowSettings(false);
-        return [...prev, newTab];
-      });
+      }
     } else if (tabs.length === 0) {
       // Spawn empty default tab if no active sftp connection is present and tabs are empty
       const tabId = crypto.randomUUID();
@@ -281,6 +283,11 @@ export function SshTerminalPanel() {
       setShowSettings(true);
     }
   }, [lastConnectRequest]);
+
+  // Sessions but none in front (or one that is gone): the last one comes forward.
+  useEffect(() => {
+    if (tabs.length > 0 && !tabs.some((t) => t.id === activeTabId)) setActiveTabId(tabs[tabs.length - 1].id);
+  }, [tabs, activeTabId]);
 
   // Sync state helpers
   const updateTabStatus = (tabId: string, status: 'connected' | 'disconnected' | 'connecting') => {
@@ -529,18 +536,26 @@ export function SshTerminalPanel() {
     }
   };
 
-  const handleApplySettings = () => {
+  const handleApplySettings = () => applyConnection({ host: sshHost, port: sshPort, user: sshUser, pass: sshPass });
+
+  /** (Re)connect the session in front with these details. */
+  const applyConnection = (c: { host: string; port: string; user: string; pass: string }) => {
     if (!activeTabId) return;
+    setSshHost(c.host);
+    setSshPort(c.port);
+    setSshUser(c.user);
+    setSshPass(c.pass);
+    setTabNotes((n) => ({ ...n, [activeTabId]: {} }));
     setTabs((prev) =>
       prev.map((t) =>
         t.id === activeTabId
           ? {
               ...t,
-              host: sshHost,
-              port: sshPort,
-              user: sshUser,
-              pass: sshPass,
-              name: sshHost ? `${sshUser}@${sshHost}` : 'New Session',
+              host: c.host,
+              port: c.port,
+              user: c.user,
+              pass: c.pass,
+              name: c.host ? `${c.user}@${c.host}` : 'New Session',
               connectionStatus: 'disconnected',
             }
           : t
@@ -559,6 +574,17 @@ export function SshTerminalPanel() {
     // Trigger reconnection
     connTriggerRef.current[activeTabId] = (connTriggerRef.current[activeTabId] || 0) + 1;
     setConnTrigger((t) => t + 1);
+  };
+
+  /** Connect the session in front to the server of the file pane (its SFTP login). */
+  const connectToPaneServer = () => {
+    if (!lastConnectRequest) return;
+    applyConnection({
+      host: lastConnectRequest.host,
+      port: lastConnectRequest.protocol.toLowerCase() === 'sftp' ? String(lastConnectRequest.port || 22) : '22',
+      user: lastConnectRequest.username || 'root',
+      pass: lastConnectRequest.password || '',
+    });
   };
 
   const handleAutoFill = () => {
@@ -1195,19 +1221,8 @@ export function SshTerminalPanel() {
       fontSize: 12.5,
       lineHeight: 1.2,
       fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-      theme: {
-        background: '#050b14',
-        foreground: '#e2e8f0',
-        cursor: '#00b857',
-        black: '#0f172a',
-        red: '#f87171',
-        green: '#00b857',
-        yellow: '#facc15',
-        blue: '#60a5fa',
-        magenta: '#c084fc',
-        cyan: '#2dd4bf',
-        white: '#cbd5e1',
-      },
+      // The app's theme (and it changes with it, see below).
+      theme: terminalTheme(useThemeStore.getState().theme),
     });
 
     const fitAddon = new FitAddon();
@@ -1282,7 +1297,7 @@ export function SshTerminalPanel() {
     }
 
     updateTabStatus(tab.id, 'connecting');
-    term.writeln('\x1b[90mConnecting to host and initiating PTY shell stream...\x1b[0m');
+    term.writeln(`\x1b[90mConnecting to ${tab.user || 'root'}@${tab.host}…\x1b[0m`);
 
     // Key/agent options and the vault profile belong to the connection they
     // came from: only reuse them when this tab targets that same server.
@@ -1310,8 +1325,8 @@ export function SshTerminalPanel() {
     })
       .then(() => {
         updateTabStatus(tab.id, 'connected');
-        term.writeln('\r\n\x1b[1;36mFilePilot Stateful PTY Console Established\x1b[0m');
-        term.writeln('\x1b[90mConnected. Double-click tab header to rename. Type "exit" to close.\x1b[0m\r\n');
+        setTabNotes((n) => ({ ...n, [tab.id]: {} }));
+        term.writeln(`\x1b[90mConnected to ${tab.user || 'root'}@${tab.host}.\x1b[0m\r\n`);
 
         // Auto-align directory on connection and force shell profile and color aliases
         setTimeout(() => {
@@ -1402,7 +1417,8 @@ export function SshTerminalPanel() {
 
           const unlistenClosed = await listen<void>(`ssh-closed:${paneId}`, () => {
             updateTabStatus(tab.id, 'disconnected');
-            term.writeln('\r\n\x1b[31mSSH Connection closed.\x1b[0m');
+            setTabNotes((n) => ({ ...n, [tab.id]: { ended: true } }));
+            term.writeln('\r\n\x1b[90mThe session ended.\x1b[0m');
           });
 
           if (terminalsRef.current[paneId]) {
@@ -1450,9 +1466,16 @@ export function SshTerminalPanel() {
       })
       .catch((err: any) => {
         updateTabStatus(tab.id, 'disconnected');
-        term.writeln(`\r\n\x1b[31mSSH PTY Connection failed: ${err.toString()}\x1b[0m`);
+        setTabNotes((n) => ({ ...n, [tab.id]: { error: String(err) } }));
+        term.writeln(`\r\n\x1b[31mCould not connect: ${err.toString()}\x1b[0m`);
       });
   };
+
+  // The terminals take the app's light or dark colours.
+  useEffect(() => {
+    const theme = terminalTheme(appTheme);
+    for (const session of Object.values(terminalsRef.current)) session.term.options.theme = theme;
+  }, [appTheme]);
 
   // Central connection coordinator effect
   useEffect(() => {
@@ -1557,38 +1580,34 @@ export function SshTerminalPanel() {
   return (
     <div className="w-full h-full bg-surface-0 overflow-hidden flex flex-col relative text-[11px] text-text-primary select-none">
       
-      {/* Tabs Header bar */}
-      <div className="flex items-center justify-between px-3 bg-surface-1 border-b border-border/80 shrink-0 select-none">
-        
-        {/* Tab row */}
-        <div className="flex items-center gap-1.5 overflow-x-auto py-1.5 scrollbar-thin">
+      {/* Sessions, and what acts on the one in front */}
+      <div className="h-10 flex items-center gap-2 px-2 bg-surface-1 border-b border-border shrink-0 select-none">
+        <div role="tablist" aria-label="SSH sessions" className="flex items-center gap-1 min-w-0 overflow-x-auto scrollbar-none">
           {tabs.map((tab) => {
             const isActive = tab.id === activeTabId;
             const isEditing = editingTabId === tab.id;
-            
             return (
               <div
                 key={tab.id}
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
                 onClick={() => setActiveTabId(tab.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') setActiveTabId(tab.id);
+                }}
                 onDoubleClick={() => {
                   setEditingTabId(tab.id);
                   setEditTabValue(tab.name);
                 }}
-                className={`group relative flex items-center gap-2 px-3 py-1.5 rounded-lg border transition-all duration-150 cursor-pointer ${
+                title={`${tab.name} · double-click to rename`}
+                className={`group relative flex items-center gap-2 h-7 pl-2.5 pr-1 rounded-md cursor-pointer shrink-0 ${
                   isActive
-                    ? 'bg-surface-1 border-[#00b857]/45 text-[#00b857]'
-                    : 'bg-surface-0/60 border-border text-slate-400 hover:text-text-primary hover:bg-surface-1'
+                    ? 'bg-surface-2 text-text-primary shadow-[inset_0_-2px_0_var(--color-brand-500)]'
+                    : 'text-text-secondary hover:text-text-primary hover:bg-surface-hover'
                 }`}
               >
-                {/* Status dot */}
-                <span className={`h-1.5 w-1.5 rounded-full ${
-                  tab.connectionStatus === 'connected'
-                    ? 'bg-emerald-400 animate-pulse'
-                    : tab.connectionStatus === 'connecting'
-                    ? 'bg-amber-400 animate-pulse'
-                    : 'bg-red-400'
-                }`} />
-
+                <StatusDot status={tab.connectionStatus} />
                 {isEditing ? (
                   <input
                     type="text"
@@ -1600,169 +1619,85 @@ export function SshTerminalPanel() {
                       if (e.key === 'Escape') setEditingTabId(null);
                     }}
                     autoFocus
-                    className="bg-surface-1 border border-[#00b857] text-text-primary px-1 py-0.5 rounded text-[11px] w-20 focus:outline-none"
+                    aria-label="Session name"
+                    className="bg-surface-1 border border-brand-500 text-text-primary px-1 py-0.5 rounded text-[11.5px] w-28 focus:outline-none"
                   />
                 ) : (
-                  <span className="font-semibold max-w-[110px] truncate text-[11px]">{tab.name}</span>
+                  <span className="max-w-[160px] truncate text-[11.5px] font-medium">{tab.name}</span>
                 )}
-
-                {/* Close tab */}
-                <button aria-label="Close"
+                <button
                   type="button"
+                  aria-label={`Close ${tab.name}`}
+                  title="Close session"
                   onClick={(e) => {
                     e.stopPropagation();
                     handleCloseTab(tab.id);
                   }}
-                  className="p-0.5 rounded hover:bg-surface-hover text-slate-500 hover:text-white border-none bg-transparent cursor-pointer ml-1 opacity-60 group-hover:opacity-100 transition-opacity"
+                  className={`w-5 h-5 rounded inline-flex items-center justify-center border-none bg-transparent cursor-pointer text-text-muted hover:text-text-primary hover:bg-surface-hover ${
+                    isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                  }`}
                 >
-                  <X size={10} />
+                  <X size={11} />
                 </button>
               </div>
             );
           })}
-
-          <button
-            onClick={handleAddTab}
-            className="p-1.5 rounded-lg border border-dashed border-border hover:border-slate-500 text-slate-400 hover:text-white transition-all bg-transparent cursor-pointer flex items-center justify-center"
-            title="Open new SSH session tab"
-          >
-            <Plus size={12} />
-          </button>
+          <IconButton title="New SSH session" onClick={handleAddTab}>
+            <Plus size={14} />
+          </IconButton>
         </div>
 
-        {/* Console Controls */}
-        <div className="flex items-center gap-2.5">
-          {/* Sync Terminal -> Panel (Auto-Follow) */}
-          <label className="flex items-center gap-1.5 cursor-pointer select-none" title="Sync directory from SSH terminal to SFTP browser">
-            <input
-              type="checkbox"
-              checked={autoFollow}
-              onChange={(e) => setAutoFollow(e.target.checked)}
-              className="rounded border-border text-[#00b857] focus:ring-[#00b857]/30 bg-surface-0 h-3.5 w-3.5 cursor-pointer"
-            />
-            <span className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wide">Sync to Panel</span>
-          </label>
+        <div className="flex-1" />
 
-          {/* Sync SFTP -> Terminal */}
-          <label className="flex items-center gap-1.5 mr-2 cursor-pointer select-none" title="Sync directory from SFTP browser to SSH terminal">
-            <input
-              type="checkbox"
-              checked={syncSftpToSsh}
-              onChange={(e) => setSyncSftpToSsh(e.target.checked)}
-              className="rounded border-border text-[#00b857] focus:ring-[#00b857]/30 bg-surface-0 h-3.5 w-3.5 cursor-pointer"
+        <div className="flex items-center gap-0.5 shrink-0">
+          {/* The terminal and the file pane can follow each other's folder. */}
+          <div role="group" aria-label="Follow each other's folder" className="hidden md:flex items-center gap-0.5 p-0.5 rounded-md bg-surface-2 border border-border mr-1.5">
+            <FollowToggle
+              on={autoFollow}
+              onChange={setAutoFollow}
+              icon={<FolderSync size={12} />}
+              label="Files follow"
+              title="When you change folder in the terminal, the file pane goes there too"
             />
-            <span className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wide">Sync to SSH</span>
-          </label>
+            <FollowToggle
+              on={syncSftpToSsh}
+              onChange={setSyncSftpToSsh}
+              icon={<SquareTerminal size={12} />}
+              label="Terminal follows"
+              title="When you open a folder in the file pane, the terminal goes there too"
+            />
+          </div>
 
           {activeTab && activeTab.connectionStatus === 'connected' && remotePath && (
-            <button
-              onClick={handleSyncPath}
-              className="px-2 py-1 bg-[#00b857]/15 hover:bg-[#00b857]/25 text-[#00b857] hover:text-white border border-[#00b857]/30 transition-all font-bold text-[11px] uppercase rounded-lg cursor-pointer flex items-center gap-1"
-              title="Force sync terminal directory to match the active SFTP browser directory"
-            >
-              <RefreshCw size={9} />
-              <span>Sync Path</span>
-            </button>
+            <IconButton title="Go to the file pane's folder" onClick={handleSyncPath}>
+              <FolderInput size={14} />
+            </IconButton>
           )}
-
-          {lastConnectRequest && lastConnectRequest.protocol.toLowerCase() === 'sftp' && (
-            <button
-              onClick={handleAutoFill}
-              className="px-2 py-1 bg-[#00b857]/15 hover:bg-[#00b857]/25 text-[#00b857] hover:text-white border border-[#00b857]/30 transition-all font-bold text-[11px] uppercase rounded-lg cursor-pointer flex items-center gap-1"
-              title="Sync connection settings from active SFTP session"
-            >
-              <Plug size={9} />
-              <span>Sync SFTP</span>
-            </button>
-          )}
-
-          <button
-            onClick={() => setShowSettings(!showSettings)}
-            className={`p-1.5 rounded-lg border transition-all cursor-pointer flex items-center bg-transparent ${
-              showSettings 
-                ? 'border-[#00b857] text-[#00b857] hover:bg-[#00b857]/10' 
-                : 'border-border hover:border-border text-slate-400 hover:text-text-primary'
-            }`}
-            title="Configure connection"
-          >
-            <Sliders size={11} />
-          </button>
-
-          {activeTab && activeTab.connectionStatus === 'connected' && (
-            <button
-              onClick={() => exportTerminalLog(activeTabId!)}
-              className="p-1.5 rounded-lg border border-border hover:border-border text-slate-400 hover:text-white transition-all bg-transparent cursor-pointer flex items-center"
-              title="Download terminal scrollback log"
-            >
-              <Download size={11} />
-            </button>
-          )}
-
-          <button
-            onClick={() => setShowMacroPanel(!showMacroPanel)}
-            className={`p-1.5 rounded-lg border transition-all cursor-pointer flex items-center bg-transparent ${
-              showMacroPanel 
-                ? 'border-[#00b857] text-[#00b857] hover:bg-[#00b857]/10' 
-                : 'border-border hover:border-border text-slate-400 hover:text-text-primary'
-            }`}
-            title="Toggle Quick commands bar"
-          >
-            <Monitor size={11} />
-          </button>
-
-          <div className="h-3 w-px bg-surface-hover" />
-
-          <button
-            onClick={handleClear}
-            className="p-1.5 rounded-lg border border-border hover:border-border text-slate-400 hover:text-white transition-all bg-transparent cursor-pointer flex items-center"
-            title="Clear console log buffer"
-          >
-            <Trash2 size={11} />
-          </button>
 
           {activeTab && activeTab.connectionStatus === 'connected' && (
             <>
-              {/* Add Split Panel Button */}
-              <button
+              <IconButton
+                title={activeTab.panes && activeTab.panes.length >= 4 ? 'Four consoles side by side is the most' : 'Split: another console beside this one'}
+                disabled={!!activeTab.panes && activeTab.panes.length >= 4}
                 onClick={handleAddNewSplit}
-                disabled={activeTab.panes && activeTab.panes.length >= 4}
-                className="p-1.5 rounded-lg border border-border hover:border-slate-750 hover:bg-surface-hover/25 text-slate-400 hover:text-white transition-all bg-transparent disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 shrink-0"
-                title="Add new split console panel (Up to 4)"
               >
-                <Plus size={11} />
-                <span className="text-[11px] font-bold uppercase tracking-wider font-mono">Add Console</span>
-              </button>
-
+                <Columns2 size={14} />
+              </IconButton>
               {/* Layout Snap Selector (visible if splits count > 1) */}
               {activeTab.panes && activeTab.panes.length > 1 && (
                 <>
-                  <div className="h-3 w-px bg-surface-hover mx-1" />
-                  
                   <div className="relative">
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowSnapSelector(!showSnapSelector);
-                      }}
-                      className={`p-1.5 rounded-lg border transition-all cursor-pointer flex items-center bg-transparent gap-1 ${
-                        showSnapSelector
-                          ? 'border-[#00b857] text-[#00b857] hover:bg-[#00b857]/10 bg-[#00b857]/5'
-                          : 'border-border hover:border-border text-slate-400 hover:text-text-primary'
-                      }`}
-                      title="Select terminal snap layout template (Windows 11 snap style)"
-                    >
-                      <LayoutGrid size={11} />
-                      <span className="text-[11px] font-bold uppercase tracking-wider font-mono">Snap Layouts</span>
-                    </button>
+                    <IconButton title="Arrange the consoles" pressed={showSnapSelector} onClick={() => setShowSnapSelector(!showSnapSelector)}>
+                      <LayoutGrid size={14} />
+                    </IconButton>
 
                     {showSnapSelector && (
                       <div
-                        className="absolute top-8 right-0 z-50 bg-surface-1/95 border border-border rounded-lg shadow-[0_10px_45px_rgba(0,184,87,0.2)] p-3 w-64 backdrop-blur-md animate-scale-in"
+                        className="absolute top-9 right-0 z-50 bg-surface-1 border border-border rounded-lg shadow-xl p-3 w-64 motion-pop"
+                        style={{ ['--menu-origin' as string]: 'top right' }}
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-2.5 text-left border-b border-border/80 pb-1">
-                          Snap to Grid Templates:
-                        </span>
+                        <span className="block text-[11.5px] font-semibold text-text-primary mb-2.5 text-left">Arrange the consoles</span>
                         
                         <div className="grid grid-cols-2 gap-3.5">
                           {activeTab.panes.length === 2 && (
@@ -1993,89 +1928,150 @@ export function SshTerminalPanel() {
               )}
             </>
           )}
+
+          <IconButton title="Clear the screen" onClick={handleClear}>
+            <Eraser size={14} />
+          </IconButton>
+          {activeTab && activeTab.connectionStatus === 'connected' && (
+            <IconButton title="Save the session's output to a file" onClick={() => exportTerminalLog(activeTabId!)}>
+              <Download size={14} />
+            </IconButton>
+          )}
+          <div className="w-px h-4 bg-border mx-1" />
+          <IconButton title="Connection details" pressed={showSettings} onClick={() => setShowSettings(!showSettings)}>
+            <Sliders size={14} />
+          </IconButton>
+          <IconButton
+            title={showMacroPanel ? 'Hide commands and history' : 'Show commands and history'}
+            pressed={showMacroPanel}
+            onClick={() => setShowMacroPanel(!showMacroPanel)}
+          >
+            <PanelRight size={14} />
+          </IconButton>
         </div>
       </div>
 
-      {/* Settings Drawer */}
+      {/* Connection details of the session in front */}
       {showSettings && activeTab && (
-        <div className="bg-surface-1 border-b border-border px-4 py-3 shrink-0 flex items-center gap-4 flex-wrap animate-scale-in shadow-inner select-none">
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
-              <Globe size={10} className="text-slate-500" /> Host:
-            </span>
-            <input
-              type="text"
-              value={sshHost}
-              onChange={(e) => setSshHost(e.target.value)}
-              aria-label="Host"
-              className="w-40 px-2.5 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono transition-all"
-              placeholder="e.g. 192.168.1.1"
-            />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleApplySettings();
+          }}
+          className="bg-surface-1 border-b border-border px-3 py-2.5 shrink-0 flex items-end gap-3 flex-wrap animate-slide-down select-none"
+        >
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-text-secondary">Server</span>
+              <input type="text" value={sshHost} onChange={(e) => setSshHost(e.target.value)} placeholder="example.com" className="w-44 h-7 px-2 bg-surface-0 border border-border rounded-md text-[12px] text-text-primary focus:outline-none focus:border-brand-500 font-mono" />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-text-secondary">Port</span>
+              <input type="text" inputMode="numeric" value={sshPort} onChange={(e) => setSshPort(e.target.value)} className="w-14 text-center h-7 px-2 bg-surface-0 border border-border rounded-md text-[12px] text-text-primary focus:outline-none focus:border-brand-500 font-mono" />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-text-secondary">User</span>
+              <input type="text" value={sshUser} onChange={(e) => setSshUser(e.target.value)} className="w-28 h-7 px-2 bg-surface-0 border border-border rounded-md text-[12px] text-text-primary focus:outline-none focus:border-brand-500 font-mono" />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-text-secondary">Password</span>
+              <input type="password" value={sshPass} onChange={(e) => setSshPass(e.target.value)} placeholder="Key or agent if empty" className="w-40 h-7 px-2 bg-surface-0 border border-border rounded-md text-[12px] text-text-primary focus:outline-none focus:border-brand-500 font-mono" />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-text-secondary">Keep alive (seconds)</span>
+              <input type="number" min={0} value={keepaliveInterval} onChange={(e) => setKeepaliveInterval(Math.max(0, parseInt(e.target.value) || 0))} className="w-20 text-center h-7 px-2 bg-surface-0 border border-border rounded-md text-[12px] text-text-primary focus:outline-none focus:border-brand-500 font-mono" />
+            </label>
+          <div className="flex items-center gap-2 ml-auto">
+            {lastConnectRequest && lastConnectRequest.protocol.toLowerCase() === 'sftp' && (
+              <button
+                type="button"
+                onClick={handleAutoFill}
+                title="Fill in the server and login of the file pane"
+                className="h-7 px-2.5 rounded-md text-[11.5px] font-medium bg-transparent border border-border text-text-primary hover:bg-surface-hover cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <Plug size={12} /> Use the file pane's login
+              </button>
+            )}
+            <button
+              type="submit"
+              className="h-7 px-3 rounded-md text-[11.5px] font-semibold bg-brand-600 hover:bg-brand-500 text-white border-none cursor-pointer inline-flex items-center gap-1.5"
+            >
+              <RefreshCw size={12} /> Connect
+            </button>
           </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Port:</span>
-            <input
-              type="text"
-              value={sshPort}
-              onChange={(e) => setSshPort(e.target.value)}
-              aria-label="Port"
-              className="w-12 px-2 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono text-center transition-all"
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">User:</span>
-            <input
-              type="text"
-              value={sshUser}
-              onChange={(e) => setSshUser(e.target.value)}
-              aria-label="User"
-              className="w-24 px-2.5 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono transition-all"
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
-              <Key size={10} className="text-slate-500" /> Password:
-            </span>
-            <input
-              type="password"
-              value={sshPass}
-              onChange={(e) => setSshPass(e.target.value)}
-              placeholder="••••••••"
-              aria-label="Password"
-              className="w-32 px-2.5 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono transition-all"
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
-              <Zap size={10} className="text-slate-500" /> Keepalive (s):
-            </span>
-            <input
-              type="number"
-              value={keepaliveInterval}
-              onChange={(e) => setKeepaliveInterval(Math.max(0, parseInt(e.target.value) || 0))}
-              aria-label="Keepalive in seconds"
-              className="w-14 px-2 py-1 bg-surface-1 border border-border hover:border-slate-750 focus:border-[#00b857] rounded-lg text-[11px] text-text-primary focus:outline-none font-mono text-center transition-all"
-            />
-          </div>
-
-          <button
-            onClick={handleApplySettings}
-            className="px-3.5 py-1.5 bg-[#00b857] hover:bg-[#009b46] text-white text-[11px] font-bold rounded-lg cursor-pointer border-none shadow-sm transition-all flex items-center gap-1 ml-auto uppercase"
-          >
-            <RefreshCw size={10} />
-            <span>Apply & Connect</span>
-          </button>
-        </div>
+        </form>
       )}
 
       {/* Terminal Workspace + Macros panel layout */}
       <div id="ssh-terminal-workspace-container" className="flex-1 flex w-full h-full min-h-0 relative">
-        {/* Terminal screen */}
-        <div className="flex-1 min-w-0 h-full p-3 bg-[#050b14] relative">
+        {/* Terminal screen: the theme's terminal colour, edge to edge for one console */}
+        <div
+          className={`flex-1 min-w-0 h-full relative ${activeTab?.panes && activeTab.panes.length > 1 ? 'p-1.5' : ''}`}
+          style={{ background: terminalTheme(appTheme).background }}
+        >
+          {/* Not connected: what is going on, and the way to a shell. */}
+          {activeTab && activeTab.connectionStatus !== 'connected' && (() => {
+            const note = tabNotes[activeTab.id] ?? {};
+            const connecting = activeTab.connectionStatus === 'connecting';
+            const paneServer = lastConnectRequest && lastConnectRequest.protocol.toLowerCase() === 'sftp' ? lastConnectRequest : null;
+            const target = activeTab.host ? `${activeTab.user || 'root'}@${activeTab.host}` : '';
+            if (note.ended && !connecting) {
+              return (
+                <div role="status" className="absolute left-1/2 -translate-x-1/2 bottom-3 z-30 flex items-center gap-3 pl-3 pr-1.5 py-1.5 rounded-lg bg-surface-1 border border-border shadow-lg animate-fade-in">
+                  <Unplug size={13} className="text-text-muted" />
+                  <span className="text-[12px] text-text-primary">The session ended.</span>
+                  <button type="button" onClick={handleApplySettings} className="h-7 px-3 rounded-md text-[12px] font-semibold bg-brand-600 hover:bg-brand-500 text-white border-none cursor-pointer">
+                    Reconnect
+                  </button>
+                </div>
+              );
+            }
+            return (
+              <div role="status" className="absolute inset-0 z-30 flex items-center justify-center p-6 animate-fade-in" style={{ background: terminalTheme(appTheme).background }}>
+                <div className="flex flex-col items-center gap-2.5 text-center max-w-md">
+                  <div className="w-11 h-11 rounded-full flex items-center justify-center bg-brand-500/10 text-brand-500 mb-1">
+                    {connecting ? <Loader2 size={20} className="animate-spin" /> : note.error ? <Unplug size={20} /> : <SquareTerminal size={20} />}
+                  </div>
+                  <p className="text-[13px] font-semibold text-text-primary">
+                    {connecting
+                      ? `Connecting to ${target}…`
+                      : note.error
+                        ? `Could not connect to ${target}`
+                        : target
+                          ? `Not connected to ${target}`
+                          : 'A terminal on your server'}
+                  </p>
+                  <p className="text-[12px] text-text-muted break-words">
+                    {note.error
+                      ? note.error
+                      : connecting
+                        ? 'Signing in…'
+                        : target
+                          ? 'Connect to open a shell here.'
+                          : paneServer
+                            ? "Open a shell on the file pane's server, or enter another server's details."
+                            : "Enter a server's details to open a shell on it."}
+                  </p>
+                  {!connecting && (
+                    <div className="flex items-center gap-2 mt-1.5 flex-wrap justify-center">
+                      {target && (
+                        <button type="button" onClick={handleApplySettings} className="h-7 px-3 rounded-md text-[12px] font-semibold bg-brand-600 hover:bg-brand-500 text-white border-none cursor-pointer">
+                          {note.error ? 'Try again' : 'Connect'}
+                        </button>
+                      )}
+                      {paneServer && paneServer.host !== activeTab.host && (
+                        <button type="button" onClick={connectToPaneServer} className={target ? 'h-7 px-3 rounded-md text-[12px] font-medium bg-transparent border border-border text-text-primary hover:bg-surface-hover cursor-pointer' : 'h-7 px-3 rounded-md text-[12px] font-semibold bg-brand-600 hover:bg-brand-500 text-white border-none cursor-pointer'}>
+                          Connect to {paneServer.host}
+                        </button>
+                      )}
+                      <button type="button" onClick={() => setShowSettings(true)} className="h-7 px-3 rounded-md text-[12px] font-medium bg-transparent border border-border text-text-primary hover:bg-surface-hover cursor-pointer">
+                        Connection details
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
           {(() => {
             const activePanes = (activeTab && activeTab.panes) || (activeTabId ? [activeTabId] : []);
             const numPanes = activePanes.length;
@@ -2083,19 +2079,23 @@ export function SshTerminalPanel() {
             const renderPane = (paneId: string, _idx?: number) => {
               const isActivePane = activeTab && activeTab.activePaneId === paneId;
               const consoleIndex = activePanes.indexOf(paneId) + 1;
-              const paneTitle = `Console #${consoleIndex}`;
+              const paneTitle = `Console ${consoleIndex}`;
 
               return (
                 <div
                   key={paneId}
-                  className={`w-full h-full min-w-0 min-h-0 relative border transition-all duration-200 rounded overflow-hidden flex flex-col ${
-                    draggingPaneId === paneId
-                      ? 'opacity-40 border-border/50 scale-[0.98]'
-                      : dragOverPaneId === paneId
-                      ? 'border-[#00b857] border-dashed bg-[#00b857]/5 shadow-[0_0_20px_rgba(0,184,87,0.2)] scale-[1.01] z-20'
-                      : isActivePane
-                      ? 'border-[#00b857] shadow-[0_0_15px_rgba(0,184,87,0.12)]'
-                      : 'border-border/80 hover:border-border/60'
+                  className={`w-full h-full min-w-0 min-h-0 relative overflow-hidden flex flex-col ${
+                    numPanes === 1
+                      ? ''
+                      : `rounded-md border transition-[border-color,opacity,transform] duration-200 ${
+                          draggingPaneId === paneId
+                            ? 'opacity-40 border-border scale-[0.98]'
+                            : dragOverPaneId === paneId
+                              ? 'border-brand-500 border-dashed z-20'
+                              : isActivePane
+                                ? 'border-brand-500/70'
+                                : 'border-border hover:border-text-muted/40'
+                        }`
                   }`}
                   onClick={() => handlePaneFocus(paneId)}
                   onDragOver={(e) => {
@@ -2118,9 +2118,12 @@ export function SshTerminalPanel() {
                     handleTerminalDrop(paneId, e);
                   }}
                 >
+                  {/* With several consoles: a slim header to tell them apart and move them */}
+                  {numPanes > 1 && (
+                  <>
                   {/* Pane Header (Drag Handle + Title + Actions) */}
                   <div 
-                    className="h-7 px-2.5 bg-surface-0 border-b border-border/80 flex items-center justify-between select-none shrink-0"
+                    className="h-6 px-2 bg-surface-2 border-b border-border flex items-center justify-between select-none shrink-0"
                     onDragOver={(e) => e.preventDefault()}
                   >
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -2155,8 +2158,8 @@ export function SshTerminalPanel() {
                         <GripHorizontal size={12} />
                       </div>
                       
-                      <span className={`text-[11px] font-mono font-semibold truncate ${
-                        isActivePane ? 'text-[#00b857]' : 'text-slate-400'
+                      <span className={`text-[11px] font-medium truncate ${
+                        isActivePane ? 'text-text-primary' : 'text-text-muted'
                       }`}>
                         {paneTitle}
                       </span>
@@ -2196,11 +2199,13 @@ export function SshTerminalPanel() {
                       )}
                     </div>
                   </div>
-
+                  </>
+                  )}
                   <div className="flex-1 min-h-0 relative">
                     <div
                       ref={(el) => bindTerminalEl(paneId, el)}
-                      className="w-full h-full p-2 bg-[#050b14]"
+                      className="w-full h-full pl-2.5 pt-1.5"
+                      style={{ background: terminalTheme(appTheme).background }}
                     />
 
                     {/* Move drop target indicator overlay */}
@@ -2577,189 +2582,137 @@ export function SshTerminalPanel() {
           )}
         </div>
 
-        {/* Dynamic Resize Divider Drag-handle */}
+        {/* Drag to resize the side panel */}
         {showMacroPanel && (
-          <div 
-            className="w-[5px] h-full cursor-col-resize bg-surface-2 hover:bg-brand-500/40 active:bg-brand-500/55 transition-colors duration-100 shrink-0 flex items-center justify-center"
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize the commands panel"
+            className="w-[3px] h-full cursor-col-resize bg-border/60 hover:bg-brand-500/50 active:bg-brand-500/70 shrink-0"
             onMouseDown={handleResizeMouseDown}
           />
         )}
 
-        {/* Side Macro Commands & History panel */}
+        {/* Commands and history, to run in the session in front */}
         {showMacroPanel && (
-          <div 
-            style={{ width: sidebarWidth }}
-            className="border-l border-border/80 bg-surface-0 flex flex-col h-full shrink-0 select-none"
-          >
-            {/* Tab Selector Headers */}
-            <div className="flex border-b border-border/80">
-              <button
-                onClick={() => {
-                  setSidebarTab('macros');
-                }}
-                className={`flex-1 py-2 text-[11px] font-extrabold uppercase tracking-wider text-center cursor-pointer border-none bg-transparent transition-all ${
-                  sidebarTab === 'macros' 
-                    ? 'text-[#00b857] border-b-2 border-[#00b857] bg-surface-1' 
-                    : 'text-slate-500 hover:text-text-secondary'
-                }`}
-              >
-                Macros
-              </button>
-              <button
-                onClick={() => {
-                  setSidebarTab('history');
-                }}
-                className={`flex-1 py-2 text-[11px] font-extrabold uppercase tracking-wider text-center cursor-pointer border-none bg-transparent transition-all ${
-                  sidebarTab === 'history' 
-                    ? 'text-[#00b857] border-b-2 border-[#00b857] bg-surface-1' 
-                    : 'text-slate-500 hover:text-text-secondary'
-                }`}
-              >
-                History
-              </button>
+          <div style={{ width: sidebarWidth }} className="bg-surface-1 flex flex-col h-full shrink-0 select-none">
+            <div className="flex items-center gap-1.5 px-2 h-10 border-b border-border shrink-0">
+              <div role="tablist" aria-label="Commands panel" className="flex items-center gap-0.5 p-0.5 rounded-md bg-surface-2 border border-border flex-1">
+                {(['macros', 'history'] as const).map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={sidebarTab === id}
+                    onClick={() => setSidebarTab(id)}
+                    className={`flex-1 h-6 rounded text-[11.5px] font-medium border-none cursor-pointer ${
+                      sidebarTab === id ? 'bg-surface-1 text-text-primary shadow-sm' : 'bg-transparent text-text-muted hover:text-text-primary'
+                    }`}
+                  >
+                    {id === 'macros' ? 'Commands' : 'History'}
+                  </button>
+                ))}
+              </div>
+              {sidebarTab === 'macros' ? (
+                <IconButton title="New command (a workflow you can run here)" onClick={() => newTerminalWorkflow()}>
+                  <Plus size={14} />
+                </IconButton>
+              ) : (
+                <IconButton
+                  title="Clear the history"
+                  onClick={() => {
+                    setCommandHistory([]);
+                    localStorage.removeItem('filepilot_ssh_history');
+                  }}
+                >
+                  <Trash2 size={13} />
+                </IconButton>
+              )}
             </div>
 
-            {/* Panel Content */}
             {sidebarTab === 'macros' ? (
-              /* Run macros list view */
-              <div className="flex-1 flex flex-col min-h-0 bg-surface-0">
-                <div className="px-3.5 py-2.5 border-b border-border/80 text-[11px] font-extrabold uppercase text-slate-400 tracking-wider flex items-center justify-between">
-                  <span>Quick Macros</span>
-                  <button
-                    onClick={() => newTerminalWorkflow()}
-                    className="p-1 rounded hover:bg-surface-hover text-slate-500 hover:text-white border-none bg-transparent cursor-pointer flex items-center justify-center transition-all"
-                    title="New quick command (a workflow shown in the terminal)"
-                  >
-                    <Plus size={12} />
-                  </button>
-                </div>
-
-                <div className="flex-1 overflow-y-auto p-2 space-y-3.5 scrollbar-thin">
-                  {Array.from(new Set(macros.map((m) => m.category || 'Custom'))).map((cat) => {
-                    const list = macros.filter((m) => m.category === cat);
-                    if (list.length === 0) return null;
-                    return (
-                      <div key={cat} className="space-y-1.5">
-                        <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-widest pl-1">{cat}</span>
-                        <div className="flex flex-col gap-1">
-                          {list.map((m, idx) => (
-                            <button
-                              key={idx}
-                              onClick={() => setConfirmCommand(m.command)}
-                              onContextMenu={(e) => {
-                                e.preventDefault();
-                                setMacroContextMenu({
-                                  x: e.clientX,
-                                  y: e.clientY,
-                                  macro: m
-                                });
-                              }}
-                              className="w-full text-left px-2 py-1.5 bg-surface-1 hover:bg-[#00b857]/10 border border-border hover:border-[#00b857]/30 rounded-lg text-text-secondary hover:text-[#00b857] transition-all font-semibold text-[11px] truncate cursor-pointer flex items-center gap-1 group relative"
-                              title={`Click to run, right-click to edit/delete: ${m.command}`}
-                            >
-                              <Play size={7} className="text-slate-400 group-hover:text-[#00b857]" />
-                              <span className="truncate flex-1">{m.label}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+              <div className="flex-1 overflow-y-auto py-1 scrollbar-thin">
+                {Array.from(new Set(macros.map((m) => m.category || 'Custom'))).map((cat) => {
+                  const list = macros.filter((m) => (m.category || 'Custom') === cat);
+                  if (list.length === 0) return null;
+                  return (
+                    <div key={cat} className="mb-1.5">
+                      <div className="px-3 pt-2 pb-1 text-[10.5px] font-semibold text-text-muted">{cat}</div>
+                      {list.map((m, idx) => (
+                        <button
+                          key={m.id ?? `${cat}-${idx}`}
+                          type="button"
+                          onClick={() => setConfirmCommand(m.command)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setMacroContextMenu({ x: e.clientX, y: e.clientY, macro: m });
+                          }}
+                          title={`Run: ${m.command}\nRight-click to edit or delete`}
+                          className="group w-full text-left px-3 py-1.5 flex items-center gap-2 border-none bg-transparent hover:bg-surface-hover cursor-pointer"
+                        >
+                          <span className="flex-1 min-w-0">
+                            <span className="block text-[12px] text-text-primary truncate">{m.label}</span>
+                            <span className="block text-[10.5px] font-mono text-text-muted truncate">{m.command}</span>
+                          </span>
+                          <Play size={11} className="shrink-0 text-brand-500 opacity-0 group-hover:opacity-100" />
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })}
               </div>
             ) : (
-              /* History view */
-              <div className="flex-1 flex flex-col min-h-0 bg-surface-0">
-                <div className="px-3.5 py-2.5 border-b border-border/80 text-[11px] font-extrabold uppercase text-slate-400 tracking-wider flex items-center justify-between">
-                  <span>Command History</span>
-                  <button
-                    onClick={() => {
-                      setCommandHistory([]);
-                      localStorage.removeItem('filepilot_ssh_history');
-                    }}
-                    className="p-1 rounded hover:bg-surface-hover text-slate-500 hover:text-red-400 border-none bg-transparent cursor-pointer"
-                    title="Clear history"
-                  >
-                    <Trash2 size={11} />
-                  </button>
-                </div>
-
-                <div className="flex-1 overflow-y-auto p-2 space-y-2.5 scrollbar-thin">
-                  {/* Pinned Commands Section */}
-                  {pinnedCommands.length > 0 && (
-                    <div className="space-y-1">
-                      <span className="text-[11px] font-extrabold text-amber-500 uppercase tracking-widest pl-1 flex items-center gap-1">
-                        <Pin size={8} /> Pinned Commands
-                      </span>
-                      <div className="flex flex-col gap-1">
-                        {pinnedCommands.map((cmd, idx) => (
-                          <div key={`pinned-${idx}`} className="w-full bg-surface-1/60 border border-amber-900/35 hover:border-[#00b857]/30 rounded-lg text-text-secondary hover:text-[#00b857] transition-all font-mono text-[11px] truncate flex items-center justify-between group pl-2.5 pr-1.5 py-1">
-                            <button
-                              onClick={() => setConfirmCommand(cmd)}
-                              className="flex items-center gap-1.5 min-w-0 flex-1 truncate text-left border-none bg-transparent cursor-pointer text-text-secondary hover:text-[#00b857]"
-                              title={`Click to execute: ${cmd}`}
-                            >
-                              <Play size={7} className="text-amber-500 group-hover:text-[#00b857]" />
-                              <span className="truncate">{cmd}</span>
-                            </button>
-                            <button
-                              onClick={() => togglePinCommand(cmd)}
-                              className="p-0.5 rounded hover:bg-surface-hover text-amber-500 hover:text-amber-400 border-none bg-transparent cursor-pointer shrink-0 ml-1 opacity-80 group-hover:opacity-100 transition-opacity"
-                              title="Unpin Command"
-                            >
-                              <PinOff size={10} />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
+              <div className="flex-1 overflow-y-auto py-1 scrollbar-thin">
+                {pinnedCommands.length > 0 && (
+                  <div className="mb-1.5">
+                    <div className="px-3 pt-2 pb-1 text-[10.5px] font-semibold text-text-muted flex items-center gap-1">
+                      <Pin size={10} /> Pinned
                     </div>
-                  )}
-
-                  {/* Recent Commands Section */}
-                  <div className="space-y-1">
-                    <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-widest pl-1">
-                      Recent Commands
-                    </span>
-                    {commandHistory.length === 0 ? (
-                      <div className="text-center py-8 text-[11px] text-slate-500 italic">No typed history yet</div>
-                    ) : (
-                      <div className="flex flex-col gap-1">
-                        {commandHistory.map((item, idx) => {
-                          const isPinned = pinnedCommands.includes(item.command);
-                          return (
-                            <div
-                              key={idx}
-                              className="w-full bg-surface-1/50 hover:bg-[#00b857]/10 border border-border/50 hover:border-[#00b857]/30 rounded-lg text-text-secondary hover:text-[#00b857] transition-all font-mono text-[11px] truncate flex items-center justify-between group pl-2.5 pr-1.5 py-1"
-                            >
-                              <button
-                                onClick={() => setConfirmCommand(item.command)}
-                                className="flex items-center gap-1.5 min-w-0 flex-1 truncate text-left border-none bg-transparent cursor-pointer text-text-secondary hover:text-[#00b857]"
-                                title={`Click to execute: ${item.command}`}
-                              >
-                                <Play size={7} className="text-slate-400 group-hover:text-[#00b857]" />
-                                <span className="truncate">{item.command}</span>
-                              </button>
-                              <div className="flex items-center gap-1 shrink-0 ml-1">
-                                <span className="text-[11px] text-slate-500 font-sans group-hover:text-slate-400 pl-1 shrink-0">
-                                  {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                                </span>
-                                <button
-                                  onClick={() => togglePinCommand(item.command)}
-                                  className={`p-0.5 rounded hover:bg-slate-800 border-none bg-transparent cursor-pointer shrink-0 transition-opacity ${
-                                    isPinned ? 'text-amber-500 opacity-100' : 'text-slate-400 hover:text-amber-500 opacity-0 group-hover:opacity-100'
-                                  }`}
-                                  title={isPinned ? 'Unpin Command' : 'Pin Command'}
-                                >
-                                  {isPinned ? <PinOff size={10} /> : <Pin size={10} />}
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
+                    {pinnedCommands.map((cmd, idx) => (
+                      <div key={`pinned-${idx}`} className="group flex items-center gap-1 pl-3 pr-1.5 hover:bg-surface-hover">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmCommand(cmd)}
+                          title={`Run: ${cmd}`}
+                          className="flex-1 min-w-0 text-left py-1.5 border-none bg-transparent cursor-pointer text-[11.5px] font-mono text-text-primary truncate"
+                        >
+                          {cmd}
+                        </button>
+                        <IconButton title="Unpin" onClick={() => togglePinCommand(cmd)}>
+                          <PinOff size={12} />
+                        </IconButton>
                       </div>
-                    )}
+                    ))}
                   </div>
-                </div>
+                )}
+                <div className="px-3 pt-2 pb-1 text-[10.5px] font-semibold text-text-muted">Recent</div>
+                {commandHistory.length === 0 ? (
+                  <p className="px-3 py-6 text-center text-[11.5px] text-text-muted">Commands you type appear here.</p>
+                ) : (
+                  commandHistory.map((item, idx) => {
+                    const isPinned = pinnedCommands.includes(item.command);
+                    return (
+                      <div key={idx} className="group flex items-center gap-1 pl-3 pr-1.5 hover:bg-surface-hover">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmCommand(item.command)}
+                          title={`Run: ${item.command}`}
+                          className="flex-1 min-w-0 text-left py-1.5 border-none bg-transparent cursor-pointer text-[11.5px] font-mono text-text-primary truncate"
+                        >
+                          {item.command}
+                        </button>
+                        <span className="text-[10.5px] text-text-muted tabular-nums shrink-0 group-hover:hidden">
+                          {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                        <span className={isPinned ? '' : 'hidden group-hover:inline-flex'}>
+                          <IconButton title={isPinned ? 'Unpin' : 'Pin'} pressed={isPinned} onClick={() => togglePinCommand(item.command)}>
+                            {isPinned ? <PinOff size={12} /> : <Pin size={12} />}
+                          </IconButton>
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             )}
           </div>
@@ -2814,49 +2767,48 @@ export function SshTerminalPanel() {
         </div>
       )}
 
-      {/* Interactive Command Execution Confirmation Dialog */}
-      {confirmCommand && (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 select-none">
-          <div className="bg-surface-1 border border-border rounded-lg max-w-sm w-full p-4 shadow-2xl animate-scale-in">
-            <h4 className="text-[11px] font-black uppercase tracking-wider text-text-primary mb-2 flex items-center gap-1.5">
-              <Sliders size={13} className="text-[#00b857]" /> Confirm Command Execution
-            </h4>
-            
-            {/* Dangerous warning alert */}
-            {/(rm\s|rmdir\s|delete\s|remove\s|truncate\s|drop\s|wipe\s|dd\s|mkfs)/i.test(confirmCommand) && (
-              <div className="mb-3 p-2 bg-red-950/40 border border-red-900/60 rounded text-[11px] text-red-300 flex items-start gap-1.5 leading-normal">
-                <span className="font-bold shrink-0 text-red-400">⚠️ WARNING:</span>
-                <span>This command appears to contain destructive or file-removal statements. Execute with caution!</span>
+      {/* Run a command from the panel: shown first, with a warning when it deletes */}
+      {confirmCommand && (() => {
+        const destructive = /(rm\s|rmdir\s|delete\s|remove\s|truncate\s|drop\s|wipe\s|dd\s|mkfs)/i.test(confirmCommand);
+        const where = activeTab?.host ? `${activeTab.user || 'root'}@${activeTab.host}` : 'the server';
+        return (
+          <div role="dialog" aria-modal="true" aria-labelledby="ssh-run-title" className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setConfirmCommand(null)} />
+            <div className="relative bg-surface-1 border border-border rounded-xl max-w-md w-full p-4 shadow-2xl">
+              <h4 id="ssh-run-title" className="text-[13px] font-semibold text-text-primary mb-1">Run this command?</h4>
+              <p className="text-[12px] text-text-muted mb-3">In the terminal of {where}.</p>
+              <pre className="bg-surface-0 border border-border rounded-md px-3 py-2 mb-3 max-h-32 overflow-y-auto font-mono text-[12px] text-text-primary whitespace-pre-wrap break-all scrollbar-thin">{confirmCommand}</pre>
+              {destructive && (
+                <p className="mb-3 px-3 py-2 rounded-md bg-accent-red/10 border border-accent-red/30 text-[12px] text-accent-red">
+                  It deletes or overwrites things: check what it acts on first.
+                </p>
+              )}
+              <div className="flex gap-2 justify-end">
+                <button
+                  type="button"
+                  onClick={() => setConfirmCommand(null)}
+                  className="h-8 px-3 rounded-md text-[12px] font-medium bg-transparent border border-border text-text-primary hover:bg-surface-hover cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  autoFocus={!destructive}
+                  onClick={() => {
+                    runMacro(confirmCommand);
+                    setConfirmCommand(null);
+                  }}
+                  className={`h-8 px-3.5 rounded-md text-[12px] font-semibold text-white border-none cursor-pointer ${
+                    destructive ? 'bg-accent-red hover:opacity-90' : 'bg-brand-600 hover:bg-brand-500'
+                  }`}
+                >
+                  Run
+                </button>
               </div>
-            )}
-            
-            <p className="text-[11px] text-slate-450 mb-2 leading-relaxed">Are you sure you want to run this command on the remote server?</p>
-            
-            {/* Command box */}
-            <div className="bg-surface-0 border border-border/85 rounded p-2.5 mb-4 max-h-24 overflow-y-auto font-mono text-[11px] text-text-primary whitespace-pre-wrap break-all border-l-2 border-l-[#00b857] scrollbar-thin">
-              {confirmCommand}
-            </div>
-            
-            <div className="flex gap-2 justify-end">
-              <button
-                onClick={() => setConfirmCommand(null)}
-                className="px-3 py-1.5 bg-surface-0 hover:bg-surface-hover text-slate-400 hover:text-text-primary text-[11px] font-bold rounded-lg cursor-pointer border border-border/80 uppercase transition-all"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  runMacro(confirmCommand);
-                  setConfirmCommand(null);
-                }}
-                className="px-3.5 py-1.5 bg-[#00b857] hover:bg-[#009b46] text-white text-[11px] font-bold rounded-lg cursor-pointer border-none uppercase shadow-sm transition-all"
-              >
-                Execute
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

@@ -32,6 +32,10 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
         listeners.set(args.event, (listeners.get(args.event) ?? []).filter((id) => id !== args.eventId));
         return null;
       }
+      // window.__mockSshFail = 'reason': SSH sessions fail to start (screenshots of that state).
+      if (cmd === 'start_ssh_pty_session' && (window as any).__mockSshFail) {
+        throw (window as any).__mockSshFail;
+      }
       if (cmd === 'window_frame') {
         return { custom: true, outline: true };
       }
