@@ -13,29 +13,18 @@ import { ChevronRight } from 'lucide-react';
  * which turns these small squares and buttons into circles and pills.
  */
 
-/** A soft green under the item the mouse or keyboard is on, not a solid bar. */
+/*
+ * Everything is grey: only the Download and Packed buttons have colour.
+ */
+
+/** A grey tint under the item the mouse or keyboard is on. */
 const ROW =
-  'group flex items-center gap-2.5 w-full h-7 pl-1 pr-2 rounded-[6px] text-left border-none bg-transparent cursor-pointer text-text-primary transition-colors hover:bg-brand-500/10 focus-visible:bg-brand-500/10 aria-expanded:bg-brand-500/10 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
+  'group flex items-center gap-2.5 w-full h-7 px-2 rounded-[6px] text-left border-none bg-transparent cursor-pointer text-text-primary transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover aria-expanded:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
 
-/** Icon colours: one per kind of action, so the groups read at a glance. */
-export type Tone = 'sky' | 'violet' | 'amber' | 'teal' | 'pink' | 'red' | 'slate';
-const TONES: Record<Tone, string> = {
-  sky: 'text-sky-600 dark:text-sky-400 bg-sky-500/10 group-hover:bg-sky-500/20',
-  violet: 'text-violet-600 dark:text-violet-400 bg-violet-500/10 group-hover:bg-violet-500/20',
-  amber: 'text-amber-600 dark:text-amber-400 bg-amber-500/10 group-hover:bg-amber-500/20',
-  teal: 'text-teal-600 dark:text-teal-400 bg-teal-500/10 group-hover:bg-teal-500/20',
-  pink: 'text-pink-600 dark:text-pink-400 bg-pink-500/10 group-hover:bg-pink-500/20',
-  red: 'text-red-600 dark:text-red-400 bg-red-500/10 group-hover:bg-red-500/20',
-  slate: 'text-slate-600 dark:text-slate-300 bg-slate-500/10 group-hover:bg-slate-500/20',
-};
-
-/** The icon on a small tinted square. */
-function Chip({ tone, size, children }: { tone: Tone; size: 'row' | 'tile'; children: ReactNode }) {
+/** An icon in grey, darker when its item is under the mouse. */
+function Glyph({ children }: { children: ReactNode }) {
   return (
-    <span
-      className={`shrink-0 flex items-center justify-center transition-colors ${TONES[tone]} ${size === 'row' ? 'w-5 h-5 rounded-[5px]' : 'w-7 h-7 rounded-[7px]'}`}
-      aria-hidden
-    >
+    <span className="w-4 shrink-0 flex items-center justify-center text-text-muted group-hover:text-text-primary transition-colors" aria-hidden>
       {children}
     </span>
   );
@@ -43,7 +32,6 @@ function Chip({ tone, size, children }: { tone: Tone; size: 'row' | 'tile'; chil
 
 type RowProps = {
   icon: ReactNode;
-  tone?: Tone;
   label: string;
   /** Shown on hover: what it does. */
   hint?: string;
@@ -52,12 +40,10 @@ type RowProps = {
 };
 
 /** One line in the menu. */
-export function MenuRow({ icon, tone = 'slate', label, hint, onSelect, disabled }: RowProps) {
+export function MenuRow({ icon, label, hint, onSelect, disabled }: RowProps) {
   return (
     <button role="menuitem" type="button" title={hint} disabled={disabled} onClick={onSelect} className={ROW}>
-      <Chip tone={tone} size="row">
-        {icon}
-      </Chip>
+      <Glyph>{icon}</Glyph>
       <span className="flex-1 truncate">{label}</span>
     </button>
   );
@@ -99,13 +85,11 @@ export function PrimaryAction({
 /** A small button with an icon over a short word: Rename, Copy path, Delete. */
 export function IconAction({
   icon,
-  tone = 'slate',
   label,
   name,
   onSelect,
 }: {
   icon: ReactNode;
-  tone?: Tone;
   /** The short word under the icon. */
   label: string;
   /** The full name, for screen readers and the tooltip. */
@@ -120,19 +104,12 @@ export function IconAction({
       title={name}
       onClick={onSelect}
       // A bordered button, so it doesn't look like a loose icon.
-      className={`group flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-[54px] rounded-[8px] border cursor-pointer transition-colors shadow-[0_1px_1px_rgba(0,30,43,0.04)] ${
-        tone === 'red'
-          ? 'border-red-500/30 bg-red-500/[0.04] hover:bg-red-500/10 hover:border-red-500/50 focus-visible:bg-red-500/10'
-          : 'border-border bg-surface-2/60 hover:bg-surface-hover hover:border-border-hover focus-visible:bg-surface-hover'
-      }`}
+      className="group flex-1 min-w-0 flex flex-col items-center justify-center gap-1.5 h-[50px] rounded-[8px] border border-border bg-surface-2/60 cursor-pointer transition-colors shadow-[0_1px_1px_rgba(0,30,43,0.04)] text-text-secondary hover:bg-surface-hover hover:border-border-hover hover:text-text-primary focus-visible:bg-surface-hover"
     >
-      <Chip tone={tone} size="tile">
+      <span className="flex" aria-hidden>
         {icon}
-      </Chip>
-      <span
-        className={`text-[10px] leading-none truncate max-w-full px-0.5 ${tone === 'red' ? 'text-red-600 dark:text-red-400' : 'text-text-secondary group-hover:text-text-primary'}`}
-        aria-hidden
-      >
+      </span>
+      <span className="text-[10px] leading-none truncate max-w-full px-0.5" aria-hidden>
         {label}
       </span>
     </button>
@@ -145,13 +122,11 @@ export function IconAction({
  */
 export function Submenu({
   icon,
-  tone = 'slate',
   label,
   hint,
   children,
 }: {
   icon: ReactNode;
-  tone?: Tone;
   label: string;
   hint?: string;
   children: ReactNode;
@@ -216,9 +191,7 @@ export function Submenu({
         }}
         className={ROW}
       >
-        <Chip tone={tone} size="row">
-          {icon}
-        </Chip>
+        <Glyph>{icon}</Glyph>
         <span className="flex-1 truncate">{label}</span>
         <ChevronRight size={12} className="shrink-0 text-text-muted group-hover:text-text-primary" aria-hidden />
       </button>
