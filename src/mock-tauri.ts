@@ -87,7 +87,13 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
       if (cmd === 'load_plugin_script' && args?.pluginId === 'local.word-tools') {
         return starterFiles('Word tools')['index.js'];
       }
+      if (cmd === 'read_file_content') {
+        return 'User-agent: *'+'\n'+'Disallow: /wp-admin/'+'\n'+'Allow: /wp-admin/admin-ajax.php'+'\n\n'+'Sitemap: https://shop.example.com/sitemap.xml'+'\n';
+      }
       if (cmd === 'read_file_binary') {
+        if (String(args?.path ?? '').endsWith('.svg')) {
+          return btoa('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><rect x="40" y="30" width="110" height="90" rx="14" fill="#0b2a36"/><path d="M70 95 140 55 112 112 100 92z" fill="#22c55e"/><text x="40" y="165" font-family="sans-serif" font-size="34" font-weight="700" fill="#0b2a36">File<tspan fill="#22c55e">Pilot</tspan></text></svg>');
+        }
         return btoa(String(args?.path ?? '').endsWith('.csv') ? 'name,size,changed\nindex.html,1204,today\nlogo.png,5521,yesterday' : 'Hello from FilePilot.\nA second line here.');
       }
       if (cmd === 'load_plugin_script') {
@@ -236,6 +242,7 @@ FilePilotAPI.registerPanel("vault-stats", {
             e('.env.production.local.backup-2026-12-01', 'file', 412, 19, '-rw-------'),
             e('1783230188877_3474ca791f45-web-optimised-hero-banner-final-v2.webp', 'file', 23800, 3, '-rw-r--r--'),
             e('index.php', 'file', 405, 2, '-rw-r--r--'),
+            e('logo-transparent.svg', 'file', 1840, 4, '-rw-r--r--'),
             e('error_log', 'file', 48_219_330, 0, '-rw-r--r--'),
             e('backup-full-site-2026-12-19.tar.gz', 'file', 2_843_000_000, 1, '-rw-r--r--'),
             e('robots.txt', 'file', 68, 90, '-rw-r--r--'),

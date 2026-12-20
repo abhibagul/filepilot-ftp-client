@@ -1,5 +1,11 @@
-import { X, FileText, Image as ImageIcon } from 'lucide-react';
+/**
+ * A file shown large: an image to fit the window (click for its actual
+ * size), or the start of a text file. Escape closes it.
+ */
+import { useEffect, useState } from 'react';
+import { Check, Copy, FileText, Image as ImageIcon, Maximize, Minimize, X } from 'lucide-react';
 import { formatBytes } from '../../lib/formatters';
+import { kindLabel } from './propertiesView';
 
 interface FilePreviewModalProps {
   isOpen: boolean;
@@ -9,68 +15,115 @@ interface FilePreviewModalProps {
   size?: number;
   contentType: 'image' | 'text' | 'unknown';
   content: string;
+  /** An image's size in pixels, when known. */
+  dimensions?: { width: number; height: number } | null;
+  /** The text shown is only the start of the file. */
+  truncated?: boolean;
 }
 
-export function FilePreviewModal({
-  isOpen,
-  onClose,
-  name,
-  path,
-  size,
-  contentType,
-  content,
-}: FilePreviewModalProps) {
+/** Light and dark squares: what is transparent in an image shows as such. */
+export const CHECKERBOARD = {
+  backgroundColor: '#ffffff',
+  backgroundImage:
+    'linear-gradient(45deg, #e8ecec 25%, transparent 25%), linear-gradient(-45deg, #e8ecec 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e8ecec 75%), linear-gradient(-45deg, transparent 75%, #e8ecec 75%)',
+  backgroundSize: '16px 16px',
+  backgroundPosition: '0 0, 0 8px, 8px -8px, -8px 0',
+};
+
+const toolButton =
+  'h-8 px-2.5 rounded-[7px] border border-white/15 bg-white/5 hover:bg-white/10 text-white/85 hover:text-white text-[12px] font-semibold cursor-pointer inline-flex items-center gap-1.5 transition-colors';
+
+export function FilePreviewModal({ isOpen, onClose, name, path, size, contentType, content, dimensions, truncated }: FilePreviewModalProps) {
+  const [actualSize, setActualSize] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setActualSize(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
+  const facts = [kindLabel(name, 'file'), size !== undefined ? formatBytes(size) : null, dimensions ? `${dimensions.width} × ${dimensions.height} px` : null]
+    .filter(Boolean)
+    .join(' · ');
+
+  const copyPath = () => {
+    void navigator.clipboard.writeText(path);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] flex flex-col bg-black/90 backdrop-blur-md text-text-primary p-4 animate-fade-in select-text text-xs">
-      
-      {/* Lightbox Header */}
-      <div className="flex items-center justify-between border-b border-border pb-3 mb-4 shrink-0">
-        <div className="flex items-center gap-2 text-left">
-          <div className="p-1.5 rounded bg-white/5 text-brand-400">
-            {contentType === 'image' ? <ImageIcon size={16} /> : <FileText size={16} />}
-          </div>
-          <div>
-            <h3 className="font-bold text-sm text-white select-all">{name}</h3>
-            <p className="text-[11px] text-white/50 select-all mt-0.5">{path} {size !== undefined && `• ${formatBytes(size)}`}</p>
-          </div>
+    <div role="dialog" aria-modal="true" aria-label={`Preview of ${name}`} className="fixed inset-0 z-[100] flex flex-col bg-[#05090c]/95 backdrop-blur-md animate-fade-in text-left">
+      {/* What it is, and what you can do */}
+      <div className="flex items-center gap-3 px-5 py-3 border-b border-white/10 shrink-0">
+        <div className="w-9 h-9 rounded-[9px] bg-white/5 border border-white/10 text-white/70 shrink-0 flex items-center justify-center" aria-hidden>
+          {contentType === 'image' ? <ImageIcon size={17} /> : <FileText size={17} />}
         </div>
-        
-        <div className="flex items-center gap-3">
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-full bg-white/5 hover:bg-white/10 text-white/70 hover:text-white transition-all border-none cursor-pointer"
-            title="Close Lightbox"
-          >
-            <X size={16} />
+        <div className="flex-1 min-w-0">
+          <h3 className="m-0 text-[13.5px] font-bold text-white truncate" title={name}>
+            {name}
+          </h3>
+          <p className="m-0 mt-0.5 text-[12px] text-white/55 truncate" title={path}>
+            {facts}
+          </p>
+        </div>
+        {contentType === 'image' && (
+          <button type="button" onClick={() => setActualSize((v) => !v)} className={toolButton} title={actualSize ? 'Fit the window' : 'Show at actual size'}>
+            {actualSize ? <Minimize size={13} /> : <Maximize size={13} />}
+            {actualSize ? 'Fit' : 'Actual size'}
           </button>
-        </div>
+        )}
+        <button type="button" onClick={copyPath} className={toolButton} title={path}>
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+          {copied ? 'Copied' : 'Copy path'}
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close the preview"
+          title="Close (Esc)"
+          className="w-8 h-8 rounded-[7px] border border-white/15 bg-white/5 hover:bg-white/10 text-white/85 hover:text-white cursor-pointer flex items-center justify-center"
+        >
+          <X size={15} />
+        </button>
       </div>
 
-      {/* Main Lightbox Body (Responsive Centered Container) */}
-      <div className="flex-1 min-h-0 flex items-center justify-center p-2">
+      {/* The file */}
+      <div className={`flex-1 min-h-0 p-6 ${actualSize ? 'overflow-auto' : 'flex items-center justify-center overflow-hidden'}`} onClick={(e) => e.target === e.currentTarget && onClose()}>
         {contentType === 'image' ? (
-          <div className="relative max-w-full max-h-[80vh] flex items-center justify-center bg-white/[0.02] p-2 rounded-lg border border-border shadow-2xl">
-            <img
-              src={content}
-              alt={name}
-              className="max-w-full max-h-[75vh] object-contain rounded select-none pointer-events-none"
-            />
-          </div>
+          <img
+            src={content}
+            alt={name}
+            onClick={() => setActualSize((v) => !v)}
+            style={CHECKERBOARD}
+            className={`rounded-[6px] shadow-2xl select-none ${actualSize ? 'max-w-none m-auto cursor-zoom-out' : 'max-w-full max-h-full object-contain cursor-zoom-in'}`}
+          />
         ) : contentType === 'text' ? (
-          <div className="w-full h-full max-w-5xl bg-surface-2 border border-border rounded-lg overflow-hidden flex flex-col text-left">
-            <div className="px-3 py-1.5 bg-surface-3 border-b border-border text-[11px] font-bold text-text-muted uppercase tracking-wider shrink-0 select-none">
-              Source File Content
-            </div>
-            <pre className="flex-1 overflow-auto p-4 m-0 font-mono text-[11px] text-text-primary leading-relaxed whitespace-pre-wrap select-text selection:bg-brand-500/30">
+          <div className="w-full max-w-5xl max-h-full mx-auto bg-surface-1 border border-border rounded-[10px] overflow-hidden flex flex-col">
+            {truncated && (
+              <div className="px-4 py-2 bg-surface-2 border-b border-border text-[11.5px] text-text-secondary shrink-0">
+                The start of the file (10,000 characters). Open it in the editor to see all of it.
+              </div>
+            )}
+            <pre className="min-h-0 overflow-auto p-4 m-0 font-mono text-[12px] text-text-primary leading-relaxed whitespace-pre-wrap select-text">
               {content}
             </pre>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-2 text-white/40 select-none">
-            <FileText size={48} />
-            <span>No visual preview available for this format.</span>
+          <div className="flex flex-col items-center gap-2 text-white/50 select-none">
+            <FileText size={40} />
+            <span className="text-[12.5px]">No preview for this kind of file.</span>
           </div>
         )}
       </div>

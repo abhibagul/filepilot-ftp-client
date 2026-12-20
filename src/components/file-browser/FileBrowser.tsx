@@ -288,7 +288,9 @@ export function FileBrowser({
           disabled={!selectedEntry}
           className={`p-1 rounded hover:bg-surface-3 transition-colors duration-100 shrink-0 border-none bg-transparent cursor-pointer mr-1
                      ${showPreview && selectedEntry ? 'text-brand-400 bg-brand-600/10' : 'text-text-muted hover:text-text-primary disabled:opacity-30 disabled:pointer-events-none'}`}
-          title="Toggle File Preview"
+          title="Preview (Ctrl+Alt+P)"
+          aria-label="Preview"
+          aria-pressed={showPreview && !!selectedEntry}
         >
           <Eye size={12} />
         </button>
