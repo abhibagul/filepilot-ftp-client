@@ -818,7 +818,7 @@ export function FileRow({
           role="menu"
           aria-label={`Actions for ${menuTargetLabel}`}
           onContextMenu={(e) => e.preventDefault()}
-          className="file-menu fixed z-50 w-[256px] p-1.5 bg-surface-1/95 backdrop-blur-md border border-border shadow-2xl ring-1 ring-black/5 rounded-xl text-xs"
+          className="file-menu fixed z-50 w-[256px] p-1.5 bg-surface-1/95 backdrop-blur-md border border-border shadow-2xl ring-1 ring-black/5 rounded-[10px] text-xs"
           style={{ top: menuAt.top, left: menuAt.left }}
         >
           <div className="flex items-center gap-1.5 px-1.5 pt-0.5 pb-2 text-[11px] font-medium text-text-secondary min-w-0" aria-hidden>

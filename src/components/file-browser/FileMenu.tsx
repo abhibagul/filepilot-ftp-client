@@ -8,9 +8,14 @@ import { ChevronRight } from 'lucide-react';
  * letters of useMenuKeys reach all of them.
  */
 
+/*
+ * Corners are in px: the theme makes rounded-md 12px and rounded-lg 16px,
+ * which turns these small squares and buttons into circles and pills.
+ */
+
 /** A soft green under the item the mouse or keyboard is on, not a solid bar. */
 const ROW =
-  'group flex items-center gap-2.5 w-full h-7 pl-1 pr-2 rounded-md text-left border-none bg-transparent cursor-pointer text-text-primary transition-colors hover:bg-brand-500/10 focus-visible:bg-brand-500/10 aria-expanded:bg-brand-500/10 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
+  'group flex items-center gap-2.5 w-full h-7 pl-1 pr-2 rounded-[6px] text-left border-none bg-transparent cursor-pointer text-text-primary transition-colors hover:bg-brand-500/10 focus-visible:bg-brand-500/10 aria-expanded:bg-brand-500/10 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
 
 /** Icon colours: one per kind of action, so the groups read at a glance. */
 export type Tone = 'sky' | 'violet' | 'amber' | 'teal' | 'pink' | 'red' | 'slate';
@@ -28,7 +33,7 @@ const TONES: Record<Tone, string> = {
 function Chip({ tone, size, children }: { tone: Tone; size: 'row' | 'tile'; children: ReactNode }) {
   return (
     <span
-      className={`shrink-0 flex items-center justify-center rounded-md transition-colors ${TONES[tone]} ${size === 'row' ? 'w-5 h-5' : 'w-7 h-7 rounded-lg'}`}
+      className={`shrink-0 flex items-center justify-center transition-colors ${TONES[tone]} ${size === 'row' ? 'w-5 h-5 rounded-[5px]' : 'w-7 h-7 rounded-[7px]'}`}
       aria-hidden
     >
       {children}
@@ -77,7 +82,7 @@ export function PrimaryAction({
       type="button"
       title={hint}
       onClick={onSelect}
-      className={`flex-1 min-w-0 flex items-center justify-center gap-1.5 h-8 px-2 rounded-lg cursor-pointer font-semibold transition-colors ${
+      className={`flex-1 min-w-0 flex items-center justify-center gap-1.5 h-8 px-2 rounded-[7px] cursor-pointer font-semibold transition-colors ${
         strong
           ? 'bg-brand-500 text-[#04131b] border border-brand-500 shadow-sm shadow-brand-500/30 hover:brightness-110'
           : 'bg-brand-500/10 text-brand-600 dark:text-brand-300 border border-brand-500/30 hover:bg-brand-500/20 hover:border-brand-500/50'
@@ -114,7 +119,7 @@ export function IconAction({
       aria-label={name}
       title={name}
       onClick={onSelect}
-      className={`group flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-[52px] rounded-lg border-none bg-transparent cursor-pointer transition-colors ${
+      className={`group flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-[52px] rounded-[8px] border-none bg-transparent cursor-pointer transition-colors ${
         tone === 'red' ? 'hover:bg-red-500/10 focus-visible:bg-red-500/10' : 'hover:bg-surface-hover focus-visible:bg-surface-hover'
       }`}
     >
@@ -227,7 +232,7 @@ export function Submenu({
               trigger.current?.focus();
             }
           }}
-          className={`absolute z-10 -top-1.5 min-w-[190px] max-w-[260px] p-1.5 bg-surface-1 border border-border rounded-xl shadow-2xl ring-1 ring-black/5 ${
+          className={`absolute z-10 -top-1.5 min-w-[190px] max-w-[260px] p-1.5 bg-surface-1 border border-border rounded-[10px] shadow-2xl ring-1 ring-black/5 ${
             side === 'right' ? 'left-full ml-1.5' : 'right-full mr-1.5'
           }`}
           style={{ marginTop: shift }}

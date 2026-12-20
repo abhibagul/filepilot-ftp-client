@@ -274,7 +274,8 @@ body {
 /* The file menu shows the keyboard's item with a soft tint and a thin ring. */
 .file-menu [role='menuitem']:focus-visible {
   outline-width: 1.5px;
-  border-radius: 6px;
+  /* Keep each item's own corners (the rule above sets 4px). */
+  border-radius: revert-layer;
 }
 
 /* A file list shows its keyboard cursor on a row, the list itself has no ring. */
