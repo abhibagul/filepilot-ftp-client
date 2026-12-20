@@ -5,7 +5,7 @@ import type { RemoteEntry } from '../../types/file';
 import { FileRow } from './FileRow';
 import { BatchRenameModal } from './BatchRenameModal';
 import { PropertiesModal } from './PropertiesModal';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { getDefaultLocalPath, useFileSystemStore } from '../../stores/fileSystemStore';
 import { protocolLabel, useConnectionStore } from '../../stores/connectionStore';
 import { useToastStore } from '../../stores/toastStore';
 import { captureDrop, isOsFileDrag, stageDrop } from '../../lib/osDrop';
@@ -778,7 +778,30 @@ export function FileList({
             <FolderOpen size={20} className="text-accent-red" />
           </div>
           <p className="text-xs text-text-primary font-medium">Error loading directory</p>
-          <p className="text-[11px] text-text-muted">{error}</p>
+          <p className="text-[11px] text-text-muted break-words">{error}</p>
+          {/* A way on: the folder may be gone, renamed or closed to this login. */}
+          <div className="flex items-center gap-2 mt-2">
+            <button
+              type="button"
+              onClick={() => void handleRefresh()}
+              className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-surface-2 border border-border text-text-primary hover:bg-surface-3 cursor-pointer"
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const fs = useFileSystemStore.getState();
+                const conn = pane === 'local' ? leftConnectionId : activeConnection?.connection_id;
+                if (pane === 'local' && !conn) void fs.navigateLocal(getDefaultLocalPath());
+                else if (pane === 'local' && conn) void fs.navigateLocal('.');
+                else if (conn) void fs.navigateRemote(conn, '.');
+              }}
+              className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-surface-2 border border-border text-text-primary hover:bg-surface-3 cursor-pointer"
+            >
+              {pane === 'local' && !leftConnectionId ? 'Go to my home folder' : 'Go to the login folder'}
+            </button>
+          </div>
         </div>
       </div>
     );
