@@ -69,3 +69,24 @@ describe('back and forward', () => {
     expect(canGo('t1', 'local')).toEqual({ back: false, forward: false });
   });
 });
+
+import { goUp, parentOf } from './folderHistory';
+
+describe('one folder up', () => {
+  it('goes to the folder above, and not above the top', async () => {
+    const navigateLocal = vi.fn(async (p: string) => useFileSystemStore.setState({ localPath: p }));
+    useFileSystemStore.setState({
+      tabs: [{ id: 't1', type: 'file-browser', connectionId: null } as never],
+      activeTabId: 't1',
+      leftConnectionId: null,
+      localPath: '/home/me/site',
+      navigateLocal: navigateLocal as never,
+    });
+    expect(parentOf('local')).toBe('/home/me');
+    expect(await goUp('local')).toBe(true);
+    expect(navigateLocal).toHaveBeenCalledWith('/home/me');
+    useFileSystemStore.setState({ localPath: '/' });
+    expect(parentOf('local')).toBeNull();
+    expect(await goUp('local')).toBe(false);
+  });
+});

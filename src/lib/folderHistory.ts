@@ -5,7 +5,7 @@
  */
 import { dialogOpen } from './shortcuts';
 import { create } from 'zustand';
-import { useFileSystemStore } from '../stores/fileSystemStore';
+import { getParentPath, useFileSystemStore } from '../stores/fileSystemStore';
 
 export type Pane = 'local' | 'remote';
 
@@ -83,6 +83,30 @@ async function go(pane: Pane, direction: 'back' | 'forward'): Promise<boolean> {
 export const goBack = (pane: Pane) => go(pane, 'back');
 export const goForward = (pane: Pane) => go(pane, 'forward');
 
+/** The folder above the pane's one, or null at the top (a drive, "/", a share). */
+export function parentOf(pane: Pane): string | null {
+  const fs = useFileSystemStore.getState();
+  const path = pane === 'local' ? fs.localPath : fs.remotePath;
+  if (!path || path === '.' || path === 'PARENT_DIR') return null;
+  const local = pane === 'local' && !fs.leftConnectionId;
+  const up = getParentPath(path, local);
+  const norm = (p: string) => p.replace(/[/\\]+$/, '').toLowerCase();
+  return up && norm(up) !== norm(path) ? up : null;
+}
+
+/** One folder up in the pane (Alt+↑, like Explorer). False at the top. */
+export async function goUp(pane: Pane): Promise<boolean> {
+  const fs = useFileSystemStore.getState();
+  const tab = fs.tabs.find((t) => t.id === fs.activeTabId);
+  if (!tab || (tab.type && tab.type !== 'file-browser')) return false;
+  const up = parentOf(pane);
+  if (!up) return false;
+  if (pane === 'local') await fs.navigateLocal(up);
+  else if (tab.connectionId) await fs.navigateRemote(tab.connectionId, up);
+  else return false;
+  return true;
+}
+
 /** The pane an element is in (its data-pane), else the active one. */
 function paneOf(el: Element | null): Pane {
   const p = el?.closest?.('[data-pane]')?.getAttribute('data-pane');
@@ -93,15 +117,16 @@ const typing = (el: Element | null) =>
   !!el && ((el as HTMLElement).isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || !!el.closest('.monaco-editor, .xterm'));
 
 /**
- * Alt+← and Alt+→ in the focused pane, and the mouse's back and forward
+ * Alt+←, Alt+→ and Alt+↑ (one folder up) in the focused pane, and the mouse's back and forward
  * buttons in the pane under the pointer. Returns the uninstaller.
  */
 export function installHistoryKeys(): () => void {
   const onKey = (e: KeyboardEvent) => {
-    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'ArrowUp')) return;
     if (typing(document.activeElement) || dialogOpen()) return;
     e.preventDefault();
-    void (e.key === 'ArrowLeft' ? goBack : goForward)(paneOf(document.activeElement));
+    const pane = paneOf(document.activeElement);
+    void (e.key === 'ArrowUp' ? goUp(pane) : e.key === 'ArrowLeft' ? goBack(pane) : goForward(pane));
   };
   // Buttons 3 and 4: back and forward. Kept from the web view, which would
   // otherwise step through its own page history.

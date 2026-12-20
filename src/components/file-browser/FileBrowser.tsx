@@ -4,8 +4,8 @@ import { formatBytes } from '../../lib/formatters';
 import { useBookmarkStore } from '../../stores/bookmarkStore';
 import { PlaceIcon } from './PlaceIcon';
 import { useLocalPlaces, samePath } from '../../lib/localPlaces';
-import { RefreshCw, HardDrive, Server, Eye, Search, X, Pin, Check, Usb, Network, Disc, ChevronDown, Trash2, SlidersHorizontal, ArrowLeft, ArrowRight } from 'lucide-react';
-import { canGo, goBack, goForward, useFolderHistory } from '../../lib/folderHistory';
+import { RefreshCw, HardDrive, Server, Eye, Search, X, Pin, Check, Usb, Network, Disc, ChevronDown, Trash2, SlidersHorizontal, ArrowLeft, ArrowRight, ArrowUp } from 'lucide-react';
+import { canGo, goBack, goForward, goUp, parentOf, useFolderHistory } from '../../lib/folderHistory';
 import { openBin } from './BinDialog';
 import { useSafetyStore } from '../../lib/safety';
 import { PathBar } from './PathBar';
@@ -79,7 +79,7 @@ export function FileBrowser({
     const r = menuButtonRef.current?.getBoundingClientRect();
     if (!r) return { left: 0, top: 0 };
     const top = r.bottom + 6;
-    return { left: Math.max(8, Math.min(r.left, window.innerWidth - 328)), top, maxHeight: Math.max(200, window.innerHeight - top - 12) };
+    return { left: Math.max(8, Math.min(r.left, window.innerWidth - 272)), top, maxHeight: Math.max(200, window.innerHeight - top - 12) };
   };
   useEffect(() => {
     if (!showConnDropdown) return;
@@ -124,6 +124,8 @@ export function FileBrowser({
   const activeTabId = useFileSystemStore((s) => s.activeTabId);
   useFolderHistory((s) => s.rev);
   const history = canGo(activeTabId, icon);
+  // The folder above (none at a drive or "/"): the Up button.
+  const upTo = useFileSystemStore((s) => (s.activeTabId && (icon === 'local' ? s.localPath : s.remotePath) ? parentOf(icon) : null));
 
   const showPreview = icon === 'local' ? showLocalPreview : showRemotePreview;
   const setShowPreview = icon === 'local' ? setShowLocalPreview : setShowRemotePreview;
@@ -198,16 +200,16 @@ export function FileBrowser({
                 aria-label="Show in this pane"
                 // Over everything (the bottom panel must not cut it), as tall as the window allows.
                 style={menuPlace()}
-                className="fixed w-80 overflow-y-auto bg-surface-1 border border-border rounded-xl shadow-xl p-1.5 z-[150] text-left text-[12px]"
+                className={`fixed ${icon === 'local' ? 'w-60' : 'w-64'} overflow-y-auto bg-surface-1 border border-border rounded-lg shadow-xl p-1 z-[150] text-left text-[11.5px]`}
               >
                 {icon === 'local' && (
                   <>
                     <MenuHeading>Folders</MenuHeading>
-                    <div className="grid grid-cols-2 gap-1 px-0.5 pb-1">
+                    <div className="grid grid-cols-2 gap-0.5 pb-0.5">
                       {places.map((pl) => (
                         <PlaceTile
                           key={pl.id}
-                          icon={<PlaceIcon id={pl.id} size={15} />}
+                          icon={<PlaceIcon id={pl.id} size={13} />}
                           label={pl.label}
                           title={pl.path}
                           current={!leftConnectionId && samePath(path, pl.path)}
@@ -245,11 +247,12 @@ export function FileBrowser({
                   </>
                 )}
 
-                {(icon === 'remote' || activeConnections.length > 0) && <MenuHeading>{icon === 'local' ? 'Servers' : 'Show in this pane'}</MenuHeading>}
+                {/* The left pane is for this computer here (a server can still be put there from the command palette). */}
+                {icon === 'remote' && <MenuHeading>Show in this pane</MenuHeading>}
                 {icon === 'remote' && activeConnections.length === 0 && (
                   <p className="px-2.5 py-2 text-[11.5px] text-text-muted">No server is connected.</p>
                 )}
-                {activeConnections.map((c) => {
+                {(icon === 'remote' ? activeConnections : []).map((c) => {
                   const isOppositeActive = icon === 'local' ? (rightConnectionId === c.connection_id) : (leftConnectionId === c.connection_id);
                   const isSelected = currentConnId === c.connection_id;
                   const blocked = isOppositeActive && !isSelected;
@@ -260,7 +263,7 @@ export function FileBrowser({
                         role="menuitem"
                         disabled={blocked}
                         onClick={() => handleSelectConnection(c.connection_id, c.host)}
-                        className={`flex-1 min-w-0 text-left h-8 px-2.5 rounded-md flex items-center gap-2 border-none bg-transparent ${
+                        className={`flex-1 min-w-0 text-left h-7 px-2 rounded-md flex items-center gap-1.5 border-none bg-transparent ${
                           blocked ? 'text-text-muted cursor-not-allowed opacity-50' : `cursor-pointer hover:bg-surface-hover ${isSelected ? 'text-text-primary font-semibold' : 'text-text-primary'}`
                         }`}
                         title={blocked ? `${c.host} is shown in the other pane` : `Show ${c.host} here`}
@@ -321,6 +324,16 @@ export function FileBrowser({
                 className="w-6 h-7 rounded-md flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer disabled:opacity-30 disabled:cursor-default disabled:hover:bg-transparent"
               >
                 <ArrowRight size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={() => void goUp(icon)}
+                disabled={!upTo}
+                aria-label="Up one folder"
+                title={upTo ? `Up to ${upTo} (Alt+↑)` : 'Already at the top'}
+                className="w-6 h-7 rounded-md flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer disabled:opacity-30 disabled:cursor-default disabled:hover:bg-transparent"
+              >
+                <ArrowUp size={13} />
               </button>
             </div>
             <PathBar path={path} onNavigate={onNavigate} placeholder={icon === 'local' ? 'Local path' : 'Remote path'} />
@@ -477,7 +490,7 @@ export function FileBrowser({
 }
 
 function MenuHeading({ children }: { children: React.ReactNode }) {
-  return <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-semibold text-text-muted first:pt-1">{children}</div>;
+  return <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold text-text-muted first:pt-0.5">{children}</div>;
 }
 
 function PlaceRow({ icon, label, title, current, onClick }: { icon: React.ReactNode; label: string; title?: string; current?: boolean; onClick: () => void }) {
@@ -487,7 +500,7 @@ function PlaceRow({ icon, label, title, current, onClick }: { icon: React.ReactN
       role="menuitem"
       onClick={onClick}
       title={title}
-      className={`w-full h-8 px-2.5 rounded-md flex items-center gap-2 text-left border-none bg-transparent cursor-pointer hover:bg-surface-hover ${current ? 'text-text-primary font-semibold' : 'text-text-primary'}`}
+      className={`w-full h-7 px-2 rounded-md flex items-center gap-1.5 text-left border-none bg-transparent cursor-pointer hover:bg-surface-hover ${current ? 'text-text-primary font-semibold' : 'text-text-primary'}`}
     >
       <span className={current ? 'text-brand-500' : 'text-text-muted'}>{icon}</span>
       <span className="truncate flex-1">{label}</span>
@@ -505,8 +518,8 @@ function PlaceTile({ icon, label, title, current, onClick }: { icon: React.React
       onClick={onClick}
       title={title}
       aria-current={current ? 'location' : undefined}
-      className={`h-9 px-2.5 rounded-lg flex items-center gap-2 text-left border cursor-pointer text-[12px] ${
-        current ? 'bg-brand-500/10 border-brand-500/40 text-text-primary font-semibold' : 'bg-surface-2/60 border-transparent hover:bg-surface-hover text-text-primary'
+      className={`h-7 px-2 rounded-md flex items-center gap-1.5 text-left border cursor-pointer text-[11.5px] ${
+        current ? 'bg-brand-500/10 border-brand-500/40 text-text-primary font-semibold' : 'bg-transparent border-transparent hover:bg-surface-hover text-text-primary'
       }`}
     >
       <span className={current ? 'text-brand-500' : 'text-text-muted'}>{icon}</span>
@@ -527,20 +540,18 @@ function DriveRow({ drive, current, onClick }: { drive: api.DriveInfo; current?:
       onClick={onClick}
       title={drive.path}
       aria-current={current ? 'location' : undefined}
-      className="w-full px-2.5 py-1.5 rounded-md flex items-center gap-2.5 text-left border-none bg-transparent cursor-pointer hover:bg-surface-hover"
+      className="w-full px-2 py-1 rounded-md flex items-center gap-2 text-left border-none bg-transparent cursor-pointer hover:bg-surface-hover"
     >
-      <Icon size={15} className={current ? 'text-brand-500 shrink-0' : 'text-text-muted shrink-0'} />
+      <Icon size={13} className={current ? 'text-brand-500 shrink-0' : 'text-text-muted shrink-0'} />
       <span className="flex-1 min-w-0">
-        <span className={`block truncate text-[12px] text-text-primary ${current ? 'font-semibold' : ''}`}>{drive.label}</span>
+        <span className="flex items-baseline gap-2">
+          <span className={`truncate text-[11.5px] text-text-primary ${current ? 'font-semibold' : ''}`}>{drive.label}</span>
+          {used != null && <span className="ml-auto shrink-0 text-[10px] text-text-muted tabular-nums">{formatBytes(drive.free)} free</span>}
+        </span>
         {used != null && (
-          <>
-            <span className="block h-1 mt-1 rounded-full bg-surface-3 overflow-hidden">
-              <span className={`block h-full rounded-full ${tone}`} style={{ width: `${Math.max(2, Math.round(used * 100))}%` }} />
-            </span>
-            <span className="block mt-0.5 text-[10.5px] text-text-muted tabular-nums">
-              {formatBytes(drive.free)} free of {formatBytes(drive.total)}
-            </span>
-          </>
+          <span className="block h-[3px] mt-1 rounded-full bg-surface-3 overflow-hidden" title={`${formatBytes(drive.free)} free of ${formatBytes(drive.total)}`}>
+            <span className={`block h-full rounded-full ${tone}`} style={{ width: `${Math.max(2, Math.round(used * 100))}%` }} />
+          </span>
         )}
       </span>
       {current && <Check size={13} className="text-brand-500 shrink-0" />}
