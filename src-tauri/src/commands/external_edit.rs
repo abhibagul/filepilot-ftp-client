@@ -95,10 +95,29 @@ async fn upload(app: &tauri::AppHandle, connection_id: &str, remote: &str, local
     let bytes = tokio::fs::read(local).await.map_err(|e| e.to_string())?;
     let conn = provider_for(app, connection_id).await?;
     let provider = conn.provider.read().await;
-    let mut w = provider.write_file(remote, 0, Some(bytes.len() as u64)).await.map_err(|e| e.to_string())?;
-    w.write_all(&bytes).await.map_err(|e| e.to_string())?;
-    w.flush().await.map_err(|e| e.to_string())?;
-    w.shutdown().await.map_err(|e| e.to_string())?;
+    // Next to the file first, then in its place (keeping its permissions): an
+    // upload cut off halfway leaves the server's file as it was. Object
+    // stores show an upload only once complete: in place.
+    let in_place = provider.capabilities().atomic_upload;
+    let old = if in_place { None } else { provider.stat(remote).await.ok() };
+    let partial = format!("{}.filepilot-partial", remote);
+    let target = if in_place { remote } else { partial.as_str() };
+    let sent: Result<(), String> = async {
+        let mut w = provider.write_file(target, 0, Some(bytes.len() as u64)).await.map_err(|e| e.to_string())?;
+        w.write_all(&bytes).await.map_err(|e| e.to_string())?;
+        w.flush().await.map_err(|e| e.to_string())?;
+        w.shutdown().await.map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(e) = sent {
+        if !in_place {
+            let _ = provider.delete_file(&partial).await;
+        }
+        return Err(e);
+    }
+    if !in_place {
+        filepilot_core::provider::replace_with(&**provider, &partial, remote, old.as_ref()).await.map_err(|e| e.to_string())?;
+    }
     // The server must have all of it (see the transfer engine's check).
     if let Ok(st) = provider.stat(remote).await {
         if let Some(size) = st.size {
@@ -108,6 +127,14 @@ async fn upload(app: &tauri::AppHandle, connection_id: &str, remote: &str, local
         }
     }
     Ok(())
+}
+
+/// The server copy's size and time, to notice it changing under the user.
+async fn remote_stamp(app: &tauri::AppHandle, connection_id: &str, remote: &str) -> Option<(Option<u64>, Option<i64>)> {
+    let conn = provider_for(app, connection_id).await.ok()?;
+    let provider = conn.provider.read().await;
+    let st = provider.stat(remote).await.ok()?;
+    Some((st.size, st.modified.map(|m| m.timestamp())))
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -123,6 +150,10 @@ fn watch(app: tauri::AppHandle, info: ExternalEdit, stop: Arc<AtomicBool>) {
         let mut last = stamp(&local);
         let mut pending: Option<(SystemTime, u64)> = None;
         let mut last_activity = std::time::Instant::now();
+        // What the server had when the file was opened (or last uploaded).
+        let mut known = remote_stamp(&app, &info.connection_id, &info.remote_path).await;
+        // Saved again after being told the server copy changed: upload anyway.
+        let mut force = false;
         emit(&app, &info, "watching", None);
         while !stop.load(Ordering::Relaxed) {
             tokio::time::sleep(POLL).await;
@@ -138,9 +169,25 @@ fn watch(app: tauri::AppHandle, info: ExternalEdit, stop: Arc<AtomicBool>) {
             }
             if let Some(p) = pending.take() {
                 if Some(p) == now {
+                    let current = remote_stamp(&app, &info.connection_id, &info.remote_path).await;
+                    if !force && known.is_some() && current.is_some() && current != known {
+                        // Uploading would undo what someone else did there.
+                        force = true;
+                        emit(
+                            &app,
+                            &info,
+                            "error",
+                            Some("It was changed on the server since you opened it, so your save was not uploaded. Save again to upload over it, or close it and open it again to get the new version.".into()),
+                        );
+                        continue;
+                    }
                     emit(&app, &info, "uploading", None);
                     match upload(&app, &info.connection_id, &info.remote_path, &local).await {
-                        Ok(()) => emit(&app, &info, "uploaded", None),
+                        Ok(()) => {
+                            force = false;
+                            known = remote_stamp(&app, &info.connection_id, &info.remote_path).await;
+                            emit(&app, &info, "uploaded", None)
+                        }
                         Err(e) => emit(&app, &info, "error", Some(e)),
                     }
                 }
