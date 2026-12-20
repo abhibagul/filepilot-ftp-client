@@ -35,17 +35,19 @@ pub struct LinkHandler {
     pub supported: bool,
     /// FilePilot opens these links now.
     pub registered: bool,
+    /// A development build: links open it only while its dev server runs.
+    pub dev_build: bool,
 }
 
 #[tauri::command]
 pub fn link_handler_status() -> LinkHandler {
     #[cfg(windows)]
     {
-        LinkHandler { supported: true, registered: win::registered() }
+        LinkHandler { supported: true, registered: win::registered(), dev_build: cfg!(debug_assertions) }
     }
     #[cfg(not(windows))]
     {
-        LinkHandler { supported: false, registered: false }
+        LinkHandler { supported: false, registered: false, dev_build: cfg!(debug_assertions) }
     }
 }
 

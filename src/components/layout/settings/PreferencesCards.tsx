@@ -184,19 +184,23 @@ export function RestoreSessionCard() {
 
 /** sftp:// and ftp:// links open in FilePilot (Windows: per-user registry). */
 export function ServerLinksCard() {
-  const [state, setState] = useState<{ supported: boolean; registered: boolean } | null>(null);
+  const [state, setState] = useState<{ supported: boolean; registered: boolean; dev_build?: boolean } | null>(null);
   useEffect(() => {
-    invoke<{ supported: boolean; registered: boolean }>('link_handler_status').then(setState).catch(() => setState(null));
+    invoke<{ supported: boolean; registered: boolean; dev_build?: boolean }>('link_handler_status').then(setState).catch(() => setState(null));
   }, []);
   if (!state?.supported) return null;
   return (
     <SettingRow
       icon={<Link2 size={14} />}
       title="Open sftp:// and ftp:// links with FilePilot"
-      description="Links in a browser or a document open here: a saved server opens at once, a new one opens filled in. Switching this off gives the links back to the program that had them."
+      description={
+        state.dev_build
+          ? 'This is a development build: links open it only while npm run tauri dev is running (on its own it cannot load its screens). To try links without it, switch this on in the installed FilePilot.'
+          : 'Links in a browser or a document open here: a saved server opens at once, a new one opens filled in. Switching this off gives the links back to the program that had them.'
+      }
       checked={state.registered}
       onChange={(v) => {
-        invoke<{ supported: boolean; registered: boolean }>('set_link_handler', { on: v })
+        invoke<{ supported: boolean; registered: boolean; dev_build?: boolean }>('set_link_handler', { on: v })
           .then(setState)
           .catch((e) => useToastStore.getState().addToast(`Could not change it: ${e}`, 'error', 6000));
       }}
