@@ -4,7 +4,8 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { create } from 'zustand';
-import { Trash2, RotateCcw, X, Folder, File as FileIcon, Loader2, Undo2 } from 'lucide-react';
+import { Trash2, RotateCcw, X, Folder, File as FileIcon, Loader2, Undo2, Search } from 'lucide-react';
+import { ago, binHome, binMatches, daysLeft, groupByDay, shortPath } from './binView';
 import * as api from '../../lib/tauri-api';
 import type { BinItem } from '../../lib/tauri-api';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -20,16 +21,7 @@ export function openBin(connectionId: string): void {
   useBinDialog.setState({ connectionId });
 }
 
-function ago(secs: number): string {
-  const s = Math.max(0, Date.now() / 1000 - secs);
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-  const d = Math.floor(s / 86400);
-  return `${d} day${d === 1 ? '' : 's'} ago`;
-}
-
-const btn = 'h-8 px-3 rounded-lg text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-default transition-colors';
+const btn = 'h-8 px-3 rounded-[7px] text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-default transition-colors';
 
 export function BinDialog() {
   const connectionId = useBinDialog((s) => s.connectionId);
@@ -41,6 +33,7 @@ export function BinDialog() {
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
   const close = () => useBinDialog.setState({ connectionId: null });
 
   const session = connectionId ? sessions[connectionId] : undefined;
@@ -61,6 +54,7 @@ export function BinDialog() {
 
   useEffect(() => {
     setItems(null);
+    setQuery('');
     load();
   }, [load]);
 
@@ -69,12 +63,14 @@ export function BinDialog() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) {
         e.stopPropagation();
-        close();
+        // First Escape clears the search, the next closes.
+        if (query) setQuery('');
+        else close();
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [connectionId, busy]);
+  }, [connectionId, busy, query]);
 
   if (!connectionId) return null;
 
@@ -128,29 +124,90 @@ export function BinDialog() {
       else n.add(id);
       return n;
     });
-  const pickedIds = Array.from(picked);
+
+  const all = items ?? [];
+  const shown = all.filter((i) => binMatches(i, query));
+  const groups = groupByDay(shown);
+  const home = binHome(root);
+  const pickedIds = Array.from(picked).filter((id) => all.some((i) => i.id === id));
+  const allShownPicked = shown.length > 0 && shown.every((i) => picked.has(i.id));
+  const someShownPicked = shown.some((i) => picked.has(i.id));
+  const knownSize = all.reduce((n, i) => n + (i.size ?? 0), 0);
+  const pickAll = () =>
+    setPicked((p) => {
+      const n = new Set(p);
+      for (const i of shown) {
+        if (allShownPicked) n.delete(i.id);
+        else n.add(i.id);
+      }
+      return n;
+    });
 
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="bin-title" className="fixed inset-0 z-[90] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-fade-in" onClick={() => !busy && close()} />
-      <div className="relative w-full max-w-2xl max-h-[80vh] flex flex-col bg-surface-1 border border-border rounded-xl shadow-2xl text-left animate-scale-in overflow-hidden">
-        <div className="flex items-start gap-3 px-5 pt-4 pb-3 border-b border-border">
-          <div className="p-2 rounded-lg bg-brand-500/10 text-brand-500 shrink-0">
-            <Trash2 size={18} />
+      <div className="relative w-full max-w-2xl h-[min(560px,80vh)] flex flex-col bg-surface-1 border border-border rounded-[14px] shadow-2xl text-left animate-scale-in overflow-hidden">
+        {/* Title */}
+        <div className="flex items-start gap-3 px-5 pt-4 pb-3">
+          <div className="w-9 h-9 rounded-[9px] bg-surface-2 border border-border text-text-secondary shrink-0 flex items-center justify-center">
+            <Trash2 size={17} />
           </div>
           <div className="flex-1 min-w-0">
-            <h3 id="bin-title" className="m-0 text-sm font-bold text-text-primary">
+            <h3 id="bin-title" className="m-0 text-sm font-bold text-text-primary truncate">
               Bin of {server}
             </h3>
             <p className="m-0 mt-0.5 text-[11.5px] text-text-secondary">
-              What was deleted here, kept for {binDays} days. <span className="font-mono text-[11px] text-text-muted">{root}</span>
+              Deleted items wait here for {binDays} days, then they are erased.{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  window.dispatchEvent(new CustomEvent('open-settings-modal', { detail: { tab: 'safety' } }));
+                }}
+                className="p-0 border-none bg-transparent text-[11.5px] font-semibold text-brand-600 dark:text-brand-300 hover:underline cursor-pointer"
+              >
+                Change
+              </button>
             </p>
           </div>
-          <button type="button" onClick={close} aria-label="Close" className="w-7 h-7 rounded-md flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer">
+          <button type="button" onClick={close} aria-label="Close" className="w-7 h-7 rounded-[6px] flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer">
             <X size={15} />
           </button>
         </div>
 
+        {/* Select all, count, search */}
+        {all.length > 0 && (
+          <div className="flex items-center gap-3 px-5 py-2 border-y border-border bg-surface-2/50">
+            <input
+              type="checkbox"
+              aria-label={allShownPicked ? 'Select none' : 'Select all'}
+              checked={allShownPicked}
+              ref={(el) => {
+                if (el) el.indeterminate = someShownPicked && !allShownPicked;
+              }}
+              onChange={pickAll}
+              className="accent-[var(--color-brand-500)] cursor-pointer"
+            />
+            <span className="text-[11px] text-text-secondary">
+              {all.length} {all.length === 1 ? 'item' : 'items'}
+              {knownSize > 0 ? ` · ${formatBytes(knownSize)}` : ''}
+            </span>
+            <div className="flex-1" />
+            <label className="relative flex items-center">
+              <Search size={12} className="absolute left-2 text-text-muted pointer-events-none" aria-hidden />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search the bin"
+                aria-label="Search the bin"
+                className="w-52 h-7 pl-7 pr-2 rounded-[7px] border border-border bg-surface-1 text-[11.5px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-brand-500"
+              />
+            </label>
+          </div>
+        )}
+
+        {/* The items, newest first, by day */}
         <div className="flex-1 min-h-0 overflow-y-auto">
           {error ? (
             <p className="m-0 p-5 text-xs text-accent-red">{error}</p>
@@ -158,49 +215,115 @@ export function BinDialog() {
             <p className="m-0 p-5 text-xs text-text-muted inline-flex items-center gap-2">
               <Loader2 size={13} className="animate-spin" /> Reading the bin…
             </p>
-          ) : items.length === 0 ? (
-            <div className="py-10 flex flex-col items-center gap-1 text-center">
-              <Trash2 size={20} className="text-text-muted opacity-60" />
-              <p className="m-0 text-xs font-semibold text-text-secondary">The bin is empty</p>
-              <p className="m-0 text-[11px] text-text-muted">What you delete on this server waits here, ready to put back.</p>
+          ) : all.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center gap-2 text-center px-8 border-t border-border">
+              <div className="w-12 h-12 rounded-full bg-surface-2 border border-border flex items-center justify-center text-text-muted">
+                <Trash2 size={20} />
+              </div>
+              <p className="m-0 text-[13px] font-semibold text-text-primary">The bin is empty</p>
+              <p className="m-0 text-[11.5px] text-text-muted max-w-xs">What you delete on {server} waits here for {binDays} days, ready to put back.</p>
             </div>
+          ) : shown.length === 0 ? (
+            <p className="m-0 p-8 text-center text-xs text-text-muted">Nothing in the bin matches “{query.trim()}”.</p>
           ) : (
-            <ul role="list" className="m-0 p-0 list-none divide-y divide-border">
-              {items.map((i) => {
-                const folder = i.original_path ? i.original_path.replace(/\/[^/]*$/, '') || '/' : 'unknown folder';
-                return (
-                  <li key={i.id} className="group flex items-center gap-3 px-5 h-12 hover:bg-surface-hover/60">
-                    <input type="checkbox" aria-label={`Select ${i.name}`} checked={picked.has(i.id)} onChange={() => toggle(i.id)} className="accent-[var(--color-brand-500)]" />
-                    {i.is_dir ? <Folder size={15} className="text-brand-500 shrink-0" /> : <FileIcon size={15} className="text-text-muted shrink-0" />}
-                    <div className="flex-1 min-w-0">
-                      <div className="truncate text-xs font-semibold text-text-primary">{i.name}</div>
-                      <div className="truncate text-[11px] text-text-muted">
-                        from <span className="font-mono text-[10.5px]">{folder}</span> · {ago(i.deleted_at)}
-                        {i.size != null ? ` · ${formatBytes(i.size)}` : ''}
-                      </div>
-                    </div>
-                    <button type="button" disabled={busy || !i.original_path} onClick={() => void restore([i.id])} className={`${btn} border border-border bg-surface-1 text-text-primary hover:bg-surface-hover`} title={i.original_path ? `Put back in ${folder}` : 'Where this came from is not known'}>
-                      <Undo2 size={12} /> Put back
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            groups.map((g) => (
+              <section key={g.label} aria-label={g.label}>
+                <h4 className="sticky top-0 z-[1] m-0 px-5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-text-muted bg-surface-1/95 backdrop-blur-sm border-b border-border">
+                  {g.label}
+                </h4>
+                <ul role="list" className="m-0 p-0 list-none">
+                  {g.items.map((i) => {
+                    const folder = i.original_path ? i.original_path.replace(/\/[^/]*$/, '') || '/' : '';
+                    const left = daysLeft(i.deleted_at, binDays);
+                    const isPicked = picked.has(i.id);
+                    return (
+                      <li
+                        key={i.id}
+                        onClick={(e) => {
+                          if ((e.target as HTMLElement).closest('button, input')) return;
+                          toggle(i.id);
+                        }}
+                        className={`group flex items-center gap-3 px-5 h-14 border-b border-border/60 cursor-pointer transition-colors ${
+                          isPicked ? 'bg-brand-500/[0.07]' : 'hover:bg-surface-hover/70'
+                        }`}
+                      >
+                        <input type="checkbox" aria-label={`Select ${i.name}`} checked={isPicked} onChange={() => toggle(i.id)} className="accent-[var(--color-brand-500)] cursor-pointer" />
+                        <span className="w-8 h-8 rounded-[8px] bg-surface-2 border border-border flex items-center justify-center text-text-secondary shrink-0" aria-hidden>
+                          {i.is_dir ? <Folder size={14} /> : <FileIcon size={14} />}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <div className="truncate text-[12.5px] font-semibold text-text-primary" title={i.name}>
+                            {i.name}
+                          </div>
+                          <div className="truncate text-[11px] text-text-muted" title={i.original_path || undefined}>
+                            {folder ? (
+                              <>
+                                from <span className="font-mono text-[10.5px]">{shortPath(folder, home)}</span>
+                              </>
+                            ) : (
+                              'Where it came from is not known'
+                            )}
+                            {i.size != null ? ` · ${formatBytes(i.size)}` : ''}
+                          </div>
+                        </div>
+                        <div className="w-28 shrink-0 text-right leading-tight">
+                          <div className="text-[11px] text-text-secondary">{ago(i.deleted_at)}</div>
+                          <div className={`text-[10.5px] ${left <= 3 ? 'text-amber-700 dark:text-amber-400 font-semibold' : 'text-text-muted'}`}>
+                            {left === 0 ? 'erased today' : `erased in ${left} day${left === 1 ? '' : 's'}`}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy || !i.original_path}
+                          onClick={() => void restore([i.id])}
+                          className={`${btn} border border-border bg-surface-1 text-text-primary hover:bg-surface-hover hover:border-border-hover`}
+                          title={i.original_path ? `Put back in ${folder}` : 'Where this came from is not known'}
+                        >
+                          <Undo2 size={12} /> Put back
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void erase([i.id])}
+                          aria-label={`Delete ${i.name} permanently`}
+                          title="Delete permanently"
+                          className="w-8 h-8 rounded-[7px] border border-transparent bg-transparent text-text-muted flex items-center justify-center cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-red-600 hover:bg-red-500/10 hover:border-red-500/30 transition-all disabled:cursor-default"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))
           )}
         </div>
 
-        <div className="flex items-center gap-2 px-5 py-3 border-t border-border bg-surface-2/50">
-          <button type="button" disabled={busy || !items?.length} onClick={() => void erase()} className={`${btn} border border-border bg-transparent text-accent-red hover:bg-accent-red/10`}>
-            <Trash2 size={12} /> Empty the bin
-          </button>
-          <div className="flex-1" />
-          {pickedIds.length > 0 && (
+        {/* Actions: for what is selected, else the whole bin */}
+        <div className="flex items-center gap-2 px-5 py-3 border-t border-border bg-surface-2/50 min-h-[56px]">
+          {pickedIds.length > 0 ? (
             <>
-              <button type="button" disabled={busy} onClick={() => void erase(pickedIds)} className={`${btn} border border-border bg-transparent text-text-secondary hover:text-accent-red`}>
-                Delete {pickedIds.length} permanently
+              <span className="text-[11.5px] font-semibold text-text-primary">{pickedIds.length} selected</span>
+              <button type="button" onClick={() => setPicked(new Set())} className="p-0 border-none bg-transparent text-[11.5px] text-text-muted hover:text-text-primary hover:underline cursor-pointer">
+                Clear
               </button>
-              <button type="button" disabled={busy} onClick={() => void restore(pickedIds)} className={`${btn} border-none bg-brand-600 hover:bg-brand-500 text-white`}>
+              <div className="flex-1" />
+              <button type="button" disabled={busy} onClick={() => void erase(pickedIds)} className={`${btn} border border-red-500/50 bg-transparent text-red-600 dark:text-red-400 hover:bg-red-500/10`}>
+                <Trash2 size={12} /> Delete permanently
+              </button>
+              <button type="button" disabled={busy} onClick={() => void restore(pickedIds)} className={`${btn} border border-brand-500 bg-brand-500 text-[#04131b] hover:brightness-110`}>
                 {busy ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />} Put back {pickedIds.length}
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="text-[11px] text-text-muted truncate" title={root}>
+                Kept in <span className="font-mono text-[10.5px]">{shortPath(root, home)}</span> on the server
+              </span>
+              <div className="flex-1" />
+              <button type="button" disabled={busy || !all.length} onClick={() => void erase()} className={`${btn} border border-red-500/50 bg-transparent text-red-600 dark:text-red-400 hover:bg-red-500/10`}>
+                <Trash2 size={12} /> Empty the bin
               </button>
             </>
           )}
