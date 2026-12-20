@@ -1,6 +1,6 @@
 /** Running plugin commands from the app's menus, with feedback. */
 import { runPluginCommandOutcome, type CommandFile } from './pluginBridge';
-import { isRich, showResult } from './pluginUi';
+import { isRich, showResult, usePluginUi } from './pluginUi';
 import { usePluginStore } from '../stores/pluginStore';
 import { useToastStore } from '../stores/toastStore';
 import { useFileSystemStore } from '../stores/fileSystemStore';
@@ -9,7 +9,11 @@ import { useConnectionStore } from '../stores/connectionStore';
 /** Run a command on files of a pane and say how it went. */
 export async function runCommandOnFiles(pluginId: string, commandId: string, title: string, files: CommandFile[], connectionId: string | null) {
   const toast = useToastStore.getState().addToast;
-  toast(`${title}…`, 'info', 2000);
+  // "Working…" only for a command that shows nothing itself (no question, no progress card).
+  const quiet = setTimeout(() => {
+    const ui = usePluginUi.getState();
+    if (!ui.ask && !ui.runs.some((r) => r.pluginId === pluginId && (r.total || r.done || r.text))) toast(`${title}…`, 'info', 2000);
+  }, 700);
   try {
     const outcome = await runPluginCommandOutcome(pluginId, commandId, files, connectionId);
     if (!outcome) return; // Not run (a question was declined).
@@ -20,6 +24,8 @@ export async function runCommandOnFiles(pluginId: string, commandId: string, tit
     void useFileSystemStore.getState().refreshPlace(connectionId ?? 'local').catch(() => {});
   } catch (err) {
     toast(`${title}: ${err instanceof Error ? err.message : String(err)}`, 'error', 9000);
+  } finally {
+    clearTimeout(quiet);
   }
 }
 

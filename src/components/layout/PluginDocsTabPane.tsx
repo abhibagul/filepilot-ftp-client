@@ -239,7 +239,7 @@ export function PluginDocsTabPane() {
               rows={[
                 ['id', 'Unique, letters, digits, . _ - (e.g. com.yourname.tool). Must match the catalogue entry.'],
                 ['name, version, description, author', 'Shown in the Plugins view, on the plugin’s page and in the catalogue.'],
-                ['icon', 'Its icon in the Plugins view and on its page, a name from the list under Panels (default: its first panel’s or step’s).'],
+                ['icon', 'Its icon in the Plugins view, the catalogue and on its page: a file next to manifest.json (icon.svg or icon.png, square, up to 64 KB, its own colours), or a name from the list under Panels (default: its first panel’s or step’s).'],
                 ['README.md, CHANGELOG.md', 'Files next to manifest.json, shown on the plugin’s page (Overview, Changelog) in Markdown. Images and HTML are not shown.'],
                 ['entry', 'The JavaScript file (default index.js), inside the folder.'],
                 ['permissions', `Any of: ${PERMISSIONS.join(', ')}. Ask for as little as you can.`],
@@ -295,6 +295,40 @@ export function PluginDocsTabPane() {
               <code className={c}>{"await ctx.writeFile(f.path + '.txt', 'text or Uint8Array')"}</code>. With{' '}
               <code className={c}>ssh</code> it may run commands on their server: <code className={c}>{"await ctx.ssh('uptime')"}</code>.
             </P>
+            <h3 className="m-0 text-sm font-bold text-text-primary">Asking first, progress and the result</h3>
+            <P>
+              <code className={c}>ctx.ask(form)</code> asks before going on, in a FilePilot dialog with your fields (text, textarea,
+              number, select, toggle); <code className={c}>remember</code> starts with the last answer. It gives the values, or{' '}
+              <code className={c}>null</code> when the person cancels: then return without a result and FilePilot says nothing.{' '}
+              <code className={c}>ctx.progress(done, total, text)</code> shows a card with a bar and Stop; it gives{' '}
+              <code className={c}>false</code> once Stop is pressed (and file and SSH calls fail from then on). Return a title, figures,
+              details or a link and the person gets a result window; a plain sentence is a short notice.
+            </P>
+            <Code copy>{`FilePilotAPI.registerCommand('resize', async (ctx) => {
+  const answer = await ctx.ask({
+    title: 'Resize pictures', submit: 'Resize', remember: 'resize',
+    fields: [
+      { key: 'width', label: 'Width (px)', type: 'number', default: 1600, min: 16, required: true },
+      { key: 'format', label: 'Save as', type: 'select', options: ['webp', 'jpeg'], default: 'webp' },
+    ],
+  });
+  if (!answer) return;                              // cancelled
+  const details = [];
+  for (const [i, f] of ctx.files.entries()) {
+    if (!(await ctx.progress(i, ctx.files.length, f.name))) break;   // Stop pressed
+    details.push({ text: f.name + ' resized', status: 'ok' });
+  }
+  return {
+    title: 'Pictures resized',
+    stats: [{ label: 'Pictures', value: details.length }, { label: 'Smaller by', value: '75%' }],
+    details,                                        // a line each; status ok, warn or error
+    link: { label: 'About WebP', url: 'https://developers.google.com/speed/webp' },
+  };
+});`}</Code>
+            <P>
+              In workflow steps <code className={c}>ctx.progress</code> writes a line to the run’s log now and then, figures and details
+              go to the log too, and <code className={c}>status: 'error'</code> fails the step. Steps cannot ask: give them fields.
+            </P>
           </Section>
 
           <Section id="previews" title="File previews">
@@ -344,6 +378,45 @@ FilePilotAPI.registerPanel('counter', {
   render: () => '<p>Clicked ' + count + ' times</p><button data-action="add">Add one</button>',
   onAction: async (action) => { if (action === 'add') count++; },
 });`}</Code>
+            <h3 className="m-0 text-sm font-bold text-text-primary">In FilePilot’s look</h3>
+            <P>
+              Panels follow the theme, light or dark. Plain headings, paragraphs, buttons, inputs, tables and{' '}
+              <code className={c}>&lt;details&gt;</code> already look like the app; these classes add the rest. Icons: write{' '}
+              <code className={c}>{'<i data-icon="Cloud"></i>'}</code> with a name from the list above. A clicked button turns into a
+              spinner until <code className={c}>onAction</code> is done; <code className={c}>data-confirm="Clear everything?"</code> asks
+              first in FilePilot’s own dialog.
+            </P>
+            <Table
+              head={['Class', 'What it is']}
+              rows={[
+                ['fp-card', 'A card (fp-card flat: on the panel’s colour); fp-card-title for its heading row.'],
+                ['fp-stack, fp-row, fp-grid, fp-between, fp-spacer', 'Lay out: a column, a row that wraps, a grid of equal tiles, two ends, a gap that fills.'],
+                ['button.primary / .danger / .quiet / .small / .icon / .wide', 'Button kinds and sizes. A plain button is the app’s ordinary button.'],
+                ['fp-field + label + input + fp-hint', 'A field with its label above and a hint under it. fp-check: a checkbox with its words.'],
+                ['fp-badge ok / warn / error / info', 'A small coloured label; fp-dot: a status light in the same colours.'],
+                ['fp-stat, fp-stat-value, fp-stat-label', 'A figure with its label (94% · Served from cache).'],
+                ['fp-tile ok / warn / error / info', 'An icon on a soft coloured square, for list rows and card heads.'],
+                ['fp-list > li, fp-item-main, fp-item-title, fp-item-sub', 'A list in a box, a row each: icon, title and a line under it, something at the end.'],
+                ['fp-table-box', 'A box around a table that scrolls sideways when narrow; td.num: figures aligned right.'],
+                ['fp-notice ok / warn / error / info', 'A notice with an icon (its first child) and text.'],
+                ['fp-empty', 'Nothing yet: an icon, a heading, a sentence, a button.'],
+                ['progress (ok / warn / error)', 'A thin bar: <progress value="3" max="10">.'],
+                ['fp-muted, fp-soft, fp-small, fp-mono, fp-truncate', 'Quieter text, smaller text, code font, one line with …'],
+              ]}
+            />
+            <Code copy>{`render: () => \`
+  <div class="fp-card">
+    <div class="fp-between">
+      <h2>shop.example.com</h2>
+      <span class="fp-badge ok"><span class="fp-dot ok"></span> Active</span>
+    </div>
+    <div class="fp-grid">
+      <div class="fp-stat"><span class="fp-stat-value">94%</span><span class="fp-stat-label">From cache</span></div>
+    </div>
+    <button class="primary" data-action="purge" data-confirm="Clear everything?">
+      <i data-icon="RefreshCw"></i> Clear everything
+    </button>
+  </div>\``}</Code>
           </Section>
 
           <Section id="web" title="Calling the internet">
@@ -364,11 +437,41 @@ if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
 
           <Section id="settings" title="Settings">
             <P>
-              <code className={c}>registerSetting(key, {'{ label, type, default }'})</code> adds a field to the plugin’s Settings (its page in the Plugins view)
-              (types: text, password, number, boolean); listing it under <code className={c}>settings</code> in manifest.json does the
-              same. Read it with <code className={c}>await FilePilotAPI.getSetting(key)</code>: what the user saved, else its default, else
-              null. Save your own values with <code className={c}>saveSetting</code>. Settings stay when the plugin is removed.
+              <code className={c}>registerSetting(key, options)</code> adds a field to the plugin’s Settings (its page in the Plugins
+              view); listing it under <code className={c}>settings</code> in manifest.json does the same. Read it with{' '}
+              <code className={c}>await FilePilotAPI.getSetting(key)</code>: what the user saved, else its default, else null. Save your own
+              values with <code className={c}>saveSetting</code>.
             </P>
+            <Table
+              head={['Option', 'Meaning']}
+              rows={[
+                ['label, type, default', 'Types: text, password, number, boolean, select, textarea.'],
+                ['help, placeholder', 'A sentence under the field; an example inside it.'],
+                ['link: { label, url }', 'A link after the hint, e.g. where a token is made (https only).'],
+                ['required: true', 'Until it is filled in, the plugin’s page and its row say “Finish setting up”.'],
+                ['group', 'A heading; fields of one group stay together.'],
+                ['options', 'For select: a list, or async () => [...] to fill it when the settings open (e.g. the sites a token reaches).'],
+              ]}
+            />
+            <P>
+              Values of type <code className={c}>password</code> are kept in the system keychain (encrypted with the master password when
+              there is one) and are removed with the plugin; other settings stay. <code className={c}>registerCheck(fn)</code> adds a{' '}
+              <b>Test settings</b> button: check the settings without changing anything and return a sentence, or{' '}
+              <code className={c}>{"{ ok: false, message, details }"}</code> saying what to fix.
+            </P>
+            <Code copy>{`FilePilotAPI.registerSetting('token', {
+  label: 'API token', type: 'password', required: true,
+  help: 'It needs the permission Zone → Cache Purge.',
+  link: { label: 'Create a token', url: 'https://dash.cloudflare.com/profile/api-tokens' },
+});
+FilePilotAPI.registerSetting('zone', {
+  label: 'Site', type: 'select', required: true,
+  options: async () => (await listZones()).map((z) => ({ value: z.id, label: z.name })),
+});
+FilePilotAPI.registerCheck(async () => {
+  const zones = await listZones();               // throws with a clear message if the token is refused
+  return 'Connected: the token reaches ' + zones.length + ' site(s)';
+});`}</Code>
           </Section>
 
           <Section id="debug" title="Testing and debugging">

@@ -49,7 +49,7 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } =
   const manifest = JSON.parse(await readFile(new URL('manifest.json', folder), 'utf8'));
   const code = await readFile(new URL(manifest.entry || 'index.js', folder), 'utf8');
   const permissions = new Set(manifest.permissions || []);
-  const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), settings: new Map(), protocol: null };
+  const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), settings: new Map(), protocol: null, check: null };
   // Settings listed in manifest.json come first; the code may add more.
   for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
   const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings } };
@@ -65,6 +65,10 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } =
     registerPanel: (id, options) => registered.panels.set(id, options),
     registerProtocol: (scheme, handler) => (registered.protocol = { scheme, handler }),
     registerSetting: (key, options) => registered.settings.set(key, options),
+    registerCheck: (fn) => {
+      if (typeof fn !== 'function') throw new Error('registerCheck needs a function');
+      registered.check = fn;
+    },
     refreshPanel: () => {},
     // The saved value, else the default the settings form shows, else null.
     getSetting: async (key) => record.settings[key] ?? (registered.settings.get(key)?.default != null ? String(registered.settings.get(key).default) : null),
@@ -105,13 +109,46 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } =
     );
   }
 
-  /** The context of one run: it may only touch the places it was given. */
-  const context = (places, extra, sshServer = null) => {
+  /**
+   * The context of one run: it may only touch the places it was given.
+   * `run.answers`: what the person answers ctx.ask (null: cancels);
+   * `run.stopAfter`: Stop is pressed after that many progress reports.
+   */
+  const context = (places, extra, sshServer = null, run = {}) => {
     const log = [];
+    const progress = [];
+    const asked = [];
+    let stopped = false;
+    const notStopped = () => {
+      if (stopped) throw new Error('Stopped');
+    };
     const ctx = Object.freeze({
       ...extra,
       log: async (m) => void log.push(String(m)),
+      progress: async (done, total, text) => {
+        progress.push({ done: Number(done) || 0, total: Number(total) || 0, text: text == null ? '' : String(text) });
+        if (run.stopAfter !== undefined && progress.length > run.stopAfter) stopped = true;
+        return !stopped;
+      },
+      ...(run.command
+        ? {
+            ask: async (form) => {
+              if (!form || !Array.isArray(form.fields)) throw new Error('ctx.ask needs { title, fields: [...] }');
+              asked.push(form);
+              if (run.answers === null) return null;
+              // Defaults for what the test does not answer, as the dialog starts with them.
+              const values = {};
+              for (const f of form.fields) values[f.key] = f.default ?? (f.type === 'toggle' ? false : '');
+              return { ...values, ...(run.answers || {}) };
+            },
+          }
+        : {
+            ask: async () => {
+              throw new Error(`${manifest.name} can only ask questions in a command you started (workflow steps have fields instead)`);
+            },
+          }),
       readFile: async (path) => {
+        notStopped();
         need('files:read', 'read files');
         if (!places.some((p) => (p.kind === 'file' ? norm(p.path) === norm(path) : within(p.path, path)))) {
           throw new Error(`${manifest.name} may only read the files it was given, not ${path}`);
@@ -122,6 +159,7 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } =
       },
       readText: async (path) => new TextDecoder().decode(await ctx.readFile(path)),
       writeFile: async (path, data) => {
+        notStopped();
         need('files:write', 'save files');
         if (!places.some((p) => (p.kind === 'folder' ? within(p.path, path) : norm(parentOf(p.path)) === norm(parentOf(path))))) {
           throw new Error(`${manifest.name} may only save files next to the files it was given, not ${path}`);
@@ -131,16 +169,19 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } =
         record.written[norm(path)] = bytes;
       },
       ssh: async (command) => {
+        notStopped();
         need('ssh', 'run SSH commands');
         if (!sshServer) throw new Error(`${manifest.name} was given no server to run commands on`);
         record.commands.push(command);
         return ssh ? ssh(command) : '';
       },
     });
-    return { ctx, log };
+    return { ctx, log, progress, asked };
   };
 
-  const message = (r) => (r === undefined || r === null ? undefined : typeof r === 'string' ? r : r.message);
+  const message = (r) => (r === undefined || r === null ? undefined : typeof r === 'string' ? r : (r.message ?? r.title));
+  /** What FilePilot keeps of a result (a plain copy: the plugin's objects come from its sandbox). */
+  const outcome = (r) => (r === undefined || r === null ? undefined : typeof r === 'string' ? { message: r } : JSON.parse(JSON.stringify(r)));
 
   return {
     manifest,
@@ -163,20 +204,57 @@ export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } =
         }
         if (f.type === 'connection' && v) sshServer ??= v;
       }
-      const { ctx, log } = context(places, { testRun }, sshServer);
-      return { message: message(await registered.steps.get(id)(params, ctx)), log };
+      const { ctx, log, progress } = context(places, { testRun }, sshServer);
+      const r = await registered.steps.get(id)(params, ctx);
+      return { message: message(r), outcome: outcome(r), log, progress };
     },
 
-    /** Run a command on files (paths, or { path, isDir }); { message, log }. */
-    async runCommand(id, files, { server = null } = {}) {
+    /**
+     * Run a command on files (paths, or { path, isDir }). `answers`: what the
+     * person answers its question (null: cancels); `stopAfter`: press Stop
+     * after that many progress reports. { message, outcome, log, progress, asked }.
+     */
+    async runCommand(id, files, { server = null, answers, stopAfter } = {}) {
       const list = files.map((f) => (typeof f === 'string' ? { path: f, isDir: false } : f)).map((f) => ({ name: f.path.split('/').pop(), ...f }));
       const places = list.map((f) => ({ path: f.path, kind: f.isDir ? 'folder' : 'file' }));
-      const { ctx, log } = context(places, { files: list, server }, server);
-      return { message: message(await registered.commands.get(id)(ctx)), log };
+      const { ctx, log, progress, asked } = context(places, { files: list, server }, server, { command: true, answers, stopAfter });
+      const r = await registered.commands.get(id)(ctx);
+      return { message: message(r), outcome: outcome(r), log, progress, asked };
+    },
+
+    /** Press Test settings: { ok, message, details } (a thrown error is a failed test). */
+    async check() {
+      if (!registered.check) throw new Error('The plugin has no registerCheck');
+      try {
+        const r = await registered.check();
+        if (r === undefined || r === null) return { ok: true, message: 'Everything works', details: [] };
+        if (typeof r === 'string') return { ok: true, message: r, details: [] };
+        return { ok: r.ok !== false, message: r.message ?? '', details: Array.from(r.details || [], String) };
+      } catch (e) {
+        return { ok: false, message: e && e.message ? e.message : String(e), details: [] };
+      }
+    },
+
+    /** The choices of a "select" setting, as its list shows them (also when the plugin fills them in). */
+    async settingChoices(key) {
+      const o = registered.settings.get(key);
+      if (!o) throw new Error(`No setting ${key}`);
+      const list = typeof o.options === 'function' ? await o.options() : o.options || [];
+      // Array.from: a plain array of this side (the plugin's comes from its sandbox).
+      return Array.from(list, (c) => (c && typeof c === 'object' ? { value: String(c.value), label: String(c.label ?? c.value) } : { value: String(c), label: String(c) }));
     },
 
     /** The settings the user sees (manifest.json and registerSetting). */
-    settings: () => [...registered.settings.entries()].map(([key, o]) => ({ key, label: o.label ?? key, type: o.type ?? 'text', default: o.default })),
+    settings: () =>
+      [...registered.settings.entries()].map(([key, o]) => ({
+        key,
+        label: o.label ?? key,
+        type: o.type ?? 'text',
+        default: o.default,
+        required: o.required === true,
+        help: o.help,
+        group: o.group,
+      })),
     /** Fill in a setting, as the user does on the plugin's page. */
     setSetting: (key, value) => void (record.settings[key] = String(value)),
 

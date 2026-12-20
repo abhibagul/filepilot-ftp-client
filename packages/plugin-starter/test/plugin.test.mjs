@@ -25,10 +25,30 @@ test('step: reads only the file it is given', async () => {
   await assert.rejects(plugin.runStep('count-lines', { file: plugin.place('/notes/missing.txt') }), /No such file/);
 });
 
-test('command: counts the words of the chosen files', async () => {
+test('command: counts the words of one file', async () => {
   const plugin = await loadPlugin({ files });
-  const { message } = await plugin.runCommand('word-count', ['/notes/todo.txt', '/notes/readme.md']);
-  assert.equal(message, '9 words in 2 file(s)');
+  const { message } = await plugin.runCommand('word-count', ['/notes/todo.txt']);
+  assert.equal(message, '7 words in todo.txt');
+});
+
+test('command: several files get a result window, with progress and Stop', async () => {
+  const plugin = await loadPlugin({ files });
+  const { outcome, progress } = await plugin.runCommand('word-count', ['/notes/todo.txt', '/notes/readme.md']);
+  assert.deepEqual(outcome, {
+    title: 'Words counted',
+    stats: [
+      { label: 'Words', value: 9 },
+      { label: 'Files', value: 2 },
+    ],
+    details: ['todo.txt: 7 words', 'readme.md: 2 words'],
+  });
+  assert.deepEqual(progress, [
+    { done: 0, total: 2, text: 'todo.txt' },
+    { done: 1, total: 2, text: 'readme.md' },
+  ]);
+  // Stop pressed after the first file: it reports what it did.
+  const stopped = await plugin.runCommand('word-count', ['/notes/todo.txt', '/notes/readme.md'], { stopAfter: 1 });
+  assert.deepEqual(stopped.outcome.details, ['todo.txt: 7 words']);
 });
 
 test('preview: a table, with the file text escaped', async () => {

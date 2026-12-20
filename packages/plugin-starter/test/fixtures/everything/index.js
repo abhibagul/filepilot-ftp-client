@@ -3,6 +3,22 @@
 // test/harness.test.mjs. Not part of your plugin: delete it if you like.
 
 FilePilotAPI.registerSetting('shout', { label: 'Shout', type: 'boolean', default: false });
+FilePilotAPI.registerSetting('lang', { label: 'Language', type: 'select', required: true, options: async () => [{ value: 'en', label: 'English' }, 'fr'] });
+
+// Test settings: says what works, or what to fix.
+FilePilotAPI.registerCheck(async () => {
+  const lang = await FilePilotAPI.getSetting('lang');
+  if (!lang) return { ok: false, message: 'Choose a language', details: ['Settings → Language'] };
+  return `Greeting in ${lang}`;
+});
+
+// A command that asks first.
+FilePilotAPI.registerCommand('stamp', async (ctx) => {
+  const answer = await ctx.ask({ title: 'Stamp', fields: [{ key: 'word', label: 'Word', default: 'OK' }, { key: 'loud', label: 'Loud', type: 'toggle' }] });
+  if (!answer) return;
+  const word = answer.loud ? String(answer.word).toUpperCase() : String(answer.word);
+  return `${word}: ${ctx.files.map((f) => f.name).join(', ')}`;
+});
 
 FilePilotAPI.registerStep('greet', async (params) => {
   const greeting = (await FilePilotAPI.getSetting('greeting')) ?? 'Hi';

@@ -1,4 +1,8 @@
 import { starterFiles } from './lib/pluginStarter';
+import { KIT_DEMO_ICON, KIT_DEMO_ID, KIT_DEMO_MANIFEST, KIT_DEMO_README, KIT_DEMO_SCRIPT } from './mock-plugins';
+
+/** Settings and plugin secrets saved while the preview runs. */
+const mockSaved: Record<string, string> = {};
 // Tauri Browser Mock
 if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
   console.log("Injecting Tauri Browser Mock...");
@@ -23,6 +27,18 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
       return id;
     },
     invoke: async (cmd: string, args?: any) => {
+      if (cmd === 'save_setting') {
+        mockSaved[args?.key] = String(args?.value ?? '');
+        return null;
+      }
+      if (cmd === 'get_setting' && args?.key in mockSaved) return mockSaved[args.key];
+      if (cmd === 'set_plugin_secret') {
+        mockSaved[`secret:${args?.pluginId}:${args?.key}`] = String(args?.value ?? '');
+        return null;
+      }
+      if (cmd === 'get_plugin_secret') return mockSaved[`secret:${args?.pluginId}:${args?.key}`] || null;
+      if (cmd === 'load_plugin_script' && args?.pluginId === KIT_DEMO_ID) return KIT_DEMO_SCRIPT;
+      if (cmd === 'plugin_page' && args?.pluginId === KIT_DEMO_ID) return { manifest: KIT_DEMO_MANIFEST, readme: KIT_DEMO_README, icon: KIT_DEMO_ICON };
       console.log("[Tauri Mock Invoke]", cmd, args);
       if (cmd === 'plugin:event|listen') {
         listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]);
@@ -73,6 +89,7 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
       }
       if (cmd === 'list_plugins') {
         return [
+          { enabled: true, manifest: KIT_DEMO_MANIFEST, icon: KIT_DEMO_ICON },
           { enabled: true, manifest: JSON.parse(starterFiles('Word tools')['manifest.json']) },
           {
             enabled: true,

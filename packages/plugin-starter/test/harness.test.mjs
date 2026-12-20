@@ -10,7 +10,7 @@ test('settings: from manifest.json and the code, with their defaults', async () 
   const plugin = await loadPlugin({ dir });
   assert.deepEqual(
     plugin.settings().map((s) => s.key),
-    ['greeting', 'shout'],
+    ['greeting', 'shout', 'lang'],
   );
   // Not filled in yet: the default.
   assert.equal((await plugin.runStep('greet', { who: 'Sam' })).message, 'Hello, Sam');
@@ -61,4 +61,26 @@ test('the harness says what FilePilot would not accept', async () => {
   // A listing entry without its full path, for example.
   plugin.registered.protocol.handler.stat = async () => ({ name: 'x', entry_type: 'file' });
   await assert.rejects(conn.stat('/x'), /"path" must be the full path/);
+});
+
+test('settings: the Test button, and choices the plugin fills in', async () => {
+  const plugin = await loadPlugin({ dir });
+  assert.deepEqual(await plugin.settingChoices('lang'), [
+    { value: 'en', label: 'English' },
+    { value: 'fr', label: 'fr' },
+  ]);
+  assert.deepEqual(await plugin.check(), { ok: false, message: 'Choose a language', details: ['Settings → Language'] });
+  plugin.setSetting('lang', 'fr');
+  assert.deepEqual(await plugin.check(), { ok: true, message: 'Greeting in fr', details: [] });
+});
+
+test('commands that ask: the answers, cancelling, and never in workflow steps', async () => {
+  const plugin = await loadPlugin({ dir });
+  // Unanswered fields keep their defaults, as the dialog starts with them.
+  assert.equal((await plugin.runCommand('stamp', ['/a.txt'])).message, 'OK: a.txt');
+  const loud = await plugin.runCommand('stamp', ['/a.txt', '/b.txt'], { answers: { word: 'done', loud: true } });
+  assert.equal(loud.message, 'DONE: a.txt, b.txt');
+  assert.equal(loud.asked[0].title, 'Stamp');
+  // Cancel: the command returns nothing, and FilePilot says nothing.
+  assert.equal((await plugin.runCommand('stamp', ['/a.txt'], { answers: null })).message, undefined);
 });

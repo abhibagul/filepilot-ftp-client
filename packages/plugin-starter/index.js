@@ -15,11 +15,25 @@ FilePilotAPI.registerStep('count-lines', async (params, ctx) => {
 // A command in the right-click menu of .txt and .md files, the command palette and the toolbar.
 FilePilotAPI.registerCommand('word-count', async (ctx) => {
   let words = 0;
-  for (const file of ctx.files) {
-    const text = await ctx.readText(file.path);
-    words += text.split(/\s+/).filter(Boolean).length;
+  /** @type {string[]} */
+  const details = [];
+  for (const [i, file] of ctx.files.entries()) {
+    // A card with a bar and Stop while it works; false once Stop is pressed.
+    if (!(await ctx.progress(i, ctx.files.length, file.name))) break;
+    const n = (await ctx.readText(file.path)).split(/\s+/).filter(Boolean).length;
+    words += n;
+    details.push(`${file.name}: ${n} words`);
   }
-  return `${words} words in ${ctx.files.length} file(s)`;
+  // One file: a short notice. Several: a result window with the figures and a line each.
+  if (ctx.files.length === 1) return `${words} words in ${ctx.files[0].name}`;
+  return {
+    title: 'Words counted',
+    stats: [
+      { label: 'Words', value: words },
+      { label: 'Files', value: details.length },
+    ],
+    details,
+  };
 });
 
 // A preview of .csv files: return HTML (no scripts; it is shown in the preview sidebar).
