@@ -306,8 +306,13 @@ export function MigrationWizardModal({ onClose }: MigrationWizardModalProps) {
             </label>
             )}
             <div className="text-xs text-text-muted">
-              Files go to <span className="font-mono text-text-secondary break-all">{finalDest || '—'}</span> on{' '}
-              {endpointLabel(dest)}
+              {finalDest ? (
+                <>
+                  Files go to <span className="font-mono text-text-secondary break-all">{finalDest}</span> on {endpointLabel(dest)}
+                </>
+              ) : (
+                <>Choose the folder on {endpointLabel(dest)} that files go to.</>
+              )}
             </div>
           </div>
 

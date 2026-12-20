@@ -109,6 +109,30 @@ export function shownColumns(visible: ColumnId[], widths: Partial<Record<ColumnI
   }));
 }
 
+/** Columns given up first when a pane is narrow; Size last. */
+const DROP_ORDER: ColumnId[] = ['group', 'owner', 'perms', 'type', 'modified', 'size'];
+/** Room the name keeps, at least (px). */
+export const MIN_NAME_WIDTH = 140;
+/** Icon, padding and gaps of a row besides the columns (px). */
+const ROW_CHROME = 48;
+
+/**
+ * The columns that fit a pane `available` px wide: the least useful are left
+ * out until the name has MIN_NAME_WIDTH. A narrow pane once showed sizes and
+ * dates with no names at all.
+ */
+export function fitColumns(columns: ShownColumn[], available: number): ShownColumn[] {
+  if (!available) return columns;
+  const gap = 8;
+  let kept = columns;
+  const need = (cs: ShownColumn[]) => cs.reduce((n, c) => n + c.width + gap, 0) + ROW_CHROME + MIN_NAME_WIDTH;
+  for (const id of DROP_ORDER) {
+    if (need(kept) <= available) break;
+    kept = kept.filter((c) => c.id !== id);
+  }
+  return kept;
+}
+
 /** Names starting with a dot are hidden on Unix systems. */
 export const isDotfile = (name: string) => name.startsWith('.') && name !== '.' && name !== '..';
 

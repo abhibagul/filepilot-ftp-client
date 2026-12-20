@@ -370,7 +370,7 @@ function SpeedNow() {
   const pts = speedHistory.map((v, i) => `${(i * step).toFixed(1)},${(H - 2 - (v / max) * (H - 4)).toFixed(1)}`).join(' ');
 
   return (
-    <div className="hidden @lg:flex items-center gap-2" title={`Now ${formatSpeed(now)} · average ${formatSpeed(avg)} · peak ${formatSpeed(peak)} (last 30 s)`}>
+    <div className="hidden @4xl:flex items-center gap-2" title={`Now ${formatSpeed(now)} · average ${formatSpeed(avg)} · peak ${formatSpeed(peak)} (last 30 s)`}>
       <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden className="overflow-visible">
         {pts && (
           <>

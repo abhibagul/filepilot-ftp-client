@@ -160,7 +160,7 @@ export function BatchRenameModal({ isOpen, onClose, pane, selectedPaths }: Batch
         {/* Header */}
         <div className="flex items-center gap-2 mb-4 border-b border-border pb-3">
           <Type size={16} className="text-brand-400" />
-          <h3 className="text-sm font-bold">Batch Rename ({selectedPaths.length} items)</h3>
+          <h3 className="text-sm font-bold">Batch rename ({selectedPaths.length} {selectedPaths.length === 1 ? 'item' : 'items'})</h3>
         </div>
 
         {/* Options Grid */}

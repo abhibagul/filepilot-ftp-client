@@ -161,9 +161,10 @@ function AvailableRow({ p }: { p: CatalogPlugin }) {
         disabled={busyId !== null || tooNew}
         title={tooNew ? `Needs FilePilot ${p.min_app_version} or newer` : `Install ${p.name}`}
         aria-label={`Install ${p.name}`}
-        className="shrink-0 inline-flex items-center gap-1 h-6 px-2 rounded-md border border-brand-500/60 bg-transparent hover:bg-brand-500/10 text-brand-400 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+        // An icon only: the narrow side panel needs the room for the name.
+        className="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-md border border-brand-500/60 bg-transparent hover:bg-brand-500/10 text-brand-600 dark:text-brand-300 cursor-pointer disabled:opacity-50"
       >
-        {busyId === p.id ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />} Install
+        {busyId === p.id ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
       </button>
     </div>
   );

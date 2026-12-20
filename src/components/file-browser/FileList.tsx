@@ -13,7 +13,7 @@ import { useModalStore } from '../../stores/modalStore';
 import * as api from '../../lib/tauri-api';
 import { ContextMenu } from '../layout/sidebar/ContextMenu';
 import { deleteSelection, rowAction, transferSelection, type FileListCommand } from '../../lib/fileActions';
-import { useViewPrefs, shownColumns, isDotfile, COLUMNS, UNIX_ONLY, clampWidth, type ColumnId } from '../../lib/viewPrefs';
+import { useViewPrefs, shownColumns, fitColumns, isDotfile, COLUMNS, UNIX_ONLY, clampWidth, type ColumnId } from '../../lib/viewPrefs';
 import { viewKeyFor } from '../../lib/viewKey';
 import { useIdNames } from '../../lib/idNames';
 import { patternMatcher } from '../../lib/pattern';
@@ -56,7 +56,10 @@ export function FileList({
   const showDotfiles = useViewPrefs((s) => !s.hideDotfiles.includes(viewKey));
   const visibleColumns = useViewPrefs((s) => s.columns[pane]);
   const columnWidths = useViewPrefs((s) => s.widths[pane]);
-  const columns = useMemo(() => shownColumns(visibleColumns, columnWidths, showPerms), [visibleColumns, columnWidths, showPerms]);
+  const chosenColumns = useMemo(() => shownColumns(visibleColumns, columnWidths, showPerms), [visibleColumns, columnWidths, showPerms]);
+  // A narrow pane leaves out columns, so the name always has room.
+  const [paneWidth, setPaneWidth] = useState(0);
+  const columns = useMemo(() => fitColumns(chosenColumns, paneWidth), [chosenColumns, paneWidth]);
   const wantsNames = columns.some((c) => c.id === 'owner' || c.id === 'group');
   const idNames = useIdNames(paneConnId, wantsNames);
   const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number } | null>(null);
@@ -738,6 +741,16 @@ export function FileList({
 
     window.dispatchEvent(new CustomEvent('trigger-transfer-queue', { detail: { isUpload, files } }));
   };
+
+  // The pane's width, once the list is shown (not while loading or empty).
+  const listShown = !loading && !error && displayEntries.length > 0;
+  useEffect(() => {
+    const el = parentRef.current;
+    if (!listShown || !el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(([entry]) => setPaneWidth(Math.round(entry.contentRect.width)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [listShown]);
 
   if (loading) {
     return (

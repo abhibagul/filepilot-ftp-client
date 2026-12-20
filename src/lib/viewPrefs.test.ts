@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest';
-import { loadViewPrefs, shownColumns, typeLabel, useViewPrefs, isDotfile, clampWidth } from './viewPrefs';
+import { loadViewPrefs, shownColumns, fitColumns, typeLabel, useViewPrefs, isDotfile, clampWidth, MIN_NAME_WIDTH } from './viewPrefs';
 import { cellText, compareBy } from '../components/file-browser/columns';
 import type { RemoteEntry } from '../types/file';
 
@@ -69,5 +69,22 @@ describe('view settings', () => {
     expect(cellText('owner', file('a'))).toBe('—');
     const sorted = [file('b.php'), file('a.css'), file('c.js')].sort((x, y) => compareBy('type', x, y));
     expect(sorted.map((f) => f.name)).toEqual(['a.css', 'c.js', 'b.php']);
+  });
+
+  it('leaves out columns in a narrow pane so the name keeps its room', () => {
+    const all = shownColumns(['type', 'size', 'modified', 'perms', 'owner', 'group'], {}, true);
+    const ids = (w: number) => fitColumns(all, w).map((c) => c.id);
+    expect(ids(1400)).toEqual(['type', 'size', 'modified', 'perms', 'owner', 'group']);
+    // A 1024 px window: the right pane is about 375 px.
+    expect(ids(375)).toEqual(['size']);
+    expect(ids(480)).toEqual(['size', 'modified']);
+    expect(ids(520)).toEqual(['type', 'size', 'modified']);
+    // Whatever is kept leaves the name its room.
+    for (const w of [300, 375, 450, 600, 800]) {
+      const used = fitColumns(all, w).reduce((n, c) => n + c.width + 8, 0) + 48;
+      expect(w - used >= MIN_NAME_WIDTH || fitColumns(all, w).length === 0).toBe(true);
+    }
+    // Not measured yet: all of them.
+    expect(fitColumns(all, 0)).toHaveLength(6);
   });
 });
