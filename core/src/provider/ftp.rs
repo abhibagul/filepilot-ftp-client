@@ -428,13 +428,27 @@ fn entry_from_listing(file: &FtpFile, line: &str, full_path: &str) -> RemoteEntr
         path: full_path.to_string(),
         entry_type: if is_dir { EntryType::Directory } else { EntryType::File },
         size: if is_dir { None } else { Some(file.size() as u64) },
-        modified: Some(chrono::DateTime::<chrono::Utc>::from(file.modified())),
+        modified: Some(listed_time(chrono::DateTime::<chrono::Utc>::from(file.modified()), line, chrono::Utc::now())),
         permissions: parse_ftp_permissions(line).or_else(|| {
             Some(if is_dir { "drwxr-xr-x".to_string() } else { "-rw-r--r--".to_string() })
         }),
         owner: list_owner(line).map(|(o, _)| o),
         group: list_owner(line).map(|(_, g)| g),
     }
+}
+
+/// LIST gives recent files a date without a year ("Dec 18 01:52"), which the
+/// parser puts in the current year: in January that is in the future. Like
+/// `ls`, such a date more than a day ahead is last year's.
+fn listed_time(t: chrono::DateTime<chrono::Utc>, line: &str, now: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+    use chrono::Datelike;
+    let yearless = line.split_whitespace().any(|w| w.len() == 5 && w.as_bytes()[2] == b':' && w.chars().filter(|c| c.is_ascii_digit()).count() == 4);
+    if yearless && t > now + chrono::Duration::days(1) {
+        if let Some(earlier) = t.with_year(t.year() - 1) {
+            return earlier;
+        }
+    }
+    t
 }
 
 /// Owner and group from a Unix-style LIST line:
@@ -1057,6 +1071,18 @@ mod tests {
 
         assert!(parse_mlsd_line("type=cdir;modify=20240101000000; .", "/").is_none());
         assert!(parse_mlsd_line("type=pdir;modify=20240101000000; ..", "/").is_none());
+
+        // A date without a year, read in January: last December, not next.
+        use chrono::TimeZone;
+        let now = chrono::Utc.with_ymd_and_hms(2027, 1, 3, 12, 0, 0).unwrap();
+        let parsed = chrono::Utc.with_ymd_and_hms(2027, 12, 18, 1, 52, 0).unwrap();
+        let line = "-rw-r--r--   1 u g  12 Dec 18 01:52 notes.txt";
+        assert_eq!(listed_time(parsed, line, now), chrono::Utc.with_ymd_and_hms(2026, 12, 18, 1, 52, 0).unwrap());
+        // With a year, or not ahead: as listed.
+        let dated = "-rw-r--r--   1 u g  12 Dec 18  2027 notes.txt";
+        assert_eq!(listed_time(parsed, dated, now), parsed);
+        let recent = chrono::Utc.with_ymd_and_hms(2027, 1, 2, 9, 0, 0).unwrap();
+        assert_eq!(listed_time(recent, line, now), recent);
         assert!(parse_mlsd_line("garbage", "/").is_none());
         let link = parse_mlsd_line("type=OS.unix=slink:/etc;modify=20240101000000; etc", "/").unwrap();
         assert_eq!(link.entry_type, EntryType::Symlink);
