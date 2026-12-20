@@ -240,7 +240,7 @@ const PERMISSION_MORE: Record<Permission, string> = {
   'files:read': 'Only the files you run it on, or that a workflow step gives it.',
   'files:write': 'Only next to those files. Production servers need your consent.',
   ssh: 'Only on the server it is given; FilePilot asks you once per server.',
-  uploads: 'Paths, server and web addresses of what you upload, after it is uploaded; never the files themselves.',
+  uploads: 'Paths, server and web addresses of what you upload, delete or rename on servers, after the change; never the files themselves.',
 };
 
 /** What it may do, then what it never can. `bare`: for the page's rail. */

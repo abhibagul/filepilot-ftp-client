@@ -64,7 +64,7 @@ const MAY: Record<Permission, string> = {
   'files:read': 'Read files it is given',
   'files:write': 'Save files next to them',
   ssh: 'Run SSH commands',
-  uploads: 'Know what you upload',
+  uploads: 'Know what you change on servers',
 };
 
 const btn =

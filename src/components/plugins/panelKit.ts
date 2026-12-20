@@ -156,13 +156,16 @@ label.fp-check { display: inline-flex; align-items: center; gap: 7px; font-size:
 .fp-stat-label { font-size: 11px; color: var(--fp-muted); }
 
 /* Lists and tables */
-.fp-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--fp-border); border-radius: 10px; overflow: hidden; background: var(--fp-card); }
+.fp-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--fp-border); border-radius: 10px; background: var(--fp-card); }
+/* Rounded ends without clipping (tooltips may reach outside the list). */
+.fp-list > li:first-child { border-top-left-radius: 9px; border-top-right-radius: 9px; }
+.fp-list > li:last-child { border-bottom-left-radius: 9px; border-bottom-right-radius: 9px; }
 .fp-list > li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; min-width: 0; }
 .fp-list > li + li { border-top: 1px solid var(--fp-border); }
 .fp-list > li.clickable:hover { background: var(--fp-hover); }
 /* A whole row you click: <li><button class="fp-item" data-action="…">…</button></li> */
 .fp-list > li:has(> button.fp-item) { padding: 0; }
-button.fp-item { width: 100%; height: auto; min-height: 44px; padding: 8px 12px; border: none; border-radius: 0; background: transparent; justify-content: flex-start; gap: 10px; text-align: left; font-weight: 400; }
+button.fp-item { width: 100%; height: auto; min-height: 44px; padding: 8px 12px; border: none; border-radius: inherit; background: transparent; justify-content: flex-start; gap: 10px; text-align: left; font-weight: 400; }
 button.fp-item:hover { background: var(--fp-hover); border-color: transparent; }
 button.fp-item[data-busy] { color: inherit !important; }
 button.fp-item[data-busy]::after { right: 12px; }
@@ -216,6 +219,9 @@ progress.error::-webkit-progress-value { background: var(--fp-error); }
 }
 [data-tip].tip-end:hover::after, [data-tip].tip-end:focus-visible::after { left: auto; right: 0; transform: none; }
 [data-tip].tip-start:hover::after, [data-tip].tip-start:focus-visible::after { left: 0; transform: none; }
+[data-tip].tip-below:hover::after, [data-tip].tip-below:focus-visible::after { bottom: auto; top: calc(100% + 6px); }
+/* A label with an explanation: dotted underline, the tooltip on hover or focus. */
+.fp-explained { text-decoration: underline dotted var(--fp-muted); text-underline-offset: 3px; cursor: help; }
 .fp-info { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%;
   border: 1px solid var(--fp-border-2); color: var(--fp-muted); font-size: 9.5px; font-weight: 700; font-style: normal; cursor: help; flex-shrink: 0; }
 .fp-info::before { content: 'i'; }

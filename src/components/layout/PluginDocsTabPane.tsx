@@ -334,9 +334,20 @@ export function PluginDocsTabPane() {
               <code className={c}>ctx.connection</code> is the connection the files are on: its saved profile’s{' '}
               <code className={c}>id</code> (stable, unlike its name), <code className={c}>name</code> and{' '}
               <code className={c}>website</code> (<code className={c}>{'{ url, root }'}</code> from the connection’s settings → Website,
-              or null). Each file then has its <code className={c}>url</code> (null outside that folder). When a connection has no
+              or null; and <code className={c}>production</code>). Each file then has its <code className={c}>url</code> (null outside that folder). When a connection has no
               website, <code className={c}>await ctx.askWebsite({'{ url, root }'})</code> has FilePilot ask for it, with your suggestion
               filled in, and save it in the connection; it gives the website, or null when the person cancels.
+            </P>
+            <h3 className="m-0 text-sm font-bold text-text-primary">Changes on servers</h3>
+            <P>
+              With the <code className={c}>uploads</code> permission, <code className={c}>FilePilotAPI.onChange(handler)</code> hears about
+              files uploaded, deleted, renamed or brought back from the bin on servers, a few seconds after the changes stop, in one
+              batch (<code className={c}>onUpload</code>: uploads only). Each item has <code className={c}>change</code>,{' '}
+              <code className={c}>path</code>, <code className={c}>isDir</code>, <code className={c}>url</code>, its{' '}
+              <code className={c}>connection</code>, and for a rename <code className={c}>from</code> and <code className={c}>fromUrl</code>.
+              Return a sentence to show it, or nothing to stay quiet. In workflow steps, <code className={c}>ctx.changed</code> lists the
+              same for what earlier steps of the run changed (Copy, Sync, Move, Write, Delete, Rename), e.g. to clear a cache of just those
+              files.
             </P>
           </Section>
 

@@ -38,7 +38,7 @@
           "Read the files a step or command is given",
           "Save files next to the files it is given",
           "Run commands over SSH on the server it is given (the user allows it once per server)",
-          "Learn which files are uploaded (FilePilotAPI.onUpload): their paths, server and web addresses"
+          "Learn which files are uploaded, deleted or renamed on servers (FilePilotAPI.onUpload, onChange, ctx.changed in steps): their paths, server and web addresses"
         ]
       }
     },
