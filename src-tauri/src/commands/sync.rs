@@ -43,24 +43,38 @@ pub struct SyncOptions {
 type LocalItem = (PathBuf, u64, DateTime<Utc>);
 type RemoteItem = (String, u64, Option<DateTime<Utc>>);
 
+/// The relative path of `path` under `base`, with `/`.
+fn rel_of(path: &Path, base: &Path) -> String {
+    path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+/// Walk a local tree. `not_compared` gets what is there but not compared
+/// (links, folders that could not be read): nothing there is deleted or
+/// written over, as it would look missing.
 fn collect_local_recursive(
     dir: &Path,
     base_dir: &Path,
     exclude: &ExcludeSet,
     entries: &mut Vec<(String, LocalItem)>,
+    not_compared: &mut Vec<String>,
 ) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for entry in rd.flatten() {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        not_compared.push(rel_of(dir, base_dir));
+        return;
+    };
+    for entry in rd {
+        let Ok(entry) = entry else {
+            // An entry that cannot be read: the whole folder is in doubt.
+            not_compared.push(rel_of(dir, base_dir));
+            continue;
+        };
         let path = entry.path();
-        let rel_path = path
-            .strip_prefix(base_dir)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel_path = rel_of(&path, base_dir);
         if exclude.is_excluded(&rel_path) {
             continue;
         }
         if entry.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
+            not_compared.push(rel_path);
             continue;
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -68,12 +82,16 @@ fn collect_local_recursive(
             continue;
         }
         if path.is_dir() {
-            collect_local_recursive(&path, base_dir, exclude, entries);
+            collect_local_recursive(&path, base_dir, exclude, entries, not_compared);
         } else if path.is_file() {
             if let Ok(meta) = entry.metadata() {
                 let modified = meta.modified().ok().map(DateTime::<Utc>::from).unwrap_or_else(Utc::now);
                 entries.push((rel_path, (path, meta.len(), modified)));
+            } else {
+                not_compared.push(rel_path);
             }
+        } else {
+            not_compared.push(rel_path);
         }
     }
 }
@@ -90,18 +108,22 @@ fn collect_remote_recursive<'a>(
     rel_prefix: String,
     exclude: &'a ExcludeSet,
     entries: &'a mut Vec<(String, RemoteItem)>,
+    not_compared: &'a mut Vec<String>,
     depth: u32,
 ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
         if depth > 64 {
+            not_compared.push(rel_prefix);
             return Ok(()); // guard against link loops
         }
         let listing = match provider.list_dir(&dir).await {
             Ok(l) => l,
-            // The root must be readable; a subfolder we cannot read is skipped.
+            // The root must be readable; a subfolder we cannot read is not
+            // compared (its files would look deleted).
             Err(e) if depth == 0 => return Err(format!("Cannot list {}: {}", dir, e)),
             Err(e) => {
-                tracing::warn!("Skipping unreadable folder {}: {}", dir, e);
+                tracing::warn!("Not comparing unreadable folder {}: {}", dir, e);
+                not_compared.push(rel_prefix);
                 return Ok(());
             }
         };
@@ -120,17 +142,23 @@ fn collect_remote_recursive<'a>(
             match entry.entry_type {
                 filepilot_core::provider::EntryType::Directory => {
                     if entry.path != dir && !entry.path.is_empty() {
-                        collect_remote_recursive(provider, entry.path.clone(), rel, exclude, entries, depth + 1).await?;
+                        collect_remote_recursive(provider, entry.path.clone(), rel, exclude, entries, not_compared, depth + 1).await?;
                     }
                 }
                 filepilot_core::provider::EntryType::File => {
                     entries.push((rel, (entry.path.clone(), entry.size.unwrap_or(0), entry.modified)));
                 }
-                _ => {}
+                // Links and special files: there, but not compared.
+                _ => not_compared.push(rel),
             }
         }
         Ok(())
     })
+}
+
+/// Is `rel` one of `paths`, or inside one of them?
+fn is_under_any(rel: &str, paths: &[String]) -> bool {
+    paths.iter().any(|p| rel == p || (rel.len() > p.len() && rel.starts_with(p.as_str()) && rel.as_bytes()[p.len()] == b'/'))
 }
 
 /// Timestamps closer than this are treated as equal (FAT, FTP and some
@@ -160,17 +188,22 @@ pub async fn compare_directories(
 
     // Walking a large local tree is blocking work: keep it off the async
     // runtime.
-    let local_items = {
+    let (local_items, mut not_compared) = {
         let base = local_base.clone();
         let exclude = exclude.clone();
         tokio::task::spawn_blocking(move || {
             let mut items = Vec::new();
-            collect_local_recursive(&base, &base, &exclude, &mut items);
-            items
+            let mut not_compared = Vec::new();
+            collect_local_recursive(&base, &base, &exclude, &mut items, &mut not_compared);
+            (items, not_compared)
         })
         .await
         .map_err(|e| e.to_string())?
     };
+    // The folder itself must be readable: else everything would look deleted.
+    if not_compared.iter().any(|p| p.is_empty()) {
+        return Err(format!("Cannot read the folder {} on this computer.", options.local_dir));
+    }
 
     let active = state
         .connections
@@ -183,7 +216,7 @@ pub async fn compare_directories(
     let mut remote_items = Vec::new();
     {
         let provider = active.provider.read().await;
-        collect_remote_recursive(&**provider, options.remote_dir.clone(), String::new(), &exclude, &mut remote_items, 0)
+        collect_remote_recursive(&**provider, options.remote_dir.clone(), String::new(), &exclude, &mut remote_items, &mut not_compared, 0)
             .await?;
     }
 
@@ -229,6 +262,9 @@ pub async fn compare_directories(
 
     let mut differences = Vec::new();
     let mut diff = |rel: &str, local: Option<&LocalItem>, remote: Option<&RemoteItem>, action: &str, reason: &str| {
+        // In or at something not compared on one side (a link, a folder that
+        // could not be read): left alone, as its copy only looks missing.
+        let (action, reason) = if action != "in_sync" && is_under_any(rel, &not_compared) { ("in_sync", "not_compared") } else { (action, reason) };
         let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
         differences.push(SyncDifference {
             name,
@@ -590,4 +626,36 @@ pub async fn resolve_conflict(
     }
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod not_compared_tests {
+    use super::*;
+
+    #[test]
+    fn inside_what_was_not_compared() {
+        let skipped = vec!["wp-content/uploads".to_string(), "config.php".to_string()];
+        assert!(is_under_any("wp-content/uploads", &skipped));
+        assert!(is_under_any("wp-content/uploads/2026/a.jpg", &skipped));
+        assert!(is_under_any("config.php", &skipped));
+        assert!(!is_under_any("wp-content/uploads-old/a.jpg", &skipped));
+        assert!(!is_under_any("wp-content/index.php", &skipped));
+        assert!(!is_under_any("config.php.bak", &skipped));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_compared() {
+        let base = std::env::temp_dir().join(format!("fp-sync-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("a")).unwrap();
+        std::fs::write(base.join("a/x.txt"), "x").unwrap();
+        let (mut items, mut skipped) = (Vec::new(), Vec::new());
+        collect_local_recursive(&base, &base, &ExcludeSet::new(&Vec::<String>::new()), &mut items, &mut skipped);
+        assert_eq!(items.len(), 1);
+        assert!(skipped.is_empty());
+        // Gone (or unreadable) while walking: noted, not taken as empty.
+        let (mut items, mut skipped) = (Vec::new(), Vec::new());
+        collect_local_recursive(&base.join("missing"), &base, &ExcludeSet::new(&Vec::<String>::new()), &mut items, &mut skipped);
+        assert_eq!(skipped, vec!["missing".to_string()]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

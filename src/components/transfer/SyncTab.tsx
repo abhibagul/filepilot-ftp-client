@@ -55,6 +55,7 @@ const REASONS: Record<string, string> = {
   deleted_local: 'Deleted on this computer',
   deleted_remote: 'Deleted on the server',
   not_in_source: 'Not in the source',
+  not_compared: 'Left alone: a link, or in a folder that could not be read',
 };
 
 const DEFAULT_EXCLUDE = 'node_modules, .git, .DS_Store, Thumbs.db, desktop.ini';
@@ -138,6 +139,13 @@ export function SyncTab() {
       });
       const diffs = results.filter((r) => r.action !== 'in_sync').sort((a, b) => a.path.localeCompare(b.path));
       setDifferences(diffs);
+      // Things left alone because one side could not be compared: say so.
+      const leftAlone = results.filter((r) => r.reason === 'not_compared').length;
+      if (leftAlone > 0) {
+        useToastStore
+          .getState()
+          .addToast(`${leftAlone} ${leftAlone === 1 ? 'file was' : 'files were'} left alone: ${leftAlone === 1 ? 'it is' : 'they are'} a link, or in a folder that could not be read on one side.`, 'warning', 8000);
+      }
       setFilter('all');
       setChoices({});
       // Everything is selected except conflicts, which need a decision.
