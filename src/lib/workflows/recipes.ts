@@ -5,6 +5,7 @@
 import { newStep } from './catalog';
 import { newStepId } from './tree';
 import type { Location, Step, Trigger, Workflow } from './types';
+import { shellWord } from '../terminalHere';
 
 export type RecipeCategory = 'Backups' | 'Websites' | 'Files' | 'Alerts';
 
@@ -120,7 +121,7 @@ export const RECIPES: Recipe[] = [
       steps: [
         step('ask', { question: 'Upload {workflow} to the server now?' }),
         step('sync', { from: local(a.project), to: at(a.server, a.remote), exclude: a.exclude ?? '' }),
-        ...(a.after?.trim() ? [step('ssh', { server: a.server, commands: `cd ${a.remote}\n${a.after.trim()}` })] : []),
+        ...(a.after?.trim() ? [step('ssh', { server: a.server, commands: `cd -- ${shellWord(a.remote)}\n${a.after.trim()}` })] : []),
         step('desktop-notify', { title: '{workflow}', message: 'Deployed ({time})' }),
         ...chat(a, '🚀 {workflow}: deployed'),
       ],
@@ -146,7 +147,7 @@ export const RECIPES: Recipe[] = [
         description: 'Needs WP-CLI (the wp command) on the server.',
         trigger: daily(a.time),
         steps: [
-          step('ssh', { server: a.server, commands: `cd ${a.wp}\nwp db export ${dump} --quiet` }),
+          step('ssh', { server: a.server, commands: `cd -- ${shellWord(a.wp)}\nwp db export ${dump} --quiet` }),
           step('mkdir', { folder: local(folder) }),
           step('copy', { from: at(a.server, dump), to: local(folder) }),
           step('copy', { from: at(a.server, `${a.wp.replace(/\/+$/, '')}/wp-content`), to: local(folder) }),

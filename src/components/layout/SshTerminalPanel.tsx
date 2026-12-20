@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { takeTerminalDir, cdCommand, TERMINAL_HERE_EVENT } from '../../lib/terminalHere';
+import { takeTerminalDir, cdCommand, shellWord, TERMINAL_HERE_EVENT } from '../../lib/terminalHere';
 import { Terminal } from 'xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import { SearchAddon } from 'xterm-addon-search';
@@ -585,7 +585,7 @@ export function SshTerminalPanel() {
     lastSyncPathRef.current = currentRemotePath;
 
     // Send cd command to terminal to force it to align
-    const cdCmd = `cd "${sshTarget}"\n`;
+    const cdCmd = cdCommand(sshTarget);
     const bytes = Array.from(new TextEncoder().encode(cdCmd));
     invoke('write_ssh_input', { tabId: activeTabId, data: bytes }).catch(() => {});
     
@@ -853,7 +853,7 @@ export function SshTerminalPanel() {
       updateTabDirectory(activeTabId, sshTarget);
 
       // Send cd command to the terminal
-      const cdCmd = `cd "${sshTarget}"\n`;
+      const cdCmd = cdCommand(sshTarget);
       const bytes = Array.from(new TextEncoder().encode(cdCmd));
       invoke('write_ssh_input', { tabId: activeTabId, data: bytes }).catch(() => {});
     }
@@ -966,10 +966,9 @@ export function SshTerminalPanel() {
 
     const draggedItem = useFileSystemStore.getState().draggedItem;
     if (draggedItem && draggedItem.entry) {
-      let path = draggedItem.entry.path;
-      if (path.includes(' ')) {
-        path = `"${path}"`;
-      }
+      // One shell word: names with spaces, quotes, $ or ` are not expanded.
+      const raw = draggedItem.entry.path;
+      const path = /^[\w@%+=:,./-]+$/.test(raw) ? raw : shellWord(raw);
       const bytes = Array.from(new TextEncoder().encode(path));
       invoke('write_ssh_input', { tabId: paneId, data: bytes }).catch(() => {});
       
@@ -1325,7 +1324,7 @@ export function SshTerminalPanel() {
             const sshTarget = translateSftpToSsh(tabSftpHome, tab.user, tab.homeDir, tabSftpHome);
             updateTabDirectory(tab.id, sshTarget);
             lastSyncPathRef.current = currentRemotePath;
-            const initCmd = `export TERM=xterm-256color; [ -f /etc/profile ] && . /etc/profile; [ -f ~/.bashrc ] && . ~/.bashrc; alias ls='ls --color=auto' 2>/dev/null; alias grep='grep --color=auto' 2>/dev/null; export LS_COLORS="di=1;32"; echo "===FP_HOME:\$HOME==="; cd "${sshTarget}"; clear\n`;
+            const initCmd = `export TERM=xterm-256color; [ -f /etc/profile ] && . /etc/profile; [ -f ~/.bashrc ] && . ~/.bashrc; alias ls='ls --color=auto' 2>/dev/null; alias grep='grep --color=auto' 2>/dev/null; export LS_COLORS="di=1;32"; echo "===FP_HOME:\$HOME==="; cd -- ${shellWord(sshTarget)}; clear\n`;
             const initBytes = Array.from(new TextEncoder().encode(initCmd));
             invoke('write_ssh_input', { tabId: paneId, data: initBytes }).catch(() => {});
           } else {
@@ -1536,10 +1535,9 @@ export function SshTerminalPanel() {
         } else {
           // Paste clipboard content to terminal PTY input
           const text = await navigator.clipboard.readText();
-          if (text) {
-            const bytes = Array.from(new TextEncoder().encode(text));
-            invoke('write_ssh_input', { tabId: targetPaneId, data: bytes }).catch(() => {});
-          }
+          // As the terminal's own paste: with bracketed paste (when the shell
+          // asks for it) several lines wait for Enter instead of running.
+          if (text) session?.term.paste(text);
         }
       } catch (err) {
         console.error('Failed to handle right click copy/paste:', err);

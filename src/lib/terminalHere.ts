@@ -19,7 +19,15 @@ export function takeTerminalDir(): string | null {
   return p;
 }
 
+/** `s` as one shell word: nothing in it is expanded (a leading ~/ still means home). */
+export function shellWord(s: string): string {
+  const q = (x: string) => `'${x.replace(/'/g, `'\\''`)}'`;
+  if (s === '~') return '~';
+  if (s.startsWith('~/')) return `~/${q(s.slice(2))}`;
+  return q(s);
+}
+
 /** `cd` to `dir` as one shell word (nothing in it is expanded). */
 export function cdCommand(dir: string): string {
-  return `cd -- '${dir.replace(/'/g, `'\\''`)}'\n`;
+  return `cd -- ${shellWord(dir)}\n`;
 }

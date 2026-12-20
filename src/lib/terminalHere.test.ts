@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { cdCommand, openTerminalHere, takeTerminalDir, TERMINAL_HERE_EVENT } from './terminalHere';
+import { cdCommand, openTerminalHere, shellWord, takeTerminalDir, TERMINAL_HERE_EVENT } from './terminalHere';
 
 describe('terminal here', () => {
   it('hands the folder over once and announces it', () => {
@@ -15,5 +15,11 @@ describe('terminal here', () => {
 
   it('quotes the folder so nothing in it runs', () => {
     expect(cdCommand('/var/www/it\'s $(here)')).toBe("cd -- '/var/www/it'\\''s $(here)'\n");
+  });
+
+  it('keeps a leading ~/ meaning home, and quotes the rest', () => {
+    expect(shellWord('~/my site')).toBe("~/'my site'");
+    expect(shellWord('~')).toBe('~');
+    expect(shellWord('/srv/`id`/$HOME "x"')).toBe("'/srv/`id`/$HOME \"x\"'");
   });
 });
