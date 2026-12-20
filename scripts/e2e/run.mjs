@@ -251,6 +251,12 @@ async function serverTests(key) {
     assert((await app('bin', id, 'list')).items.length === 0, 'The bin is not empty after emptying it');
   });
 
+  if (key === 'ftp') {
+    await test('FTP: a paste copy says the server cannot copy (the app transfers instead)', async () => {
+      assert((await app('server', id, 'copyWithin', [`${base}/renamed.txt`, `${base}/renamed - Copy.txt`])) === false, 'FTP claimed to copy on the server');
+    });
+  }
+
   await test(`${label}: a test run changes nothing`, async () => {
     const r = await run(
       workflow(`${label} test run`, [
@@ -487,6 +493,16 @@ async function sshTests(id) {
     );
     assert(refused, 'A link replaced a real file');
     assert((await app('fp', 'readText', [id, `${base}/real.txt`])) === 'a real file', 'real.txt was changed');
+  });
+
+  await test('SSH: paste a copy on the server: the server copies the folder itself', async () => {
+    await write(`${base}/site/index.html`, 'home');
+    await write(`${base}/site/css/a.css`, 'a');
+    assert((await app('server', id, 'copyWithin', [`${base}/site`, `${base}/site - Copy`])) === true, 'The server did not copy it itself');
+    assert((await app('fp', 'readText', [id, `${base}/site - Copy/css/a.css`])) === 'a', 'The copy is incomplete');
+    assert((await app('fp', 'readText', [id, `${base}/site/index.html`])) === 'home', 'The original changed');
+    const into = await app('server', id, 'copyWithin', [`${base}/site`, `${base}/site/inner`]).then(() => null, (e) => String(e));
+    assert(into && /into itself/.test(into), `A folder was copied into itself: ${into}`);
   });
 
   await test('SSH: download packed (pack, download, unpack, clean up)', async () => {
