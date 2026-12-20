@@ -157,6 +157,8 @@ export interface BinItem {
   deleted_at: number;
   is_dir: boolean;
   size?: number | null;
+  /** The bin it is in (a connection whose login folder is read-only has one per top folder). */
+  bin?: string;
 }
 
 export interface BinOutcome {
@@ -171,7 +173,7 @@ export async function binDelete(connectionId: string, paths: string[], keepDays?
   return invoke('bin_delete', { connectionId, targets: paths.map((path) => ({ path })), keepDays: keepDays ?? null });
 }
 
-export async function binList(connectionId: string): Promise<{ root: string; items: BinItem[] }> {
+export async function binList(connectionId: string): Promise<{ root: string; roots?: string[]; items: BinItem[] }> {
   return invoke('bin_list', { connectionId });
 }
 

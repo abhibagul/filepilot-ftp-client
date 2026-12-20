@@ -85,6 +85,9 @@ pub async fn bin_delete(
 #[derive(Debug, Serialize)]
 pub struct BinListing {
     pub root: String,
+    /// Every bin in use: the login folder's, and where it is read-only, those
+    /// at the top of its folders.
+    pub roots: Vec<String>,
     pub items: Vec<BinItem>,
 }
 
@@ -94,7 +97,8 @@ pub async fn bin_list(state: State<'_, AppState>, connection_id: String) -> Resu
     let provider = conn.provider.read().await;
     let bin = Bin::of(&**provider).await;
     let items = bin.list(&**provider).await.map_err(|e| e.to_string())?;
-    Ok(BinListing { root: bin.root, items })
+    let roots = bin.roots(&**provider).await;
+    Ok(BinListing { root: bin.root, roots, items })
 }
 
 /// Put items back. Returns where each went (by id), or why not.

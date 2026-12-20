@@ -9,6 +9,12 @@
 //!
 //! The login folder, not the deleted item's folder: a bin inside a web root
 //! would publish what was deleted.
+//!
+//! Some servers give a login folder nobody may write to (chrooted SFTP: only
+//! a folder inside it is writable). Then the bin goes at the top of the
+//! deleted item's first folder under the login folder, unless that folder
+//! looks like a website (public_html, www…): there it asks before erasing,
+//! as without a bin. Listing looks in every such bin.
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -30,12 +36,34 @@ pub struct BinItem {
     pub is_dir: bool,
     /// Bytes, for a file.
     pub size: Option<u64>,
+    /// The bin it is in (set when listed; a connection can have more than one).
+    #[serde(default)]
+    pub bin: String,
 }
+
+/// Folders served as websites: no bin goes there, it would publish what was deleted.
+const WEB_ROOTS: &[&str] = &["public_html", "www", "htdocs", "html", "httpdocs", "web", "wwwroot", "public", "site", "sites", "domains"];
+
+/// A bin outside the login folder still refuses to be served, in case it is
+/// under a website after all (Apache reads this; others ignore it).
+const DENY_WEB: &str = "Require all denied\nDeny from all\n";
+
+/// How many folders of the login folder are looked through for bins.
+const MAX_FALLBACK_SCAN: usize = 60;
 
 /// Where a connection's bin is.
 #[derive(Debug, Clone)]
 pub struct Bin {
+    /// The bin in the login folder (where it goes when it can).
     pub root: String,
+    /// The login folder, to find other bins inside it.
+    home: Option<String>,
+}
+
+/// Is `path` (with `/`) the same as or below `dir`?
+fn under(path: &str, dir: &str) -> bool {
+    let d = dir.trim_end_matches('/');
+    d.is_empty() || path == d || path.starts_with(&format!("{}/", d))
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -58,17 +86,62 @@ impl Bin {
     /// The bin at the top of the connection (its login folder or bucket root).
     pub async fn of(p: &dyn TransferProvider) -> Bin {
         let home = p.resolve_path(".").await.unwrap_or_else(|_| "/".into());
-        Bin { root: join(&home, BIN_DIR) }
+        Bin { root: join(&home, BIN_DIR), home: Some(home) }
     }
 
+    /// A bin at `root` only (no other bins looked for).
     pub fn at(root: impl Into<String>) -> Bin {
-        Bin { root: root.into() }
+        Bin { root: root.into(), home: None }
     }
 
-    /// Is `path` the bin or inside it (deleting there erases for good)?
+    /// A bin at `root` in the login folder `home`, which may hold other bins.
+    pub fn in_home(home: impl Into<String>) -> Bin {
+        let home = home.into();
+        Bin { root: join(&home, BIN_DIR), home: Some(home) }
+    }
+
+    /// Is `path` in a bin (deleting there erases for good)?
     pub fn contains(&self, path: &str) -> bool {
         let p = path.trim_end_matches('/');
-        p == self.root || p.starts_with(&format!("{}/", self.root))
+        p == self.root || p.starts_with(&format!("{}/", self.root)) || p.split('/').any(|c| c == BIN_DIR)
+    }
+
+    /// The bin to use for `path` when the login folder's cannot be made: at
+    /// the top of its first folder under the login folder, never a website's.
+    fn fallback_for(&self, path: &str) -> Option<String> {
+        let home = self.home.as_deref()?;
+        let p = path.trim_end_matches('/');
+        if !under(p, home) || p == home.trim_end_matches('/') {
+            return None;
+        }
+        let rest = p[home.trim_end_matches('/').len()..].trim_start_matches('/');
+        let mut parts = rest.split('/');
+        let top = parts.next()?;
+        // The item itself is directly in the login folder: no folder to use.
+        parts.next()?;
+        if WEB_ROOTS.iter().any(|w| top.eq_ignore_ascii_case(w)) {
+            return None;
+        }
+        Some(join(&join(home, top), BIN_DIR))
+    }
+
+    /// Every bin of the connection that exists: the login folder's, and those
+    /// at the top of its folders (used where the login folder is read-only).
+    pub async fn roots(&self, p: &dyn TransferProvider) -> Vec<String> {
+        let mut roots = vec![self.root.clone()];
+        let Some(home) = self.home.as_deref() else { return roots };
+        // A login folder with its own bin is writable: no others are made.
+        if matches!(p.stat(&self.root).await, Ok(e) if e.entry_type == EntryType::Directory) {
+            return roots;
+        }
+        let Ok(entries) = p.list_dir(home).await else { return roots };
+        for e in entries.iter().filter(|e| e.entry_type == EntryType::Directory && e.name != BIN_DIR).take(MAX_FALLBACK_SCAN) {
+            let candidate = join(&join(home, e.name.trim_end_matches('/')), BIN_DIR);
+            if p.stat(&candidate).await.is_ok() {
+                roots.push(candidate);
+            }
+        }
+        roots
     }
 
     /// Move `path` to the bin. `now` (unix seconds) and `tag` (a few random
@@ -81,40 +154,68 @@ impl Bin {
         let is_dir = entry.entry_type == EntryType::Directory;
         let name = base_name(path);
         let id = format!("{}-{}", now, tag);
-        let dir = join(&self.root, &id);
-        p.mkdir(&dir, true).await?;
+        let mut root = self.root.clone();
+        let mut dir = join(&root, &id);
+        if let Err(first) = p.mkdir(&dir, true).await {
+            // The login folder is read-only: the top of the item's own folder.
+            let Some(other) = self.fallback_for(path) else { return Err(first) };
+            dir = join(&other, &id);
+            p.mkdir(&dir, true).await.map_err(|_| first)?;
+            let _ = write_text(p, &join(&other, ".htaccess"), DENY_WEB).await;
+            root = other;
+        }
         if let Err(e) = p.rename(path, &join(&dir, &name)).await {
             // Leave no empty folder behind.
             let _ = p.rmdir(&dir, true).await;
             return Err(e);
         }
-        let item = BinItem { id, name, original_path: path.trim_end_matches('/').to_string(), deleted_at: now, is_dir, size: if is_dir { None } else { entry.size } };
+        let item = BinItem {
+            id,
+            name,
+            original_path: path.trim_end_matches('/').to_string(),
+            deleted_at: now,
+            is_dir,
+            size: if is_dir { None } else { entry.size },
+            bin: root,
+        };
         // Without its note the item is still listed (from its folder), only
         // without where it came from, so a failure here is not fatal.
         let _ = write_text(p, &join(&dir, META), &serde_json::to_string(&item).unwrap_or_default()).await;
         Ok(item)
     }
 
-    /// What is in the bin, newest first.
+    /// What is in the bins, newest first.
     pub async fn list(&self, p: &dyn TransferProvider) -> Result<Vec<BinItem>, ProviderError> {
-        let entries = match p.list_dir(&self.root).await {
+        let mut items = Vec::new();
+        for root in self.roots(p).await {
+            items.extend(self.list_one(p, &root).await?);
+        }
+        items.sort_by_key(|i| std::cmp::Reverse(i.deleted_at));
+        Ok(items)
+    }
+
+    /// What is in the bin at `root`.
+    async fn list_one(&self, p: &dyn TransferProvider, root: &str) -> Result<Vec<BinItem>, ProviderError> {
+        let entries = match p.list_dir(root).await {
             Ok(e) => e,
             Err(ProviderError::NotFound(_)) => return Ok(vec![]),
             // Not every server says "not found" for a missing folder (FTP: 550).
             Err(e) => {
-                if p.stat(&self.root).await.is_err() {
-                    return Ok(vec![]);
-                }
-                return Err(e);
+                // Only a bin folder that is there but cannot be read is an error.
+                return match p.stat(root).await {
+                    Ok(x) if x.entry_type == EntryType::Directory => Err(e),
+                    _ => Ok(vec![]),
+                };
             }
         };
         let mut items = Vec::new();
         for e in entries.iter().filter(|e| e.entry_type == EntryType::Directory) {
             let id = e.name.trim_end_matches('/').to_string();
-            let dir = join(&self.root, &id);
+            let dir = join(root, &id);
             match read_text(p, &join(&dir, META)).await.ok().and_then(|t| serde_json::from_str::<BinItem>(&t).ok()) {
                 Some(mut item) => {
                     item.id = id;
+                    item.bin = root.to_string();
                     items.push(item);
                 }
                 // No note: what is in its folder, and when from its name.
@@ -129,12 +230,12 @@ impl Bin {
                             deleted_at,
                             is_dir: first.entry_type == EntryType::Directory,
                             size: first.size,
+                            bin: root.to_string(),
                         });
                     }
                 }
             }
         }
-        items.sort_by_key(|i| std::cmp::Reverse(i.deleted_at));
         Ok(items)
     }
 
@@ -168,18 +269,24 @@ impl Bin {
             }
         }
         let _ = p.mkdir(&parent(&target), true).await;
-        let dir = join(&self.root, id);
+        let dir = join(if item.bin.is_empty() { &self.root } else { &item.bin }, id);
         p.rename(&join(&dir, &item.name), &target).await?;
         let _ = p.rmdir(&dir, true).await;
         Ok(target)
     }
 
-    /// Erase an item from the bin for good.
+    /// Erase an item from the bin for good (from whichever bin holds it).
     pub async fn erase(&self, p: &dyn TransferProvider, id: &str) -> Result<(), ProviderError> {
         if id.is_empty() || id.contains('/') || id.contains("..") {
             return Err(ProviderError::Other("Not an item of the bin".into()));
         }
-        p.rmdir(&join(&self.root, id), true).await
+        for root in self.roots(p).await {
+            let dir = join(&root, id);
+            if p.stat(&dir).await.is_ok() {
+                return p.rmdir(&dir, true).await;
+            }
+        }
+        Err(ProviderError::NotFound(format!("{} is no longer in the bin", id)))
     }
 
     /// Erase what was deleted more than `days` ago. Returns how many.
@@ -276,5 +383,51 @@ mod tests {
         assert_eq!(bin.list(&p).await.unwrap().len(), 1);
         assert!(bin.put(&p, &join(&bin.root, &new.id), 3_000_000, "x").await.is_err());
         assert!(bin.erase(&p, "../www").await.is_err());
+    }
+
+    /// A login folder where no bin can be made (here: a file is in the way,
+    /// as a read-only folder would refuse it), with uploads/ writable.
+    fn read_only_home() -> (Tmp, LocalProvider, Bin, String) {
+        let (t, p, _, root) = setup();
+        std::fs::write(t.path().join(BIN_DIR), "not a folder").unwrap();
+        std::fs::create_dir_all(t.path().join("uploads/site")).unwrap();
+        std::fs::write(t.path().join("uploads/site/a.txt"), "keep me").unwrap();
+        std::fs::write(t.path().join("top.txt"), "top").unwrap();
+        (t, p, Bin::in_home(root.clone()), root)
+    }
+
+    #[tokio::test]
+    async fn a_read_only_login_folder_puts_the_bin_in_the_top_folder() {
+        let (_t, p, bin, root) = read_only_home();
+        let file = join(&root, "uploads/site/a.txt");
+        let item = bin.put(&p, &file, 1_700_000_000, "ro").await.unwrap();
+        let other = join(&root, &format!("uploads/{}", BIN_DIR));
+        assert_eq!(item.bin, other);
+        // It refuses to be served, should uploads/ be a website after all.
+        assert!(std::fs::read_to_string(format!("{}/.htaccess", other)).unwrap().contains("denied"));
+        // Listed, put back and erased from there.
+        let listed = bin.list(&p).await.unwrap();
+        assert_eq!(listed.iter().map(|i| (i.id.as_str(), i.bin.as_str())).collect::<Vec<_>>(), vec![(item.id.as_str(), other.as_str())]);
+        assert_eq!(bin.restore(&p, &item.id).await.unwrap(), file);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+        let again = bin.put(&p, &file, 1_700_000_100, "r2").await.unwrap();
+        bin.erase(&p, &again.id).await.unwrap();
+        assert!(bin.list(&p).await.unwrap().is_empty());
+        // Deleting inside that bin erases for good.
+        assert!(bin.contains(&join(&other, "x")));
+    }
+
+    #[tokio::test]
+    async fn no_bin_in_a_website_or_for_what_is_directly_in_the_login_folder() {
+        let (_t, p, bin, root) = read_only_home();
+        std::fs::create_dir_all(format!("{}/public_html", root)).unwrap();
+        std::fs::write(format!("{}/public_html/index.php", root), "<?php").unwrap();
+        // A website folder would publish the bin: refused, the file stays.
+        assert!(bin.put(&p, &join(&root, "public_html/index.php"), 1, "w").await.is_err());
+        assert!(p.stat(&join(&root, "public_html/index.php")).await.is_ok());
+        assert!(p.stat(&join(&root, &format!("public_html/{}", BIN_DIR))).await.is_err());
+        // Directly in the login folder: there is no folder to use.
+        assert!(bin.put(&p, &join(&root, "top.txt"), 1, "t").await.is_err());
+        assert!(p.stat(&join(&root, "top.txt")).await.is_ok());
     }
 }

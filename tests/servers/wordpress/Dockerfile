@@ -4,7 +4,8 @@
 FROM wordpress:cli-php8.3
 
 USER root
-RUN apk add --no-cache openssh-server openssh-sftp-server bash mariadb-client \
+# GNU find, tar and coreutils, as ordinary hosting servers have (busybox lacks find -printf).
+RUN apk add --no-cache openssh-server openssh-sftp-server bash mariadb-client findutils tar coreutils \
  && ssh-keygen -A \
  && adduser -D -s /bin/bash -h /home/tester tester \
  && echo 'tester:password' | chpasswd \

@@ -43,8 +43,8 @@ const SERVERS = {
     password: 'password',
     base: `/upload/e2e-${RUN}`,
     // atmoz/sftp: the login folder belongs to root, only upload/ is writable,
-    // so there is no room for a bin (it says so instead).
-    noBin: true,
+    // so the bin goes at the top of upload/.
+    binIn: '/upload/.filepilot-bin',
   },
   ftp: {
     profile: { name: 'E2E FTP', protocol: 'ftp', host: '127.0.0.1', port: 2121, username: 'tester', options: {} },
@@ -233,14 +233,8 @@ async function serverTests(key) {
   await test(`${label}: delete moves to the bin, and it comes back`, async () => {
     await run(workflow(`${label} bin setup`, [step('write-text', { file: at(id, `${base}/binned.txt`), text: 'keep me' })]));
     const del = await app('bin', id, 'delete', [`${base}/binned.txt`]);
-    if (s.noBin) {
-      // No bin possible: the file must be left exactly where it was.
-      assert(del[0] && !del[0].item && del[0].error, `Expected the bin to be refused: ${JSON.stringify(del)}`);
-      assert(await exists(id, `${base}/binned.txt`), 'binned.txt is gone although it could not go to the bin');
-      console.log(`    (no bin on this server: ${del[0].error})`);
-      return;
-    }
     assert(del[0]?.item && !del[0].error, `Not moved to the bin: ${JSON.stringify(del)}`);
+    if (s.binIn) assert(del[0].item.bin === s.binIn, `In the wrong bin: ${del[0].item.bin}, expected ${s.binIn}`);
     assert(!(await exists(id, `${base}/binned.txt`)), 'binned.txt is still in its folder');
     const listing = await app('bin', id, 'list');
     const it = listing.items.find((i) => i.name === 'binned.txt');
@@ -449,6 +443,75 @@ async function localTests() {
   });
 }
 
+/** What SSH servers with a shell offer (0.5.0), on the WordPress container. */
+async function sshTests(id) {
+  const base = `/home/tester/e2e-${RUN}`;
+  const write = async (path, text) => {
+    await app('fp', 'mkdir', [id, path.slice(0, path.lastIndexOf('/'))]);
+    return app('fp', 'writeText', [id, path, text]);
+  };
+
+  await test('SSH: owner and group names', async () => {
+    const names = await app('server', id, 'idNames');
+    assert(Object.values(names.users).includes('tester'), `No user "tester": ${JSON.stringify(names).slice(0, 300)}`);
+    assert(Object.keys(names.groups).length > 0, 'No groups');
+  });
+
+  await test('SSH: find what changed, and flag a date set back', async () => {
+    await write(`${base}/changed/new.txt`, 'new');
+    await write(`${base}/changed/deep/inner.txt`, 'inner');
+    await write(`${base}/changed/back.txt`, 'hidden change');
+    // Back-dated, as a hack hides a file: changed now, dated 2020.
+    await app('fp', 'ssh', [id, `touch -d '2020-01-01 00:00:00' '${base}/changed/back.txt'`]);
+    const r = await app('server', id, 'findChanged', [`${base}/changed`, 60]);
+    const paths = r.files.map((f) => f.path);
+    for (const name of ['new.txt', 'deep/inner.txt', 'back.txt']) {
+      assert(paths.includes(`${base}/changed/${name}`), `${name} is missing from ${JSON.stringify(paths)}`);
+    }
+    assert(r.by_server, 'The server did not search itself (find)');
+    const back = r.files.find((f) => f.path.endsWith('/back.txt'));
+    assert(new Date(back.modified).getUTCFullYear() === 2020 && Date.now() - new Date(back.changed) < 3_600_000, `Dates of back.txt: ${JSON.stringify(back)}`);
+  });
+
+  await test('SSH: create a link, point it elsewhere, never over a file', async () => {
+    await write(`${base}/releases/42/version.txt`, '42');
+    await write(`${base}/releases/43/version.txt`, '43');
+    await app('server', id, 'createLink', ['releases/42', `${base}/current`]);
+    assert((await app('fp', 'readText', [id, `${base}/current/version.txt`])) === '42', 'current does not lead to releases/42');
+    await app('server', id, 'createLink', ['releases/43', `${base}/current`, true]);
+    assert((await app('fp', 'readText', [id, `${base}/current/version.txt`])) === '43', 'current was not moved to releases/43');
+    await write(`${base}/real.txt`, 'a real file');
+    const refused = await app('server', id, 'createLink', ['releases/42', `${base}/real.txt`, true]).then(
+      () => null,
+      (e) => String(e)
+    );
+    assert(refused, 'A link replaced a real file');
+    assert((await app('fp', 'readText', [id, `${base}/real.txt`])) === 'a real file', 'real.txt was changed');
+  });
+
+  await test('SSH: download packed (pack, download, unpack, clean up)', async () => {
+    for (let i = 0; i < 40; i++) await write(`${base}/many/f${i}.txt`, `file ${i}`);
+    await write(`${base}/many/sub/deep.txt`, 'deep');
+    const into = mkdtempSync(join(tmpdir(), 'filepilot-e2e-packed-'));
+    try {
+      await app('server', id, 'downloadPacked', [`${base}/many`, into]);
+      const got = join(into, 'many');
+      assert(existsSync(join(got, 'f39.txt')) && readFileSync(join(got, 'f7.txt'), 'utf8') === 'file 7', 'The files did not arrive');
+      assert(readFileSync(join(got, 'sub', 'deep.txt'), 'utf8') === 'deep', 'The subfolder did not arrive');
+      // Nothing left behind on the server or here.
+      const left = await app('fp', 'ssh', [id, "ls -d ${TMPDIR:-/tmp}/.filepilot-pack-* 2>/dev/null | wc -l"]);
+      assert(String(left.stdout ?? left).trim() === '0', `Packing left files on the server: ${JSON.stringify(left)}`);
+      assert(readdirSync(into).length === 1, `More than the folder arrived here: ${readdirSync(into).join(', ')}`);
+    } finally {
+      rmSync(into, { recursive: true, force: true });
+    }
+  });
+
+  await test('SSH: clean up', async () => {
+    await app('fp', 'delete', [id, base]);
+  });
+}
+
 async function wordpressTests(pluginDir) {
   const P = 'com.filepilot.wordpress';
   const wp = '/var/www/html';
@@ -488,6 +551,8 @@ async function wordpressTests(pluginDir) {
   await test('WordPress: clear caches', async () => {
     await run(workflow('Clear caches', [wpStep('clear-cache')]));
   });
+
+  await sshTests(id);
 
   await test('WordPress: right-click "version and updates"', async () => {
     const message = await app('pluginCommand', P, 'status', [{ name: 'wp-config.php', path: `${wp}/wp-config.php`, isDir: false }], id);

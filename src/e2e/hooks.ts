@@ -16,6 +16,7 @@ import { runWorkflow } from '../lib/workflows/engine';
 import { RECIPES, workflowFromRecipe } from '../lib/workflows/recipes';
 import type { Workflow, WorkflowRun } from '../lib/workflows/types';
 import type { ConnectionProfile } from '../types/connection';
+import { downloadPacked } from '../lib/packedDownload';
 
 const log: string[] = [];
 // Questions from AI agents (the approval dialog shows them too).
@@ -135,6 +136,24 @@ const calls: Record<string, Call> = {
     if (action === 'restore') return binRestore(id, args as string[]);
     if (action === 'erase') return binErase(id, args.length ? (args as string[]) : undefined);
     throw new Error(`No bin action ${action}`);
+  },
+
+  /**
+   * What SSH servers offer since 0.5.0: "idNames" (owner and group names),
+   * "findChanged" (root, minutes), "createLink" (target, link, replace) and
+   * "downloadPacked" (server folder, local folder; resolves when unpacked).
+   */
+  server: async (connection: string, action: string, args: unknown[] = []) => {
+    const id = await resolveConnection(connection);
+    if (action === 'idNames') return invoke('id_names', { connectionId: id });
+    if (action === 'findChanged') return invoke('find_changed', { connectionId: id, root: args[0], minutes: args[1] });
+    if (action === 'createLink') return invoke('create_symlink', { connectionId: id, target: args[0], link: args[1], replace: !!args[2] });
+    if (action === 'downloadPacked') {
+      const [path, localDir] = args as string[];
+      await downloadPacked(id, { name: path.split('/').pop() || path, path }, localDir);
+      return true;
+    }
+    throw new Error(`No server action ${action}`);
   },
 
   /** Close every open connection. */

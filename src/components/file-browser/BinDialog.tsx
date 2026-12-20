@@ -30,6 +30,7 @@ export function BinDialog() {
   const binDays = useSafetyStore((s) => s.binDays);
   const [items, setItems] = useState<BinItem[] | null>(null);
   const [root, setRoot] = useState('');
+  const [roots, setRoots] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -47,6 +48,7 @@ export function BinDialog() {
       .then((r) => {
         setItems(r.items);
         setRoot(r.root);
+        setRoots(r.roots ?? [r.root]);
         setPicked(new Set());
       })
       .catch((e) => setError(String(e)));
@@ -129,6 +131,9 @@ export function BinDialog() {
   const shown = all.filter((i) => binMatches(i, query));
   const groups = groupByDay(shown);
   const home = binHome(root);
+  // Where items are kept: the bins that hold some, else the login folder's.
+  const used = Array.from(new Set(all.map((i) => i.bin).filter((b): b is string => !!b)));
+  const kept = used.length ? used : roots.length ? roots.slice(0, 1) : [root];
   const pickedIds = Array.from(picked).filter((id) => all.some((i) => i.id === id));
   const allShownPicked = shown.length > 0 && shown.every((i) => picked.has(i.id));
   const someShownPicked = shown.some((i) => picked.has(i.id));
@@ -318,8 +323,15 @@ export function BinDialog() {
             </>
           ) : (
             <>
-              <span className="text-[11px] text-text-muted truncate" title={root}>
-                Kept in <span className="font-mono text-[10.5px]">{shortPath(root, home)}</span> on the server
+              <span className="text-[11px] text-text-muted truncate" title={kept.join('\n')}>
+                Kept in{' '}
+                {kept.map((r, i) => (
+                  <span key={r}>
+                    {i > 0 ? (i === kept.length - 1 ? ' and ' : ', ') : ''}
+                    <span className="font-mono text-[10.5px]">{shortPath(r, home)}</span>
+                  </span>
+                ))}{' '}
+                on the server
               </span>
               <div className="flex-1" />
               <button type="button" disabled={busy || !all.length} onClick={() => void erase()} className={`${btn} border border-red-500/50 bg-transparent text-red-600 dark:text-red-400 hover:bg-red-500/10`}>
