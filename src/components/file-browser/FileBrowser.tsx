@@ -4,7 +4,7 @@ import { formatBytes } from '../../lib/formatters';
 import { useBookmarkStore } from '../../stores/bookmarkStore';
 import { PlaceIcon } from './PlaceIcon';
 import { useLocalPlaces, samePath } from '../../lib/localPlaces';
-import { RefreshCw, HardDrive, Server, Eye, Search, X, Pin, Check, Usb, Network, Disc, ChevronDown, Trash2, SlidersHorizontal, ArrowLeft, ArrowRight, ArrowUp } from 'lucide-react';
+import { RefreshCw, HardDrive, Server, Eye, Search, X, Pin, Check, Usb, Network, Disc, ChevronDown, Trash2, SlidersHorizontal, ArrowLeft, ArrowRight, ArrowUp, Plus } from 'lucide-react';
 import { canGo, goBack, goForward, goUp, parentOf, useFolderHistory } from '../../lib/folderHistory';
 import { openBin } from './BinDialog';
 import { useSafetyStore } from '../../lib/safety';
@@ -96,6 +96,11 @@ export function FileBrowser({
   // The usual folders of this computer and the pinned ones, for the pane's menu.
   const places = useLocalPlaces();
   const localPins = useBookmarkStore((s) => s.pinnedItems).filter((p) => p.isLocal);
+  /** Keep the folder this pane shows in the menu's Pinned list. */
+  const pinHere = () => {
+    const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+    useBookmarkStore.getState().pinItem(name, path, true, null, null);
+  };
   /** Show a folder of this computer here (switching back from a server first). */
   const openLocal = async (to: string) => {
     setShowConnDropdown(false);
@@ -229,20 +234,20 @@ export function FileBrowser({
                         onClick={() => void openLocal(d.path)}
                       />
                     ))}
-                    {localPins.length > 0 && (
-                      <>
-                        <MenuHeading>Pinned</MenuHeading>
-                        {localPins.map((pin) => (
-                          <PlaceRow
-                            key={pin.id}
-                            icon={<Pin size={13} />}
-                            label={pin.name}
-                            title={pin.path}
-                            current={!leftConnectionId && samePath(path, pin.path)}
-                            onClick={() => void openLocal(pin.path)}
-                          />
-                        ))}
-                      </>
+                    <MenuHeading>Pinned</MenuHeading>
+                    {localPins.map((pin) => (
+                      <PlaceRow
+                        key={pin.id}
+                        icon={<Pin size={13} />}
+                        label={pin.name}
+                        title={pin.path}
+                        current={!leftConnectionId && samePath(path, pin.path)}
+                        onClick={() => void openLocal(pin.path)}
+                        onRemove={() => useBookmarkStore.getState().unpinItem(pin.id)}
+                      />
+                    ))}
+                    {!leftConnectionId && path && !localPins.some((p) => samePath(p.path, path)) && (
+                      <PlaceRow icon={<Plus size={13} />} label="Pin this folder" title={path} muted onClick={pinHere} />
                     )}
                   </>
                 )}
@@ -493,19 +498,48 @@ function MenuHeading({ children }: { children: React.ReactNode }) {
   return <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold text-text-muted first:pt-0.5">{children}</div>;
 }
 
-function PlaceRow({ icon, label, title, current, onClick }: { icon: React.ReactNode; label: string; title?: string; current?: boolean; onClick: () => void }) {
-  return (
+function PlaceRow({ icon, label, title, current, muted, onClick, onRemove }: {
+  icon: React.ReactNode;
+  label: string;
+  title?: string;
+  current?: boolean;
+  muted?: boolean;
+  onClick: () => void;
+  /** Shows an × at the end of the row (a pinned folder: unpin it). */
+  onRemove?: () => void;
+}) {
+  const row = (
     <button
       type="button"
       role="menuitem"
       onClick={onClick}
       title={title}
-      className={`w-full h-7 px-2 rounded-md flex items-center gap-1.5 text-left border-none bg-transparent cursor-pointer hover:bg-surface-hover ${current ? 'text-text-primary font-semibold' : 'text-text-primary'}`}
+      className={`${onRemove ? 'flex-1 min-w-0' : 'w-full'} h-7 px-2 rounded-md flex items-center gap-1.5 text-left border-none bg-transparent cursor-pointer hover:bg-surface-hover ${
+        current ? 'text-text-primary font-semibold' : muted ? 'text-text-secondary' : 'text-text-primary'
+      }`}
     >
       <span className={current ? 'text-brand-500' : 'text-text-muted'}>{icon}</span>
       <span className="truncate flex-1">{label}</span>
       {current && <Check size={13} className="text-brand-500 shrink-0" />}
     </button>
+  );
+  if (!onRemove) return row;
+  return (
+    <div className="group flex items-center gap-0.5">
+      {row}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onRemove();
+        }}
+        title={`Unpin ${label}`}
+        aria-label={`Unpin ${label}`}
+        className="w-7 h-7 rounded-md inline-flex items-center justify-center text-text-muted hover:text-accent-red hover:bg-surface-hover border-none bg-transparent cursor-pointer shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100"
+      >
+        <X size={12} />
+      </button>
+    </div>
   );
 }
 

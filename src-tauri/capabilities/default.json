@@ -20,6 +20,7 @@
     "core:webview:allow-set-webview-zoom",
     "opener:default",
     "core:window:allow-set-theme",
+    "core:window:allow-set-progress-bar",
     "updater:default",
     "process:allow-restart",
     "notification:default"

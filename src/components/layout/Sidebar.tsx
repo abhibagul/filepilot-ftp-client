@@ -13,7 +13,6 @@ import {
   CloudLightning,
   Workflow,
   Server,
-  HardDrive,
   Puzzle,
   Lock,
   LockOpen,
@@ -36,7 +35,6 @@ import { useVaultSync } from './sidebar/useVaultSync';
 import { SavedConnections } from './sidebar/SavedConnections';
 import { ProfileItem } from './sidebar/ProfileItem';
 import { ActivityButton } from './sidebar/ActivityButton';
-import { WorkspacesPanel } from './sidebar/WorkspacesPanel';
 import { WorkflowsPanel, newWorkflow } from '../workflows/WorkflowsPanel';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { PluginsView, PluginsViewActions } from '../plugins/PluginsView';
@@ -53,13 +51,12 @@ interface SidebarProps {
 }
 
 /** A built-in section, or a plugin's panel ("panel:<plugin id>:<panel id>"). */
-type Section = 'connections' | 'workspaces' | 'workflows' | 'plugins' | `panel:${string}`;
+type Section = 'connections' | 'workflows' | 'plugins' | `panel:${string}`;
 
 const panelSection = (pluginId: string, panelId: string): Section => `panel:${pluginId}:${panelId}`;
 
 const SECTIONS: { id: Section; label: string; icon: React.ReactNode }[] = [
   { id: 'connections', label: 'Connections', icon: <Server size={17} /> },
-  { id: 'workspaces', label: 'This computer', icon: <HardDrive size={17} /> },
   { id: 'workflows', label: 'Workflows', icon: <Workflow size={17} /> },
   { id: 'plugins', label: 'Plugins', icon: <Puzzle size={17} /> },
 ];
@@ -443,7 +440,6 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
                 />
               </div>
             )}
-            {section === 'workspaces' && <WorkspacesPanel onOpenLocal={openLocal} onPinClick={handlePinClick} />}
             {section === 'workflows' && <WorkflowsPanel />}
             {(section === 'plugins' || (section.startsWith('panel:') && !panelOpen)) && <PluginsView />}
             {panelOpen && <PluginPanelView key={section} pluginId={panelOpen.pluginId} panelId={panelOpen.id} />}

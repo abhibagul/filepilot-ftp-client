@@ -1,5 +1,6 @@
 import { installQuitGuard } from './lib/quitGuard';
 import { installBackground } from './lib/background';
+import { installTaskbarProgress } from './lib/taskbarProgress';
 import { WINDOW_SHOWN_EVENT } from './components/ui/BrandMark';
 import { useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
@@ -76,6 +77,8 @@ export default function App() {
   useEffect(() => installQuitGuard(), []);
   // Running in the background: the tray and its settings.
   useEffect(() => void installBackground(), []);
+  // Transfers fill the taskbar button, as an installer's does.
+  useEffect(() => installTaskbarProgress(), []);
   // The first-run tour, once.
   useEffect(() => startTourOnce(), []);
 
