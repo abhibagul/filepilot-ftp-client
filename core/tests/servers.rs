@@ -172,6 +172,35 @@ async fn sftp() {
     .await;
 }
 
+/// SFTP reads big files with several requests in flight: in order, from an
+/// offset, and on to the end of a file that grew after its size was looked at.
+#[tokio::test]
+#[ignore]
+async fn sftp_read_ahead() {
+    let cfg = config(Protocol::Sftp, "127.0.0.1", 2222, "tester", "password", &[("host_key_policy", "accept_any")]);
+    let p = connect(&cfg).await;
+    let path = format!("/upload/fp-readahead-{}.bin", std::process::id());
+    let small = data(2 * 1024 * 1024 + 5, 21);
+    put(p.as_ref(), &path, &small).await;
+    assert_eq!(get(p.as_ref(), &path, 0).await, small, "whole");
+    assert_eq!(get(p.as_ref(), &path, 300_001).await, small[300_001..].to_vec(), "from an offset");
+    // Looked at (its size remembered), then made bigger: all of it is read.
+    p.stat(&path).await.unwrap();
+    let grown = data(5 * 1024 * 1024 + 123, 22);
+    put(p.as_ref(), &path, &grown).await;
+    p.stat(&path).await.unwrap();
+    let bigger = data(6 * 1024 * 1024 + 9, 23);
+    {
+        // Grows without a fresh look: the remembered size is stale.
+        let mut w = p.write_file(&path, 0, None).await.unwrap();
+        w.write_all(&bigger).await.unwrap();
+        w.shutdown().await.unwrap();
+    }
+    assert_eq!(get(p.as_ref(), &path, 0).await.len(), bigger.len(), "read on past a stale size");
+    assert_eq!(get(p.as_ref(), &path, 0).await, bigger, "content past a stale size");
+    p.delete_file(&path).await.unwrap();
+}
+
 #[tokio::test]
 #[ignore]
 async fn ftp() {

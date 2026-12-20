@@ -1820,6 +1820,7 @@ dependencies = [
  "async-std",
  "async-trait",
  "base64 0.22.1",
+ "bytes",
  "cbc",
  "chrono",
  "dirs 6.0.0",

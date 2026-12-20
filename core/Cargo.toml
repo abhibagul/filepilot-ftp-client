@@ -10,7 +10,8 @@ description = "Core transfer engine for FilePilot — protocol providers, transf
 [dependencies]
 # Async
 tokio = { workspace = true }
-tokio-util = { version = "0.7", features = ["compat"] }
+tokio-util = { version = "0.7", features = ["compat", "io"] }
+bytes = "1"
 # Socket type of suppaftp's data-connection hook (FTP through a proxy).
 async-std = "1"
 async-trait = { workspace = true }

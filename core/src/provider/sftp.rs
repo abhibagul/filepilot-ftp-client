@@ -17,6 +17,9 @@ pub struct SftpProvider {
     bastion_session: Option<Arc<Mutex<client::Handle<SshHandler>>>>,
     sftp: Option<Arc<SftpSession>>,
     tunnel_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Sizes of the files looked at last: a transfer looks at a file just
+    /// before reading it, so reading need not ask again (a round trip each).
+    recent_sizes: std::sync::Mutex<std::collections::VecDeque<(String, u64, std::time::Instant)>>,
 }
 
 impl SftpProvider {
@@ -26,7 +29,27 @@ impl SftpProvider {
             bastion_session: None,
             sftp: None,
             tunnel_shutdown: None,
+            recent_sizes: Default::default(),
         }
+    }
+
+    fn remember_size(&self, path: &str, size: u64) {
+        let mut recent = self.recent_sizes.lock().unwrap_or_else(|e| e.into_inner());
+        recent.retain(|(p, _, _)| p != path);
+        recent.push_back((path.to_string(), size, std::time::Instant::now()));
+        while recent.len() > 64 {
+            recent.pop_front();
+        }
+    }
+
+    fn recent_size(&self, path: &str) -> Option<u64> {
+        let recent = self.recent_sizes.lock().unwrap_or_else(|e| e.into_inner());
+        // Only just looked at; reading goes on past it anyway if the file grew.
+        recent
+            .iter()
+            .rev()
+            .find(|(p, _, at)| p == path && at.elapsed() < std::time::Duration::from_secs(30))
+            .map(|(_, s, _)| *s)
     }
 
     fn sftp(&self) -> Result<&Arc<SftpSession>, ProviderError> {
@@ -696,6 +719,9 @@ impl TransferProvider for SftpProvider {
             chrono::DateTime::<chrono::Utc>::from(sys_time)
         });
 
+        if let (Some(size), false) = (attrs.size, attrs.is_dir()) {
+            self.remember_size(path, size);
+        }
         Ok(RemoteEntry {
             name,
             path: path.to_string(),
@@ -728,6 +754,22 @@ impl TransferProvider for SftpProvider {
             .open(path)
             .await
             .map_err(|e| ProviderError::NotFound(format!("{}: {}", path, e)))?;
+
+        // A file worth it: read ahead with several requests in flight. Its
+        // size as just looked at by the transfer, else asked for.
+        let size = match self.recent_size(path) {
+            Some(s) => Some(s),
+            None => file.metadata().await.ok().and_then(|m| m.size),
+        };
+        if let Some(size) = size.filter(|s| s.saturating_sub(offset) > READ_CHUNK * READ_AHEAD as u64) {
+            let more = futures::future::join_all((1..READ_AHEAD).map(|_| sftp.open(path))).await;
+            let mut handles = vec![file];
+            handles.extend(more.into_iter().filter_map(Result::ok));
+            if handles.len() > 1 {
+                return Ok(read_ahead(handles, offset, size));
+            }
+            file = handles.pop().expect("the first handle");
+        }
 
         if offset > 0 {
             use tokio::io::AsyncSeekExt;
@@ -823,6 +865,70 @@ impl TransferProvider for SftpProvider {
             .await
             .map_err(|e| ProviderError::Protocol(format!("set mtime: {}", e)))
     }
+}
+
+
+/// Reads kept in flight on a big file. One at a time, a distant server's
+/// round trip, not the line, sets the download speed (the SFTP library waits
+/// for each answer before asking again).
+const READ_AHEAD: usize = 4;
+/// Bytes asked for per read (one or two SFTP requests).
+const READ_CHUNK: u64 = 256 * 1024;
+
+/// `handles` (the same file opened several times) read the chunks from
+/// `start` to `size` in turn, `handles.len()` at once, and hand them on in order.
+fn read_ahead(handles: Vec<russh_sftp::client::fs::File>, start: u64, size: u64) -> ReadStream {
+    use futures::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let handles: Vec<Arc<tokio::sync::Mutex<russh_sftp::client::fs::File>>> =
+        handles.into_iter().map(|h| Arc::new(tokio::sync::Mutex::new(h))).collect();
+    let n = handles.len();
+    let handles_for_tail = handles[0].clone();
+    let chunks = futures::stream::iter((start..size).step_by(READ_CHUNK as usize).enumerate()).map(move |(i, at)| {
+        let handle = handles[i % n].clone();
+        async move {
+            let mut f = handle.lock().await;
+            f.seek(std::io::SeekFrom::Start(at)).await?;
+            let want = READ_CHUNK.min(size - at) as usize;
+            let mut buf = vec![0u8; want];
+            let mut got = 0;
+            while got < want {
+                let k = f.read(&mut buf[got..]).await?;
+                if k == 0 {
+                    break; // the file got shorter meanwhile
+                }
+                got += k;
+            }
+            buf.truncate(got);
+            Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(buf))
+        }
+    });
+    // Grown since its size was looked at: the rest, one chunk at a time, to the end.
+    let tail_handle = handles_for_tail;
+    let tail = futures::stream::unfold(Some(size), move |at| {
+        let handle = tail_handle.clone();
+        async move {
+            let at = at?;
+            let read = async {
+                let mut f = handle.lock().await;
+                f.seek(std::io::SeekFrom::Start(at)).await?;
+                let mut buf = vec![0u8; READ_CHUNK as usize];
+                let k = f.read(&mut buf).await?;
+                buf.truncate(k);
+                Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(buf))
+            }
+            .await;
+            match read {
+                Ok(b) if b.is_empty() => None,
+                Ok(b) => {
+                    let next = at + b.len() as u64;
+                    Some((Ok(b), Some(next)))
+                }
+                Err(e) => Some((Err(e), None)),
+            }
+        }
+    });
+    Box::pin(tokio_util::io::StreamReader::new(Box::pin(chunks.buffered(n).chain(tail))))
 }
 
 fn format_unix_permissions(mode: u32, is_dir: bool, is_symlink: bool) -> String {
