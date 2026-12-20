@@ -752,7 +752,7 @@ impl TransferEngine {
                     continue;
                 }
                 let name = entry.name.trim_end_matches('/').to_string();
-                if name.is_empty() || name == "." || name == ".." {
+                if crate::paths::is_unsafe_listed_name(&name) {
                     continue;
                 }
                 let relative_name = if to_this_computer {

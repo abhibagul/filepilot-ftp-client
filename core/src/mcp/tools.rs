@@ -658,6 +658,7 @@ async fn run(
             let path = ctx.start(opt_arg(args, "path"), remote).await?;
             log.target = Some(path.clone());
             let mut entries = remote.list_dir(&path).await.map_err(err)?;
+            entries.retain(|e| !crate::paths::is_unsafe_listed_name(&e.name));
             entries.sort_by(|a, b| {
                 (b.entry_type == EntryType::Directory)
                     .cmp(&(a.entry_type == EntryType::Directory))

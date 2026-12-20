@@ -32,7 +32,9 @@ pub async fn list_directory(
         })?;
     let provider = active_conn.provider.read().await;
     match provider.list_dir(&path).await {
-        Ok(entries) => {
+        Ok(mut entries) => {
+            // Names no real file can have (`../x`, `a/b`): only an attack.
+            entries.retain(|e| !filepilot_core::paths::is_unsafe_listed_name(&e.name));
             let mut resolved_path = path.clone();
             if !entries.is_empty() {
                 let first = entries[0].path.trim_end_matches('/');

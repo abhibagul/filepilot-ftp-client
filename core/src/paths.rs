@@ -39,6 +39,20 @@ pub fn known_hosts_file() -> PathBuf {
     app_data_dir().join("known_hosts.json")
 }
 
+/// A name a server listed that no real file can have, only an attack: empty,
+/// `.` or `..`, with a `/` or a NUL in it, or with a `..` step between
+/// backslashes (which Windows would follow out of the download folder).
+/// Such entries are left out of listings and folder copies.
+pub fn is_unsafe_listed_name(name: &str) -> bool {
+    let name = name.trim_end_matches('/');
+    name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\0')
+        || name.split('\\').any(|step| step == ".." || step == ".")
+}
+
 /// Turn an arbitrary remote path into a safe single file-name component.
 pub fn sanitize_for_filename(path: &str) -> String {
     let cleaned: String = path
@@ -60,4 +74,19 @@ pub fn sanitize_for_filename(path: &str) -> String {
         out.truncate(cut);
     }
     out
+}
+
+#[cfg(test)]
+mod listed_name_tests {
+    use super::is_unsafe_listed_name;
+
+    #[test]
+    fn names_that_could_leave_the_download_folder_are_unsafe() {
+        for bad in ["", ".", "..", "../x", "a/b", "..\\evil.exe", "a\\..\\..\\b", "x\0y"] {
+            assert!(is_unsafe_listed_name(bad), "{bad:?}");
+        }
+        for ok in ["index.html", "a b", "..hidden", "notes..txt", "a\\b.txt", "folder/", "$RECYCLE.BIN", "über.png"] {
+            assert!(!is_unsafe_listed_name(ok), "{ok:?}");
+        }
+    }
 }
