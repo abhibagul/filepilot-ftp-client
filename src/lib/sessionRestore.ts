@@ -102,14 +102,45 @@ export function startSessionPersistence(): void {
 function readSaved(): SavedSession | null {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) || 'null');
-    return v && Array.isArray(v.tabs) ? v : null;
+    return v && Array.isArray(v.tabs) ? dropRepeats(v) : null;
   } catch {
     return null;
   }
 }
 
-/** Reopen the last session's tabs, if the user wants that. */
-export async function restoreSession(): Promise<void> {
+/**
+ * The same tab once: restoring twice at once (React runs start-up effects
+ * twice in development) saved every tab again at each start, so sessions
+ * grew to dozens of copies. Identical tabs are kept once, the active one
+ * follows.
+ */
+export function dropRepeats(saved: SavedSession): SavedSession {
+  const seen = new Map<string, number>();
+  const tabs: SavedTab[] = [];
+  let active = 0;
+  saved.tabs.forEach((t, i) => {
+    const { title: _title, ...what } = t;
+    const key = JSON.stringify(what, Object.keys(what).sort());
+    let at = seen.get(key);
+    if (at === undefined) {
+      at = tabs.length;
+      seen.set(key, at);
+      tabs.push(t);
+    }
+    if (i === saved.active) active = at;
+  });
+  return { tabs, active };
+}
+
+let restoring: Promise<void> | null = null;
+
+/** Reopen the last session's tabs, if the user wants that. Runs once, however often called. */
+export function restoreSession(): Promise<void> {
+  restoring ??= restoreOnce();
+  return restoring;
+}
+
+async function restoreOnce(): Promise<void> {
   const enabled = (await getSetting('restore_session').catch(() => null)) !== 'false';
   const saved = enabled ? readSaved() : null;
   if (!saved || saved.tabs.length === 0) return startSessionPersistence();
@@ -133,6 +164,8 @@ export async function restoreSession(): Promise<void> {
       if (t.localPath) await fs().navigateLocal(t.localPath).catch(() => {});
       const profile = t.profileId ? profiles.find((p) => p.id === t.profileId) : undefined;
       if (!profile) continue;
+      // Connections open in the front tab: make sure it is still this one.
+      if (fs().activeTabId !== tabId) fs().setActiveTabId(tabId);
       if (needsPassword(profile)) {
         useRestoreStore.setState((s) => ({ pending: { ...s.pending, [tabId]: { profileId: profile.id, path: t.remotePath } } }));
         continue;
