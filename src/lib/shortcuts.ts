@@ -42,6 +42,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: [MOD, '2'], desc: 'Right file list' },
       { keys: ['Tab'], desc: 'In a file list: switch to the other file list' },
       { keys: [MOD, 'L'], desc: 'Type a folder path (focused file list)' },
+      { keys: ['Alt', '←'], alt: ['Alt', '→'], desc: 'Back (forward) to the folder visited before, in the focused file list; the mouse\'s back and forward buttons too' },
       { keys: [MOD, 'B'], desc: 'Show or hide the sidebar' },
       { keys: [MOD, 'J'], alt: [MOD, '`'], desc: 'Show or hide the transfers panel' },
       { keys: ['Shift', 'F10'], alt: ['Menu'], desc: 'Open the menu of the focused item (like a right-click)' },

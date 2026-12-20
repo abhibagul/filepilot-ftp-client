@@ -24,6 +24,7 @@ import { BinDialog } from './components/file-browser/BinDialog';
 import { ChangedDialog } from './components/file-browser/ChangedDialog';
 import { useSafetyStore } from './lib/safety';
 import { installUndoKey } from './lib/undo';
+import { installHistoryKeys } from './lib/folderHistory';
 import { startTourOnce } from './components/layout/Tour';
 
 installProductionGuard();
@@ -60,6 +61,8 @@ export default function App() {
   useEffect(() => void useSafetyStore.getState().load().catch(() => {}), []);
   // Ctrl+Z: undo the last rename or delete.
   useEffect(() => installUndoKey(), []);
+  // Alt+← / Alt+→ and the mouse's back and forward buttons in the file panes.
+  useEffect(() => installHistoryKeys(), []);
   // The first-run tour, once.
   useEffect(() => startTourOnce(), []);
 

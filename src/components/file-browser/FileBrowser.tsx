@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { RefreshCw, HardDrive, Server, Eye, Search, X, ChevronDown, Trash2, SlidersHorizontal } from 'lucide-react';
+import { RefreshCw, HardDrive, Server, Eye, Search, X, ChevronDown, Trash2, SlidersHorizontal, ArrowLeft, ArrowRight } from 'lucide-react';
+import { canGo, goBack, goForward, useFolderHistory } from '../../lib/folderHistory';
 import { openBin } from './BinDialog';
 import { useSafetyStore } from '../../lib/safety';
 import { PathBar } from './PathBar';
@@ -88,6 +89,11 @@ export function FileBrowser({
   const setShowLocalPreview = useFileSystemStore((s) => s.setShowLocalPreview);
   const setShowRemotePreview = useFileSystemStore((s) => s.setShowRemotePreview);
   
+  // Back and forward through the folders visited in this pane.
+  const activeTabId = useFileSystemStore((s) => s.activeTabId);
+  useFolderHistory((s) => s.rev);
+  const history = canGo(activeTabId, icon);
+
   const showPreview = icon === 'local' ? showLocalPreview : showRemotePreview;
   const setShowPreview = icon === 'local' ? setShowLocalPreview : setShowRemotePreview;
 
@@ -257,6 +263,28 @@ export function FileBrowser({
   
           {/* Path and filter. In a narrow pane they get a row of their own. */}
           <div className="order-last basis-full @lg:order-none @lg:basis-auto flex-1 min-w-0 flex items-center gap-1.5">
+            <div className="flex items-center shrink-0">
+              <button
+                type="button"
+                onClick={() => void goBack(icon)}
+                disabled={!history.back}
+                aria-label="Back"
+                title="Back (Alt+←)"
+                className="w-6 h-7 rounded-md flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer disabled:opacity-30 disabled:cursor-default disabled:hover:bg-transparent"
+              >
+                <ArrowLeft size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={() => void goForward(icon)}
+                disabled={!history.forward}
+                aria-label="Forward"
+                title="Forward (Alt+→)"
+                className="w-6 h-7 rounded-md flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer disabled:opacity-30 disabled:cursor-default disabled:hover:bg-transparent"
+              >
+                <ArrowRight size={13} />
+              </button>
+            </div>
             <PathBar path={path} onNavigate={onNavigate} placeholder={icon === 'local' ? 'Local path' : 'Remote path'} />
           <div className="w-24 @lg:w-28 @3xl:w-40 h-7 flex items-center gap-1.5 bg-surface-1/60 border border-border rounded-md px-2 focus-within:border-brand-500/60 shrink-0">
             <Search size={11} className="text-text-muted shrink-0" />

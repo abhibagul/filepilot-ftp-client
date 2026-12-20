@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { recordVisit, forgetTab } from '../lib/folderHistory';
 import type { RemoteEntry } from '../types/file';
 import * as api from '../lib/tauri-api';
 import { useConnectionStore } from './connectionStore';
@@ -563,6 +564,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
   closeTab: (id) => {
     const closing = get().tabs.find((t) => t.id === id);
     if (!closing || get().tabs.length <= 1) return;
+    forgetTab(id);
     set((state) => {
       const filtered = state.tabs.filter((t) => t.id !== id);
       let nextActiveId = state.activeTabId;
@@ -644,6 +646,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       if (listingSeq.get(`${tabId}:local`) !== seq) return; // superseded
       const newPath = result.resolved_path;
       set((state) => updateTab(state, tabId, { localPath: newPath, localEntries: result.entries, localLoading: false }));
+      recordVisit(tabId, 'local', leftId ?? 'local', oldPath, newPath);
 
       // Fetch git status for the new directory
       if (get().activeTabId === tabId) get().fetchGitStatus(newPath).catch(() => {});
@@ -680,6 +683,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       if (listingSeq.get(`${tabId}:remote`) !== seq) return; // superseded
       const newPath = result.resolved_path;
       set((state) => updateTab(state, tabId, { remotePath: newPath, remoteEntries: result.entries, remoteLoading: false }));
+      recordVisit(tabId, 'remote', connectionId, oldPath, newPath);
       // For "open where I left off".
       const profileId = useConnectionStore.getState().sessions[connectionId]?.profileId;
       if (profileId) rememberLastFolder(profileId, newPath);
