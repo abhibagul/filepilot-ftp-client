@@ -61,6 +61,7 @@ fn openssh_keys_still_open() {
 fn other_text_is_not_taken_for_a_key() {
     assert!(parse_private_key("hello", None).unwrap_err().contains("does not look like a private key"));
     // Windows line endings and a byte-order mark are fine.
-    let crlf = format!("\u{feff}{}", file("openssh-ed25519").replace('\n', "\r\n"));
+    // (From plain newlines: a Windows checkout may already have \r\n.)
+    let crlf = format!("\u{feff}{}", file("openssh-ed25519").replace("\r\n", "\n").replace('\n', "\r\n"));
     assert!(parse_private_key(&crlf, None).is_ok());
 }
