@@ -8,6 +8,7 @@ import { useThemeStore } from '../../stores/themeStore';
 import { canSudo, isPermissionError, sudoSave } from '../../lib/sudoUpload';
 import { useModalStore } from '../../stores/modalStore';
 import { useToastStore } from '../../stores/toastStore';
+import { markUnsaved } from '../../lib/quitGuard';
 
 interface FileEditorModalProps {
   isOpen: boolean;
@@ -74,6 +75,8 @@ export function FileEditorModal({
   const loadedRef = useRef<string | null>(null);
   /** A save is under way: a second click or Ctrl+S waits for it. */
   const savingRef = useRef(false);
+  /** Bumped by each save: what counts as unsaved is looked at again. */
+  const [savedAt, setSavedAt] = useState(0);
   const monacoRef = useRef<any>(null);
   const [decorations, setDecorations] = useState<string[]>([]);
   const [collaborators, setCollaborators] = useState<Record<string, { line: number; col: number }>>({});
@@ -314,6 +317,7 @@ export function FileEditorModal({
 
       loadedRef.current = content;
       savingRef.current = false;
+      setSavedAt(Date.now());
       // Show the new size / date in whichever pane lists this file.
       useFileSystemStore.getState().refreshPlace(connectionId).catch(() => {});
 
@@ -328,6 +332,12 @@ export function FileEditorModal({
     }
   };
   const saveRef = useRef(handleSave);
+  // Quitting the app with unsaved changes here asks first.
+  useEffect(() => {
+    const id = `editor:${connectionId}:${filePath}`;
+    markUnsaved(id, isOpen && loadedRef.current !== null && content !== loadedRef.current);
+    return () => markUnsaved(id, false);
+  }, [isOpen, content, connectionId, filePath, savedAt]);
   saveRef.current = handleSave;
 
   if (!isOpen) return null;

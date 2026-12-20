@@ -1,3 +1,4 @@
+import { installQuitGuard } from './lib/quitGuard';
 import { useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { initDefaultLocalPath, useFileSystemStore } from './stores/fileSystemStore';
@@ -69,6 +70,8 @@ export default function App() {
   useEffect(() => installUndoKey(), []);
   // Alt+← / Alt+→ and the mouse's back and forward buttons in the file panes.
   useEffect(() => installHistoryKeys(), []);
+  // Closing with transfers running or unsaved edits asks first.
+  useEffect(() => installQuitGuard(), []);
   // The first-run tour, once.
   useEffect(() => startTourOnce(), []);
 
