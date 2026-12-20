@@ -276,6 +276,11 @@ body {
   background: var(--color-brand-500);
   color: #04131b;
 }
+/* Delete stays red, also when chosen with the keyboard. */
+.file-menu [role='menuitem'].menu-danger:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--color-accent-red) 15%, transparent);
+  color: var(--color-accent-red);
+}
 
 /* A file list shows its keyboard cursor on a row, the list itself has no ring. */
 .file-list:focus-visible {

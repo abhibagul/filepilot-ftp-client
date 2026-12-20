@@ -2,11 +2,24 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
 
 const ITEMS = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
 
+/** The items of this menu, not those of a submenu open inside it. */
 function enabledItems(menu: HTMLElement): HTMLElement[] {
   return Array.from(menu.querySelectorAll<HTMLElement>(ITEMS)).filter(
-    (el) => !(el as HTMLButtonElement).disabled && el.getAttribute('aria-disabled') !== 'true'
+    (el) =>
+      !(el as HTMLButtonElement).disabled &&
+      el.getAttribute('aria-disabled') !== 'true' &&
+      el.parentElement?.closest('[role="menu"]') === menu
   );
 }
+
+/** The menu or open submenu the focus is in. */
+function menuOf(root: HTMLElement): HTMLElement {
+  const inner = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[role="menu"]');
+  return inner && root.contains(inner) ? inner : root;
+}
+
+/** What a letter jumps to: the text, or the name of an icon-only item. */
+const itemText = (el: HTMLElement) => ((el.textContent || '').trim() || el.getAttribute('aria-label') || '').toLowerCase();
 
 /**
  * Keyboard use of a popup menu (role="menu" with role="menuitem" items):
@@ -23,6 +36,9 @@ export function useMenuKeys(ref: RefObject<HTMLElement | null>, onClose: () => v
     enabledItems(menu)[0]?.focus({ preventScroll: true });
 
     const onKey = (e: KeyboardEvent) => {
+      const scope = menuOf(menu);
+      // Escape in a submenu goes back to its row (the submenu handles it).
+      if (e.key === 'Escape' && scope !== menu) return;
       if (e.key === 'Escape' || e.key === 'Tab') {
         e.preventDefault();
         e.stopPropagation();
@@ -30,7 +46,7 @@ export function useMenuKeys(ref: RefObject<HTMLElement | null>, onClose: () => v
         return;
       }
       if (!menu.contains(document.activeElement)) return;
-      const items = enabledItems(menu);
+      const items = enabledItems(scope);
       if (items.length === 0) return;
       const i = items.indexOf(document.activeElement as HTMLElement);
       let next: HTMLElement | undefined;
@@ -41,7 +57,7 @@ export function useMenuKeys(ref: RefObject<HTMLElement | null>, onClose: () => v
       else if (e.key.length === 1 && /\S/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const ch = e.key.toLowerCase();
         const order = [...items.slice(i + 1), ...items.slice(0, i + 1)];
-        next = order.find((el) => (el.textContent || '').trim().toLowerCase().startsWith(ch));
+        next = order.find((el) => itemText(el).startsWith(ch));
       }
       if (next) {
         e.preventDefault();

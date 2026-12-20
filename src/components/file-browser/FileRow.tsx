@@ -22,7 +22,6 @@ import {
   Info,
   ShieldCheck,
   Eye,
-  RefreshCw,
   Type,
   Pin,
   Copy,
@@ -43,6 +42,7 @@ import { createLink } from '../../lib/links';
 import { downloadPacked } from '../../lib/packedDownload';
 import { dragOutValue } from '../../lib/dragOut';
 import { openChanged } from './ChangedDialog';
+import { IconAction, MenuRow, MenuSeparator, PrimaryAction, Submenu } from './FileMenu';
 import { cellText, DEFAULT_COLUMNS, type IdNames } from './columns';
 import type { ShownColumn } from '../../lib/viewPrefs';
 import { ChangePermissionsModal } from './ChangePermissionsModal';
@@ -459,11 +459,6 @@ export function FileRow({
     setPropertiesOpen(true);
   };
 
-  const handleRefresh = () => {
-    setMenuOpen(false);
-    refreshPane();
-  };
-
   const handlePermissions = () => {
     setMenuOpen(false);
     setPermissionsModalOpen(true);
@@ -579,6 +574,134 @@ export function FileRow({
     }
   };
 
+  // ── What the right-click menu offers for this row ──
+  const isFile = entry.entry_type === 'file';
+  const isDir = entry.entry_type === 'directory';
+  const isArchive = isFile && /\.(zip|tar\.gz|tgz|tar)$/i.test(entry.name);
+  const canPack = pane === 'remote' && isSftpSupported && !leftConnectionId && isDir;
+  const sftpOnly = isSftpSupported ? undefined : 'Needs an SFTP (SSH) connection';
+  const selectedHere = pane === 'local' ? selectedLocalPaths : selectedRemotePaths;
+  const menuTargetLabel =
+    selectedHere.has(entry.path) && selectedHere.size > 1 ? `${selectedHere.size} selected items` : entry.name;
+  const sameNameOpposite = (o: RemoteEntry) =>
+    o.name.replace(/[/\\]$/, '').toLowerCase() === entry.name.replace(/[/\\]$/, '').toLowerCase();
+  const hasOpposite = isFile && !!opposingEntries?.some((o) => sameNameOpposite(o) && o.entry_type === 'file');
+  const webUrl = paneProfile?.options?.ui_web_url ? webUrlFor(paneProfile, entry.path) : null;
+
+  const copyText = (text: string, done: string) => {
+    setMenuOpen(false);
+    navigator.clipboard.writeText(text).then(
+      () => notify(done, 'success', 2500),
+      (err) => notify('Could not copy: ' + err, 'error')
+    );
+  };
+
+  const openHere = () => {
+    setMenuOpen(false);
+    if (isImage) setImagePreviewOpen(true);
+    else setEditorOpen(true);
+  };
+
+  const togglePin = () => {
+    setMenuOpen(false);
+    if (isPinned) {
+      const key = isLocalFs ? null : paneProfileId || paneHost;
+      const pin = pinnedItems.find((p) => p.path === entry.path && p.isLocal === isLocalFs && (p.connectionId === key || p.host === key));
+      if (pin) unpinItem(pin.id);
+    } else {
+      pinItem(entry.name, entry.path, isLocalFs, isLocalFs ? null : paneProfileId, isLocalFs ? null : paneHost);
+    }
+  };
+
+  const editInMyEditor = async () => {
+    setMenuOpen(false);
+    if (!(await guardProduction(connectionId, 'edit', `Open “${entry.name}” in your editor. Every save uploads it to the server.`))) return;
+    try {
+      await useExternalEditStore.getState().open(connectionId, entry.path);
+      notify(`Editing ${entry.name}: saves are uploaded automatically.`, 'info', 4000);
+    } catch (err) {
+      notify(`Could not open ${entry.name}: ${err}`, 'error', 8000);
+    }
+  };
+
+  const copyShareLink = async () => {
+    setMenuOpen(false);
+    if (!activeConnection) return;
+    const input = window.prompt('Share link valid for how many hours? (max 168)', '24');
+    if (input === null) return;
+    const hours = Math.min(168, Math.max(1, parseFloat(input) || 24));
+    try {
+      const url = await api.generateShareLink(activeConnection.connection_id, entry.path, Math.round(hours * 3600));
+      await navigator.clipboard.writeText(url);
+      notify(`Share link copied (valid for ${hours} h). Anyone with the link can download this file.`, 'success', 6000);
+    } catch (err) {
+      notify(`Could not create a share link: ${err}`, 'error', 8000);
+    }
+  };
+
+  /** Opening and looking: only what fits this row. */
+  const openGroup = [
+    isFile && !isLocalFs && (
+      <MenuRow key="ext" icon={<FilePen size={12} />} label="Edit in My Editor" hint="Opens a copy in your editor (set it in Settings); every save is uploaded" onSelect={() => void editInMyEditor()} />
+    ),
+    hasOpposite && (
+      <MenuRow key="diff" icon={<GitCompare size={12} />} label="Compare / View Diff" hint="With the file of the same name in the other pane" onSelect={() => { setMenuOpen(false); setIsDiffOpen(true); }} />
+    ),
+    pane === 'remote' && isSftpSupported && isDir && (
+      <MenuRow key="term" icon={<SquareTerminal size={12} />} label="Open Terminal Here" hint="Opens the SSH tab in this folder" onSelect={() => { setMenuOpen(false); openTerminalHere(entry.path); }} />
+    ),
+    isDir && (isLocalFs || connectionId) && (
+      <MenuRow key="changed" icon={<History size={12} />} label="Find What Changed…" hint="Files changed recently in this folder and the ones in it" onSelect={() => { setMenuOpen(false); openChanged({ pane, connectionId: isLocalFs ? 'local' : connectionId, root: entry.path }); }} />
+    ),
+    webUrl && (
+      <MenuRow key="browser" icon={<ExternalLink size={12} />} label="Open in Browser" hint={webUrl} onSelect={() => { setMenuOpen(false); openUrl(webUrl).catch((err) => notify('Could not open the browser: ' + err, 'error')); }} />
+    ),
+  ].filter(Boolean);
+
+  /** Links to copy, besides the path (in the small buttons). */
+  const copyGroup = [
+    pane === 'remote' && activeConnection && (
+      <MenuRow key="conn" icon={<Link2 size={12} />} label="Connection Link" onSelect={() => copyText(`${activeConnection.protocol.toLowerCase()}://${activeConnection.host}${entry.path}`, 'Link copied to clipboard.')} />
+    ),
+    webUrl && <MenuRow key="web" icon={<Globe size={12} />} label="Web URL" hint={webUrl} onSelect={() => copyText(webUrl, `Copied ${webUrl}`)} />,
+    pane === 'remote' && activeConnection?.capabilities?.can_presign && isFile && (
+      <MenuRow key="share" icon={<Link2 size={12} />} label="Share Link (pre-signed)…" hint="A link anyone can download this file with, for a while" onSelect={() => void copyShareLink()} />
+    ),
+    paneProfile && !paneProfile.options?.ui_web_url && (
+      <MenuRow key="setweb" icon={<Globe size={12} />} label="Set up Web URL…" hint="Tell FilePilot the website address of this server to copy file URLs" onSelect={() => { setMenuOpen(false); window.dispatchEvent(new CustomEvent('edit-connection-profile', { detail: paneProfile.id })); }} />
+    ),
+  ].filter(Boolean);
+
+  /** Plugin commands and workflows that apply here. */
+  const extraRows = [
+    ...menuPluginCommands.map((cmd) => (
+      <MenuRow
+        key={`p:${cmd.pluginId}/${cmd.id}`}
+        icon={<Puzzle size={12} />}
+        label={cmd.title}
+        hint={`From the plugin ${cmd.pluginName}`}
+        onSelect={() => {
+          setMenuOpen(false);
+          void runCommandOnFiles(cmd.pluginId, cmd.id, cmd.title, selectedFiles(), isLocalFs ? null : connectionId);
+        }}
+      />
+    )),
+    ...fileMenuWorkflows.map((wf) => (
+      <MenuRow
+        key={`w:${wf.id}`}
+        icon={<WorkflowIcon size={12} />}
+        label={`Run “${wf.name}”`}
+        hint={wf.description || 'Run this workflow on the selected item(s)'}
+        onSelect={() => {
+          setMenuOpen(false);
+          const paths = selectedHere.has(entry.path) && selectedHere.size > 1 ? Array.from(selectedHere) : [entry.path];
+          void runOnFiles(wf.id, paths.map((p) => ({ path: p, name: p.split(/[/\\]/).pop() || p })), isLocalFs ? null : connectionId);
+        }}
+      />
+    )),
+  ];
+  const extraCount = extraRows.length;
+
   // Calculate comparison visual highlight (ignoring parent navigation folders)
   let compareClass = '';
   if (compareActive && opposingEntries && entry.name !== '..' && entry.name !== '.') {
@@ -687,453 +810,124 @@ export function FileRow({
         })}
       </div>
 
-      {/* Context Menu Portal (Simplified absolute layout) */}
+      {/* The right-click menu: the main action as big buttons, everyday
+          actions as small ones, then the rest in groups and submenus. */}
       {menuOpen && createPortal(
         <div
           ref={menuRef}
           role="menu"
-          aria-label={`Actions for ${entry.name}`}
+          aria-label={`Actions for ${menuTargetLabel}`}
           onContextMenu={(e) => e.preventDefault()}
-          className="file-menu fixed z-50 min-w-[160px] bg-surface-1/95 backdrop-blur-md border border-border shadow-2xl rounded-lg py-1 text-xs"
+          className="file-menu fixed z-50 w-[252px] p-1.5 bg-surface-1/95 backdrop-blur-md border border-border shadow-2xl rounded-xl text-xs"
           style={{ top: menuAt.top, left: menuAt.left }}
         >
-          {activeConnection && (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={handleTransfer}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-            >
-              {pane === 'local' ? (
-                <>
-                  <ArrowUpRight size={12} />
-                  <span>Upload</span>
-                </>
-              ) : (
-                <>
-                  <ArrowDownLeft size={12} />
-                  <span>Download</span>
-                </>
+          <div className="flex items-center gap-1.5 px-1.5 pt-0.5 pb-1.5 text-[11px] text-text-muted min-w-0" aria-hidden>
+            <span className="shrink-0 flex"><FileIcon entry={entry} /></span>
+            <span className="truncate">{menuTargetLabel}</span>
+          </div>
+
+          {(activeConnection || isFile) && (
+            <div className="flex gap-1 pb-1">
+              {activeConnection && (
+                <PrimaryAction
+                  strong
+                  icon={pane === 'local' ? <ArrowUpRight size={14} /> : <ArrowDownLeft size={14} />}
+                  label={pane === 'local' ? 'Upload' : 'Download'}
+                  onSelect={handleTransfer}
+                />
               )}
-            </button>
+              {canPack ? (
+                <PrimaryAction
+                  icon={<PackageOpen size={14} />}
+                  label="Packed"
+                  hint="Download Packed (Faster): the server packs the folder, it downloads as one file and is unpacked here. Much faster for folders of many small files."
+                  onSelect={() => {
+                    setMenuOpen(false);
+                    void downloadPacked(connectionId, entry, useFileSystemStore.getState().localPath);
+                  }}
+                />
+              ) : isFile ? (
+                <PrimaryAction
+                  strong={!activeConnection}
+                  icon={<Eye size={14} />}
+                  label="Open"
+                  hint={isImage ? 'View the image' : 'View or edit the file here'}
+                  onSelect={openHere}
+                />
+              ) : null}
+            </div>
           )}
 
-          {entry.entry_type === 'file' && (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                if (isImage) {
-                  setImagePreviewOpen(true);
-                } else {
-                  setEditorOpen(true);
-                }
-              }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-            >
-              <Eye size={12} />
-              <span>{isImage ? 'View Image' : 'View / Edit File'}</span>
-            </button>
-          )}
+          <div className="flex gap-0.5">
+            <IconAction icon={<Edit2 size={14} />} label="Rename" name="Rename…" onSelect={handleRename} />
+            <IconAction icon={<Copy size={14} />} label="Copy path" name="Copy Absolute Path" onSelect={() => copyText(entry.path, 'Path copied to clipboard.')} />
+            {isDir && (
+              <IconAction
+                icon={<Pin size={14} className="rotate-45" />}
+                label={isPinned ? 'Unpin' : 'Pin'}
+                name={isPinned ? 'Unpin Folder' : 'Pin Folder'}
+                onSelect={togglePin}
+              />
+            )}
+            <IconAction icon={<Info size={14} />} label="Info" name="Properties" onSelect={handleProperties} />
+            <IconAction icon={<Trash2 size={14} />} label="Delete" name="Delete" danger onSelect={handleDelete} />
+          </div>
 
-          {entry.entry_type === 'file' && !isLocalFs && (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={async () => {
-                setMenuOpen(false);
-                if (!(await guardProduction(connectionId, 'edit', `Open “${entry.name}” in your editor. Every save uploads it to the server.`))) return;
-                try {
-                  await useExternalEditStore.getState().open(connectionId, entry.path);
-                  notify(`Editing ${entry.name}: saves are uploaded automatically.`, 'info', 4000);
-                } catch (err) {
-                  notify(`Could not open ${entry.name}: ${err}`, 'error', 8000);
-                }
-              }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-              title="Opens a copy in your editor (set it in Settings); every save is uploaded"
-            >
-              <FilePen size={12} />
-              <span>Edit in My Editor</span>
-            </button>
-          )}
+          {openGroup.length > 0 && <MenuSeparator />}
+          {openGroup}
 
-          {entry.entry_type === 'file' && opposingEntries && opposingEntries.some(o => o.name.replace(/[/\\]$/, '').toLowerCase() === entry.name.replace(/[/\\]$/, '').toLowerCase() && o.entry_type === 'file') && (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => { setMenuOpen(false); setIsDiffOpen(true); }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-            >
-              <GitCompare size={12} />
-              <span>Compare / View Diff</span>
-            </button>
-          )}
-
-          {pane === 'remote' && isSftpSupported && !leftConnectionId && entry.entry_type === 'directory' && entry.path !== 'PARENT_DIR' && (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                void downloadPacked(connectionId, entry, useFileSystemStore.getState().localPath);
-              }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-              title="The server packs the folder, it downloads as one file and is unpacked here: much faster for folders of many small files"
-            >
-              <PackageOpen size={12} />
-              <span>Download Packed (Faster)</span>
-            </button>
-          )}
-
-          {isSftpSupported && entry.path !== 'PARENT_DIR' && (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
+          <MenuSeparator />
+          <Submenu icon={<FilePlus size={12} />} label="New">
+            <MenuRow icon={<FolderPlus size={12} />} label="Folder…" onSelect={handleNewFolder} />
+            <MenuRow icon={<FilePlus size={12} />} label="File…" onSelect={handleNewFile} />
+          </Submenu>
+          {isSftpSupported && (
+            <MenuRow
+              icon={<Link2 size={12} />}
+              label="Create Link…"
+              hint="A symbolic link that opens this, for example current → releases/42"
+              onSelect={() => {
                 setMenuOpen(false);
                 void createLink(pane, entry);
               }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-              title="A symbolic link that opens this, for example current → releases/42"
-            >
-              <Link2 size={12} />
-              <span>Create Link…</span>
-            </button>
+            />
           )}
-
-          {entry.entry_type === 'directory' && entry.path !== 'PARENT_DIR' && (isLocalFs || connectionId) && (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                openChanged({ pane, connectionId: isLocalFs ? 'local' : connectionId, root: entry.path });
-              }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-              title="Files changed recently in this folder and the ones in it"
-            >
-              <History size={12} />
-              <span>Find What Changed…</span>
-            </button>
-          )}
-
-          {pane === 'remote' && isSftpSupported && entry.entry_type === 'directory' && entry.name !== '..' && entry.name !== '.' && (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                openTerminalHere(entry.path);
-              }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-              title="Opens the SSH tab in this folder"
-            >
-              <SquareTerminal size={12} />
-              <span>Open Terminal Here</span>
-            </button>
-          )}
-
-          {entry.entry_type === 'directory' && entry.name !== '..' && entry.name !== '.' && (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                if (isPinned) {
-                  const key = isLocalFs ? null : paneProfileId || paneHost;
-                  const pin = pinnedItems.find(p => p.path === entry.path && p.isLocal === isLocalFs && (p.connectionId === key || p.host === key));
-                  if (pin) unpinItem(pin.id);
-                } else {
-                  pinItem(
-                    entry.name,
-                    entry.path,
-                    isLocalFs,
-                    isLocalFs ? null : paneProfileId,
-                    isLocalFs ? null : paneHost
-                  );
-                }
-              }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-            >
-              <Pin size={12} className="rotate-45" />
-              <span>{isPinned ? 'Unpin Folder' : 'Pin Folder'}</span>
-            </button>
-          )}
-
-          {entry.name !== '..' && entry.name !== '.' && (
-            <button
-              role="menuitem"
-              type="button"
-              disabled={!isSftpSupported}
-              onClick={handleCompress}
-              className={`flex items-center gap-2 w-full px-3 py-1.5 transition-colors text-left border-none bg-transparent ${
-                isSftpSupported 
-                  ? 'hover:bg-brand-500 hover:text-white cursor-pointer' 
-                  : 'opacity-40 cursor-not-allowed text-text-muted'
-              }`}
-            >
-              <FileArchive size={12} />
-              <span>Compress to Archive{!isSftpSupported && ' (SFTP Only)'}</span>
-            </button>
-          )}
-
-          {entry.entry_type === 'file' && /\.(zip|tar\.gz|tgz|tar)$/i.test(entry.name) && (
-            <button
-              role="menuitem"
-              type="button"
-              disabled={!isSftpSupported}
-              onClick={handleExtract}
-              className={`flex items-center gap-2 w-full px-3 py-1.5 transition-colors text-left border-none bg-transparent ${
-                isSftpSupported 
-                  ? 'hover:bg-brand-500 hover:text-white cursor-pointer' 
-                  : 'opacity-40 cursor-not-allowed text-text-muted'
-              }`}
-            >
-              <FolderPlus size={12} />
-              <span>Extract Archive{!isSftpSupported && ' (SFTP Only)'}</span>
-            </button>
-          )}
-
-          <button
-            role="menuitem"
-            type="button"
-            onClick={() => {
+          <MenuRow
+            icon={<Type size={12} />}
+            label="Batch Rename…"
+            onSelect={() => {
               setMenuOpen(false);
-              navigator.clipboard.writeText(entry.path).then(
-                () => notify('Path copied to clipboard.', 'success', 2500),
-                (err) => notify('Could not copy: ' + err, 'error')
-              );
+              onBatchRename?.();
             }}
-            className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-          >
-            <Copy size={12} />
-            <span>Copy Absolute Path</span>
-          </button>
-
-          {menuPluginCommands.map((cmd) => (
-            <button
-              role="menuitem"
-              type="button"
-              key={`${cmd.pluginId}/${cmd.id}`}
-              onClick={() => {
-                setMenuOpen(false);
-                void runCommandOnFiles(cmd.pluginId, cmd.id, cmd.title, selectedFiles(), isLocalFs ? null : connectionId);
-              }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-              title={`From the plugin ${cmd.pluginName}`}
-            >
-              <Puzzle size={12} />
-              <span className="truncate">{cmd.title}</span>
-            </button>
-          ))}
-
-          {fileMenuWorkflows.map((wf) => (
-            <button
-              role="menuitem"
-              type="button"
-              key={wf.id}
-              onClick={() => {
-                setMenuOpen(false);
-                const selected = pane === 'local' ? selectedLocalPaths : selectedRemotePaths;
-                const paths = selected.has(entry.path) && selected.size > 1 ? Array.from(selected) : [entry.path];
-                const files = paths.map((p) => ({ path: p, name: p.split(/[/\\]/).pop() || p }));
-                void runOnFiles(wf.id, files, isLocalFs ? null : connectionId);
-              }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-              title={wf.description || 'Run this workflow on the selected item(s)'}
-            >
-              <WorkflowIcon size={12} />
-              <span className="truncate">Run “{wf.name}”</span>
-            </button>
-          ))}
-
-          {pane === 'remote' && activeConnection && (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                const link = `${activeConnection.protocol.toLowerCase()}://${activeConnection.host}${entry.path}`;
-                navigator.clipboard.writeText(link).then(
-                  () => notify('Link copied to clipboard.', 'success', 2500),
-                  (err) => notify('Could not copy: ' + err, 'error')
-                );
-              }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-            >
-              <Link2 size={12} />
-              <span>Copy Connection Link</span>
-            </button>
+          />
+          <MenuRow icon={<ShieldCheck size={12} />} label="Permissions (chmod)…" onSelect={handlePermissions} />
+          {isArchive ? (
+            <Submenu icon={<FileArchive size={12} />} label="Archive">
+              <MenuRow icon={<FolderPlus size={12} />} label="Extract…" disabled={!isSftpSupported} hint={sftpOnly} onSelect={handleExtract} />
+              <MenuRow icon={<FileArchive size={12} />} label="Compress…" disabled={!isSftpSupported} hint={sftpOnly} onSelect={handleCompress} />
+            </Submenu>
+          ) : (
+            <MenuRow icon={<FileArchive size={12} />} label="Compress to Archive…" disabled={!isSftpSupported} hint={sftpOnly} onSelect={handleCompress} />
           )}
 
-          {paneProfile && (() => {
-            const url = webUrlFor(paneProfile, entry.path);
-            const btn = 'flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer';
-            if (!paneProfile.options?.ui_web_url) {
-              return (
-                <button
-                  role="menuitem"
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    window.dispatchEvent(new CustomEvent('edit-connection-profile', { detail: paneProfile.id }));
-                  }}
-                  className={btn}
-                  title="Tell FilePilot the website address of this server to copy file URLs"
-                >
-                  <Globe size={12} />
-                  <span>Set up Web URL…</span>
-                </button>
-              );
-            }
-            if (!url) return null;
-            return (
-              <>
-                <button
-                  role="menuitem"
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    navigator.clipboard.writeText(url).then(
-                      () => notify(`Copied ${url}`, 'success', 3000),
-                      (err) => notify('Could not copy: ' + err, 'error')
-                    );
-                  }}
-                  className={btn}
-                >
-                  <Globe size={12} />
-                  <span>Copy Web URL</span>
-                </button>
-                <button
-                  role="menuitem"
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    openUrl(url).catch((err) => notify('Could not open the browser: ' + err, 'error'));
-                  }}
-                  className={btn}
-                >
-                  <ExternalLink size={12} />
-                  <span>Open in Browser</span>
-                </button>
-              </>
-            );
-          })()}
-
-          {pane === 'remote' && activeConnection?.capabilities?.can_presign && entry.entry_type === 'file' && (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={async () => {
-                setMenuOpen(false);
-                const input = window.prompt('Share link valid for how many hours? (max 168)', '24');
-                if (input === null) return;
-                const hours = Math.min(168, Math.max(1, parseFloat(input) || 24));
-                try {
-                  const url = await api.generateShareLink(
-                    activeConnection.connection_id,
-                    entry.path,
-                    Math.round(hours * 3600)
-                  );
-                  await navigator.clipboard.writeText(url);
-                  notify(`Share link copied (valid for ${hours} h). Anyone with the link can download this file.`, 'success', 6000);
-                } catch (err) {
-                  notify(`Could not create a share link: ${err}`, 'error', 8000);
-                }
-              }}
-              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-            >
-              <Link2 size={12} />
-              <span>Copy Share Link (pre-signed)…</span>
-            </button>
+          {copyGroup.length > 0 && (
+            <>
+              <MenuSeparator />
+              <Submenu icon={<Copy size={12} />} label="Copy">
+                <MenuRow icon={<Copy size={12} />} label="Full Path" onSelect={() => copyText(entry.path, 'Path copied to clipboard.')} />
+                {copyGroup}
+              </Submenu>
+            </>
           )}
 
-          <button
-            role="menuitem"
-            type="button"
-            onClick={handleNewFolder}
-            className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-          >
-            <FolderPlus size={12} />
-            <span>New Folder…</span>
-          </button>
-
-          <button
-            role="menuitem"
-            type="button"
-            onClick={handleNewFile}
-            className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-          >
-            <FilePlus size={12} className="text-blue-500" />
-            <span>New File…</span>
-          </button>
-
-          <button
-            role="menuitem"
-            type="button"
-            onClick={handleRename}
-            className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-          >
-            <Edit2 size={12} />
-            <span>Rename…</span>
-          </button>
-
-          <button
-            role="menuitem"
-            type="button"
-            onClick={() => {
-              setMenuOpen(false);
-              if (onBatchRename) onBatchRename();
-            }}
-            className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-          >
-            <Type size={12} />
-            <span>Batch Rename…</span>
-          </button>
-
-          <button
-            role="menuitem"
-            type="button"
-            onClick={handlePermissions}
-            className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-          >
-            <ShieldCheck size={12} />
-            <span>Permissions (chmod)…</span>
-          </button>
-
-          <button
-            role="menuitem"
-            type="button"
-            onClick={handleRefresh}
-            className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-          >
-            <RefreshCw size={12} />
-            <span>Refresh</span>
-          </button>
-
-          <button
-            role="menuitem"
-            type="button"
-            onClick={handleProperties}
-            className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-brand-500 hover:text-white transition-colors text-left border-none bg-transparent cursor-pointer"
-          >
-            <Info size={12} className="text-cyan-500" />
-            <span>Properties</span>
-          </button>
-
-          <div role="separator" className="border-t border-border my-1" />
-
-          <button
-            role="menuitem"
-            type="button"
-            onClick={handleDelete}
-            className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-accent-red/20 text-accent-red hover:text-accent-red transition-colors text-left border-none bg-transparent cursor-pointer"
-          >
-            <Trash2 size={12} />
-            <span>Delete</span>
-          </button>
+          {extraCount > 0 && <MenuSeparator />}
+          {extraCount > 2 ? (
+            <Submenu icon={<Puzzle size={12} />} label="Plugins & Workflows">
+              {extraRows}
+            </Submenu>
+          ) : (
+            extraRows
+          )}
         </div>,
         document.body
       )}
