@@ -8,11 +8,37 @@ import { ChevronRight } from 'lucide-react';
  * letters of useMenuKeys reach all of them.
  */
 
+/** A soft green under the item the mouse or keyboard is on, not a solid bar. */
 const ROW =
-  'group flex items-center gap-2.5 w-full h-7 px-2 rounded-md text-left border-none bg-transparent cursor-pointer text-text-primary transition-colors hover:bg-brand-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
+  'group flex items-center gap-2.5 w-full h-7 pl-1 pr-2 rounded-md text-left border-none bg-transparent cursor-pointer text-text-primary transition-colors hover:bg-brand-500/10 focus-visible:bg-brand-500/10 aria-expanded:bg-brand-500/10 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
+
+/** Icon colours: one per kind of action, so the groups read at a glance. */
+export type Tone = 'sky' | 'violet' | 'amber' | 'teal' | 'pink' | 'red' | 'slate';
+const TONES: Record<Tone, string> = {
+  sky: 'text-sky-600 dark:text-sky-400 bg-sky-500/10 group-hover:bg-sky-500/20',
+  violet: 'text-violet-600 dark:text-violet-400 bg-violet-500/10 group-hover:bg-violet-500/20',
+  amber: 'text-amber-600 dark:text-amber-400 bg-amber-500/10 group-hover:bg-amber-500/20',
+  teal: 'text-teal-600 dark:text-teal-400 bg-teal-500/10 group-hover:bg-teal-500/20',
+  pink: 'text-pink-600 dark:text-pink-400 bg-pink-500/10 group-hover:bg-pink-500/20',
+  red: 'text-red-600 dark:text-red-400 bg-red-500/10 group-hover:bg-red-500/20',
+  slate: 'text-slate-600 dark:text-slate-300 bg-slate-500/10 group-hover:bg-slate-500/20',
+};
+
+/** The icon on a small tinted square. */
+function Chip({ tone, size, children }: { tone: Tone; size: 'row' | 'tile'; children: ReactNode }) {
+  return (
+    <span
+      className={`shrink-0 flex items-center justify-center rounded-md transition-colors ${TONES[tone]} ${size === 'row' ? 'w-5 h-5' : 'w-7 h-7 rounded-lg'}`}
+      aria-hidden
+    >
+      {children}
+    </span>
+  );
+}
 
 type RowProps = {
   icon: ReactNode;
+  tone?: Tone;
   label: string;
   /** Shown on hover: what it does. */
   hint?: string;
@@ -21,12 +47,12 @@ type RowProps = {
 };
 
 /** One line in the menu. */
-export function MenuRow({ icon, label, hint, onSelect, disabled }: RowProps) {
+export function MenuRow({ icon, tone = 'slate', label, hint, onSelect, disabled }: RowProps) {
   return (
     <button role="menuitem" type="button" title={hint} disabled={disabled} onClick={onSelect} className={ROW}>
-      <span className="w-3.5 shrink-0 flex items-center justify-center text-text-muted group-hover:text-current" aria-hidden>
+      <Chip tone={tone} size="row">
         {icon}
-      </span>
+      </Chip>
       <span className="flex-1 truncate">{label}</span>
     </button>
   );
@@ -34,7 +60,7 @@ export function MenuRow({ icon, label, hint, onSelect, disabled }: RowProps) {
 
 /** A thin line between groups. */
 export function MenuSeparator() {
-  return <div role="separator" className="my-1 mx-1 border-t border-border" />;
+  return <div role="separator" className="my-1.5 mx-1.5 border-t border-border/70" />;
 }
 
 /** The main action, as a big button at the top: Download, Upload, Open. */
@@ -51,10 +77,10 @@ export function PrimaryAction({
       type="button"
       title={hint}
       onClick={onSelect}
-      className={`flex-1 min-w-0 flex items-center justify-center gap-1.5 h-8 px-2 rounded-md cursor-pointer font-semibold transition-colors ${
+      className={`flex-1 min-w-0 flex items-center justify-center gap-1.5 h-8 px-2 rounded-lg cursor-pointer font-semibold transition-colors ${
         strong
-          ? 'bg-brand-500 text-[#04131b] border border-brand-500 hover:bg-brand-400'
-          : 'bg-surface-2 text-text-primary border border-border hover:bg-brand-500 hover:border-brand-500'
+          ? 'bg-brand-500 text-[#04131b] border border-brand-500 shadow-sm shadow-brand-500/30 hover:brightness-110'
+          : 'bg-brand-500/10 text-brand-600 dark:text-brand-300 border border-brand-500/30 hover:bg-brand-500/20 hover:border-brand-500/50'
       }`}
     >
       <span className="shrink-0 flex" aria-hidden>
@@ -68,18 +94,18 @@ export function PrimaryAction({
 /** A small button with an icon over a short word: Rename, Copy path, Delete. */
 export function IconAction({
   icon,
+  tone = 'slate',
   label,
   name,
   onSelect,
-  danger,
 }: {
   icon: ReactNode;
+  tone?: Tone;
   /** The short word under the icon. */
   label: string;
   /** The full name, for screen readers and the tooltip. */
   name: string;
   onSelect: () => void;
-  danger?: boolean;
 }) {
   return (
     <button
@@ -88,14 +114,17 @@ export function IconAction({
       aria-label={name}
       title={name}
       onClick={onSelect}
-      className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 h-11 rounded-md border-none bg-transparent cursor-pointer transition-colors ${
-        danger ? 'menu-danger text-accent-red' : 'text-text-primary hover:bg-brand-500'
+      className={`group flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-[52px] rounded-lg border-none bg-transparent cursor-pointer transition-colors ${
+        tone === 'red' ? 'hover:bg-red-500/10 focus-visible:bg-red-500/10' : 'hover:bg-surface-hover focus-visible:bg-surface-hover'
       }`}
     >
-      <span className="flex" aria-hidden>
+      <Chip tone={tone} size="tile">
         {icon}
-      </span>
-      <span className="text-[10px] leading-none truncate max-w-full px-0.5" aria-hidden>
+      </Chip>
+      <span
+        className={`text-[10px] leading-none truncate max-w-full px-0.5 ${tone === 'red' ? 'text-red-600 dark:text-red-400' : 'text-text-secondary group-hover:text-text-primary'}`}
+        aria-hidden
+      >
         {label}
       </span>
     </button>
@@ -106,7 +135,19 @@ export function IconAction({
  * A row that opens more choices beside it: on hover, on a click, or with
  * → (← or Escape goes back).
  */
-export function Submenu({ icon, label, hint, children }: { icon: ReactNode; label: string; hint?: string; children: ReactNode }) {
+export function Submenu({
+  icon,
+  tone = 'slate',
+  label,
+  hint,
+  children,
+}: {
+  icon: ReactNode;
+  tone?: Tone;
+  label: string;
+  hint?: string;
+  children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const [side, setSide] = useState<'right' | 'left'>('right');
   const [shift, setShift] = useState(0);
@@ -165,13 +206,13 @@ export function Submenu({ icon, label, hint, children }: { icon: ReactNode; labe
             openNow(true);
           }
         }}
-        className={`${ROW} ${open ? 'bg-surface-hover' : ''}`}
+        className={ROW}
       >
-        <span className="w-3.5 shrink-0 flex items-center justify-center text-text-muted group-hover:text-current" aria-hidden>
+        <Chip tone={tone} size="row">
           {icon}
-        </span>
+        </Chip>
         <span className="flex-1 truncate">{label}</span>
-        <ChevronRight size={12} className="shrink-0 text-text-muted group-hover:text-current" aria-hidden />
+        <ChevronRight size={12} className="shrink-0 text-text-muted group-hover:text-text-primary" aria-hidden />
       </button>
       {open && (
         <div
@@ -186,7 +227,7 @@ export function Submenu({ icon, label, hint, children }: { icon: ReactNode; labe
               trigger.current?.focus();
             }
           }}
-          className={`absolute z-10 -top-1.5 min-w-[180px] max-w-[260px] p-1.5 bg-surface-1 border border-border rounded-xl shadow-2xl ${
+          className={`absolute z-10 -top-1.5 min-w-[190px] max-w-[260px] p-1.5 bg-surface-1 border border-border rounded-xl shadow-2xl ring-1 ring-black/5 ${
             side === 'right' ? 'left-full ml-1.5' : 'right-full mr-1.5'
           }`}
           style={{ marginTop: shift }}

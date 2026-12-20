@@ -186,8 +186,7 @@ body {
 /* White on the bright brand green is too faint to read (2.6:1): solid green
    buttons and highlights use dark text instead (7:1). */
 :where(.bg-\[\#00b857\], .bg-brand-500, .bg-brand-400, .bg-\[\#00e660\]).text-white,
-:where(.hover\:bg-\[\#00b857\], .hover\:bg-brand-500, .hover\:bg-brand-400):hover.hover\:text-white:hover,
-.file-menu [role='menuitem']:hover {
+:where(.hover\:bg-\[\#00b857\], .hover\:bg-brand-500, .hover\:bg-brand-400):hover.hover\:text-white:hover {
   color: #04131b;
 }
 
@@ -272,14 +271,10 @@ body {
 :where([role='menuitem'], [role='menuitemcheckbox'], [role='option']):focus-visible {
   outline-offset: -2px;
 }
+/* The file menu shows the keyboard's item with a soft tint and a thin ring. */
 .file-menu [role='menuitem']:focus-visible {
-  background: var(--color-brand-500);
-  color: #04131b;
-}
-/* Delete stays red, also when chosen with the keyboard. */
-.file-menu [role='menuitem'].menu-danger:is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--color-accent-red) 15%, transparent);
-  color: var(--color-accent-red);
+  outline-width: 1.5px;
+  border-radius: 6px;
 }
 
 /* A file list shows its keyboard cursor on a row, the list itself has no ring. */

@@ -642,33 +642,33 @@ export function FileRow({
   /** Opening and looking: only what fits this row. */
   const openGroup = [
     isFile && !isLocalFs && (
-      <MenuRow key="ext" icon={<FilePen size={12} />} label="Edit in My Editor" hint="Opens a copy in your editor (set it in Settings); every save is uploaded" onSelect={() => void editInMyEditor()} />
+      <MenuRow key="ext" tone="sky" icon={<FilePen size={12} />} label="Edit in My Editor" hint="Opens a copy in your editor (set it in Settings); every save is uploaded" onSelect={() => void editInMyEditor()} />
     ),
     hasOpposite && (
-      <MenuRow key="diff" icon={<GitCompare size={12} />} label="Compare / View Diff" hint="With the file of the same name in the other pane" onSelect={() => { setMenuOpen(false); setIsDiffOpen(true); }} />
+      <MenuRow key="diff" tone="sky" icon={<GitCompare size={12} />} label="Compare / View Diff" hint="With the file of the same name in the other pane" onSelect={() => { setMenuOpen(false); setIsDiffOpen(true); }} />
     ),
     pane === 'remote' && isSftpSupported && isDir && (
-      <MenuRow key="term" icon={<SquareTerminal size={12} />} label="Open Terminal Here" hint="Opens the SSH tab in this folder" onSelect={() => { setMenuOpen(false); openTerminalHere(entry.path); }} />
+      <MenuRow key="term" tone="sky" icon={<SquareTerminal size={12} />} label="Open Terminal Here" hint="Opens the SSH tab in this folder" onSelect={() => { setMenuOpen(false); openTerminalHere(entry.path); }} />
     ),
     isDir && (isLocalFs || connectionId) && (
-      <MenuRow key="changed" icon={<History size={12} />} label="Find What Changed…" hint="Files changed recently in this folder and the ones in it" onSelect={() => { setMenuOpen(false); openChanged({ pane, connectionId: isLocalFs ? 'local' : connectionId, root: entry.path }); }} />
+      <MenuRow key="changed" tone="sky" icon={<History size={12} />} label="Find What Changed…" hint="Files changed recently in this folder and the ones in it" onSelect={() => { setMenuOpen(false); openChanged({ pane, connectionId: isLocalFs ? 'local' : connectionId, root: entry.path }); }} />
     ),
     webUrl && (
-      <MenuRow key="browser" icon={<ExternalLink size={12} />} label="Open in Browser" hint={webUrl} onSelect={() => { setMenuOpen(false); openUrl(webUrl).catch((err) => notify('Could not open the browser: ' + err, 'error')); }} />
+      <MenuRow key="browser" tone="sky" icon={<ExternalLink size={12} />} label="Open in Browser" hint={webUrl} onSelect={() => { setMenuOpen(false); openUrl(webUrl).catch((err) => notify('Could not open the browser: ' + err, 'error')); }} />
     ),
   ].filter(Boolean);
 
   /** Links to copy, besides the path (in the small buttons). */
   const copyGroup = [
     pane === 'remote' && activeConnection && (
-      <MenuRow key="conn" icon={<Link2 size={12} />} label="Connection Link" onSelect={() => copyText(`${activeConnection.protocol.toLowerCase()}://${activeConnection.host}${entry.path}`, 'Link copied to clipboard.')} />
+      <MenuRow key="conn" tone="teal" icon={<Link2 size={12} />} label="Connection Link" onSelect={() => copyText(`${activeConnection.protocol.toLowerCase()}://${activeConnection.host}${entry.path}`, 'Link copied to clipboard.')} />
     ),
-    webUrl && <MenuRow key="web" icon={<Globe size={12} />} label="Web URL" hint={webUrl} onSelect={() => copyText(webUrl, `Copied ${webUrl}`)} />,
+    webUrl && <MenuRow key="web" tone="teal" icon={<Globe size={12} />} label="Web URL" hint={webUrl} onSelect={() => copyText(webUrl, `Copied ${webUrl}`)} />,
     pane === 'remote' && activeConnection?.capabilities?.can_presign && isFile && (
-      <MenuRow key="share" icon={<Link2 size={12} />} label="Share Link (pre-signed)…" hint="A link anyone can download this file with, for a while" onSelect={() => void copyShareLink()} />
+      <MenuRow key="share" tone="teal" icon={<Link2 size={12} />} label="Share Link (pre-signed)…" hint="A link anyone can download this file with, for a while" onSelect={() => void copyShareLink()} />
     ),
     paneProfile && !paneProfile.options?.ui_web_url && (
-      <MenuRow key="setweb" icon={<Globe size={12} />} label="Set up Web URL…" hint="Tell FilePilot the website address of this server to copy file URLs" onSelect={() => { setMenuOpen(false); window.dispatchEvent(new CustomEvent('edit-connection-profile', { detail: paneProfile.id })); }} />
+      <MenuRow key="setweb" tone="teal" icon={<Globe size={12} />} label="Set up Web URL…" hint="Tell FilePilot the website address of this server to copy file URLs" onSelect={() => { setMenuOpen(false); window.dispatchEvent(new CustomEvent('edit-connection-profile', { detail: paneProfile.id })); }} />
     ),
   ].filter(Boolean);
 
@@ -818,10 +818,10 @@ export function FileRow({
           role="menu"
           aria-label={`Actions for ${menuTargetLabel}`}
           onContextMenu={(e) => e.preventDefault()}
-          className="file-menu fixed z-50 w-[252px] p-1.5 bg-surface-1/95 backdrop-blur-md border border-border shadow-2xl rounded-xl text-xs"
+          className="file-menu fixed z-50 w-[256px] p-1.5 bg-surface-1/95 backdrop-blur-md border border-border shadow-2xl ring-1 ring-black/5 rounded-xl text-xs"
           style={{ top: menuAt.top, left: menuAt.left }}
         >
-          <div className="flex items-center gap-1.5 px-1.5 pt-0.5 pb-1.5 text-[11px] text-text-muted min-w-0" aria-hidden>
+          <div className="flex items-center gap-1.5 px-1.5 pt-0.5 pb-2 text-[11px] font-medium text-text-secondary min-w-0" aria-hidden>
             <span className="shrink-0 flex"><FileIcon entry={entry} /></span>
             <span className="truncate">{menuTargetLabel}</span>
           </div>
@@ -858,31 +858,33 @@ export function FileRow({
             </div>
           )}
 
-          <div className="flex gap-0.5">
-            <IconAction icon={<Edit2 size={14} />} label="Rename" name="Rename…" onSelect={handleRename} />
-            <IconAction icon={<Copy size={14} />} label="Copy path" name="Copy Absolute Path" onSelect={() => copyText(entry.path, 'Path copied to clipboard.')} />
+          <div className="flex gap-0.5 pt-0.5">
+            <IconAction tone="violet" icon={<Edit2 size={14} />} label="Rename" name="Rename…" onSelect={handleRename} />
+            <IconAction tone="teal" icon={<Copy size={14} />} label="Copy" name="Copy Absolute Path" onSelect={() => copyText(entry.path, 'Path copied to clipboard.')} />
             {isDir && (
               <IconAction
+                tone="amber"
                 icon={<Pin size={14} className="rotate-45" />}
                 label={isPinned ? 'Unpin' : 'Pin'}
                 name={isPinned ? 'Unpin Folder' : 'Pin Folder'}
                 onSelect={togglePin}
               />
             )}
-            <IconAction icon={<Info size={14} />} label="Info" name="Properties" onSelect={handleProperties} />
-            <IconAction icon={<Trash2 size={14} />} label="Delete" name="Delete" danger onSelect={handleDelete} />
+            <IconAction tone="sky" icon={<Info size={14} />} label="Info" name="Properties" onSelect={handleProperties} />
+            <IconAction tone="red" icon={<Trash2 size={14} />} label="Delete" name="Delete" onSelect={handleDelete} />
           </div>
 
           {openGroup.length > 0 && <MenuSeparator />}
           {openGroup}
 
           <MenuSeparator />
-          <Submenu icon={<FilePlus size={12} />} label="New">
-            <MenuRow icon={<FolderPlus size={12} />} label="Folder…" onSelect={handleNewFolder} />
-            <MenuRow icon={<FilePlus size={12} />} label="File…" onSelect={handleNewFile} />
+          <Submenu tone="violet" icon={<FilePlus size={12} />} label="New">
+            <MenuRow tone="violet" icon={<FolderPlus size={12} />} label="Folder…" onSelect={handleNewFolder} />
+            <MenuRow tone="violet" icon={<FilePlus size={12} />} label="File…" onSelect={handleNewFile} />
           </Submenu>
           {isSftpSupported && (
             <MenuRow
+              tone="violet"
               icon={<Link2 size={12} />}
               label="Create Link…"
               hint="A symbolic link that opens this, for example current → releases/42"
@@ -893,6 +895,7 @@ export function FileRow({
             />
           )}
           <MenuRow
+            tone="violet"
             icon={<Type size={12} />}
             label="Batch Rename…"
             onSelect={() => {
@@ -900,21 +903,21 @@ export function FileRow({
               onBatchRename?.();
             }}
           />
-          <MenuRow icon={<ShieldCheck size={12} />} label="Permissions (chmod)…" onSelect={handlePermissions} />
+          <MenuRow tone="amber" icon={<ShieldCheck size={12} />} label="Permissions (chmod)…" onSelect={handlePermissions} />
           {isArchive ? (
-            <Submenu icon={<FileArchive size={12} />} label="Archive">
-              <MenuRow icon={<FolderPlus size={12} />} label="Extract…" disabled={!isSftpSupported} hint={sftpOnly} onSelect={handleExtract} />
-              <MenuRow icon={<FileArchive size={12} />} label="Compress…" disabled={!isSftpSupported} hint={sftpOnly} onSelect={handleCompress} />
+            <Submenu tone="pink" icon={<FileArchive size={12} />} label="Archive">
+              <MenuRow tone="pink" icon={<FolderPlus size={12} />} label="Extract…" disabled={!isSftpSupported} hint={sftpOnly} onSelect={handleExtract} />
+              <MenuRow tone="pink" icon={<FileArchive size={12} />} label="Compress…" disabled={!isSftpSupported} hint={sftpOnly} onSelect={handleCompress} />
             </Submenu>
           ) : (
-            <MenuRow icon={<FileArchive size={12} />} label="Compress to Archive…" disabled={!isSftpSupported} hint={sftpOnly} onSelect={handleCompress} />
+            <MenuRow tone="pink" icon={<FileArchive size={12} />} label="Compress to Archive…" disabled={!isSftpSupported} hint={sftpOnly} onSelect={handleCompress} />
           )}
 
           {copyGroup.length > 0 && (
             <>
               <MenuSeparator />
-              <Submenu icon={<Copy size={12} />} label="Copy">
-                <MenuRow icon={<Copy size={12} />} label="Full Path" onSelect={() => copyText(entry.path, 'Path copied to clipboard.')} />
+              <Submenu tone="teal" icon={<Copy size={12} />} label="Copy">
+                <MenuRow tone="teal" icon={<Copy size={12} />} label="Full Path" onSelect={() => copyText(entry.path, 'Path copied to clipboard.')} />
                 {copyGroup}
               </Submenu>
             </>
