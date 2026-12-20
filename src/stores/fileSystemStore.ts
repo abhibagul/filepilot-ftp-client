@@ -374,7 +374,10 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     }
     // Ignore results for a folder the tab has already left.
     const tab = get().tabs.find((t) => t.id === tabId);
-    if (tab && tab.localPath === path) {
+    // Unchanged (most often: none before, none now): no redraw of the list.
+    const same = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+      Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => a[k] === b[k]);
+    if (tab && tab.localPath === path && !same(tab.localGitStatuses ?? {}, statuses)) {
       set((state) => updateTab(state, tabId, { localGitStatuses: statuses }));
     }
   },

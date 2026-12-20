@@ -45,6 +45,11 @@ fn git_status_blocking(path: &str) -> Result<HashMap<String, String>, String> {
     let Ok(dir_canonical) = dunce_canonicalize(dir) else {
         return Ok(HashMap::new());
     };
+    // Most folders are in no repository: look for a .git above before
+    // starting git (a process start for every folder opened).
+    if !dir_canonical.ancestors().any(|d| d.join(".git").exists()) {
+        return Ok(HashMap::new());
+    }
 
     let root_output = match git_command()
         .args(["rev-parse", "--show-toplevel"])
