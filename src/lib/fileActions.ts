@@ -35,10 +35,13 @@ export async function deleteSelection(pane: Pane): Promise<void> {
   const q = deleteQuestion(connId, targets, !!warning);
   // Folders or many items: say how much that is (counted on the server).
   const scope = await scopeLine(connId, targets);
-  const ok = await useModalStore.getState().confirm(q.title, `${q.message}${scope ? `\n\n${scope}` : ''}${warning}`, { danger: q.danger, confirmLabel: q.confirmLabel });
+  // With the bin on, a box to skip it ("Delete permanently").
+  const { ok, checked } = await useModalStore
+    .getState()
+    .confirmWithCheckbox(q.title, `${q.message}${scope ? `\n\n${scope}` : ''}${warning}`, { danger: q.danger, confirmLabel: q.confirmLabel, checkbox: q.permanent });
   if (!ok) return;
   try {
-    await fs.deleteSelected(connId);
+    await fs.deleteSelected(connId, checked);
   } catch (err) {
     useToastStore.getState().addToast(err instanceof Error ? err.message : 'Delete failed: ' + err, 'error', 10000);
   }

@@ -4,12 +4,17 @@ export interface ConfirmOptions {
   /** Red styling, for destructive actions (e.g. on a production server). */
   danger?: boolean;
   confirmLabel?: string;
+  /**
+   * A box to tick under the message (Delete: "Delete permanently"). Ticked,
+   * the button takes `confirmLabel` and turns red.
+   */
+  checkbox?: { label: string; hint?: string; confirmLabel?: string };
 }
 
 interface ConfirmConfig extends ConfirmOptions {
   title: string;
   message: string;
-  resolve: (value: boolean) => void;
+  resolve: (value: boolean, checked: boolean) => void;
 }
 
 interface PromptConfig {
@@ -25,8 +30,10 @@ interface ModalState {
   promptConfig: PromptConfig | null;
   
   confirm: (title: string, message: string, options?: ConfirmOptions) => Promise<boolean>;
+  /** confirm, and whether the box (options.checkbox) was ticked. */
+  confirmWithCheckbox: (title: string, message: string, options: ConfirmOptions) => Promise<{ ok: boolean; checked: boolean }>;
   prompt: (title: string, message: string, defaultValue?: string, placeholder?: string) => Promise<string | null>;
-  closeConfirm: (value: boolean) => void;
+  closeConfirm: (value: boolean, checked?: boolean) => void;
   closePrompt: (value: string | null) => void;
 }
 
@@ -37,8 +44,15 @@ export const useModalStore = create<ModalState>((set, get) => ({
   confirm: (title: string, message: string, options?: ConfirmOptions) => {
     return new Promise<boolean>((resolve) => {
       // A dialog already open is answered "no" rather than left waiting.
-      get().confirmConfig?.resolve(false);
-      set({ confirmConfig: { title, message, ...options, resolve } });
+      get().confirmConfig?.resolve(false, false);
+      set({ confirmConfig: { title, message, ...options, resolve: (v) => resolve(v) } });
+    });
+  },
+
+  confirmWithCheckbox: (title, message, options) => {
+    return new Promise<{ ok: boolean; checked: boolean }>((resolve) => {
+      get().confirmConfig?.resolve(false, false);
+      set({ confirmConfig: { title, message, ...options, resolve: (ok, checked) => resolve({ ok, checked: ok && checked }) } });
     });
   },
   
@@ -49,10 +63,10 @@ export const useModalStore = create<ModalState>((set, get) => ({
     });
   },
   
-  closeConfirm: (value: boolean) => {
+  closeConfirm: (value: boolean, checked = false) => {
     const config = get().confirmConfig;
     if (config) {
-      config.resolve(value);
+      config.resolve(value, checked);
     }
     set({ confirmConfig: null });
   },

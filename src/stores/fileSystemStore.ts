@@ -95,7 +95,8 @@ interface FileSystemState {
   clearRemoteSelection: () => void;
   createDirectory: (connectionId: string, name: string) => Promise<void>;
   createFile: (connectionId: string, name: string) => Promise<void>;
-  deleteSelected: (connectionId: string) => Promise<void>;
+  /** Delete the selection, to the bin when it is on, unless `permanent`. */
+  deleteSelected: (connectionId: string, permanent?: boolean) => Promise<void>;
   renameEntry: (connectionId: string, oldPath: string, newPath: string) => Promise<void>;
   toggleCompareActive: () => void;
   toggleSynchronizedBrowsing: () => void;
@@ -794,7 +795,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     }
   },
 
-  deleteSelected: async (connectionId) => {
+  deleteSelected: async (connectionId, permanent = false) => {
     const isLeft = connectionId === 'local' || connectionId === get().leftConnectionId;
     const selectedPaths = isLeft ? get().selectedLocalPaths : get().selectedRemotePaths;
     const entries = isLeft ? get().localEntries : get().remoteEntries;
@@ -805,7 +806,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
       .map((path) => entries.find((e) => e.path === path))
       .filter((e): e is NonNullable<typeof e> => !!e)
       .map((e) => ({ path: e.path, isDir: e.entry_type === 'directory' }));
-    const result = await deleteSafely(connectionId, targets);
+    const result = await deleteSafely(connectionId, targets, permanent);
     const failures = result.failures;
     const refresh = () => (isLeft ? get().refreshLocal() : get().refreshRemote(connectionId));
     // Ctrl+Z (or Undo on the message) puts it back.

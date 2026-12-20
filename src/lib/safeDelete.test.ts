@@ -33,6 +33,26 @@ describe('deleting safely', () => {
     expect(deleteQuestion('c1', one)).toMatchObject({ confirmLabel: 'Delete permanently', danger: true });
   });
 
+  it('offers to skip the bin only when the bin is on', () => {
+    const one = [{ path: '/var/www/a.txt', isDir: false }];
+    expect(deleteQuestion('c1', one).permanent).toMatchObject({ label: 'Delete permanently (skip the bin)', confirmLabel: 'Delete permanently' });
+    expect(deleteQuestion('local', [{ path: 'C:\\a.txt', isDir: false }]).permanent?.label).toBe('Delete permanently (skip the Recycle Bin)');
+    // Already permanent: nothing to skip.
+    expect(deleteQuestion('c1', [{ path: '/home/u/.filepilot-bin/1-x/a.txt', isDir: false }]).permanent).toBeUndefined();
+    useSafetyStore.setState({ bin: false });
+    expect(deleteQuestion('c1', one).permanent).toBeUndefined();
+  });
+
+  it('erases, not bins, when "Delete permanently" was ticked', async () => {
+    await deleteSafely('c1', [{ path: '/www/a.txt', isDir: false }], true);
+    expect(invoke).toHaveBeenCalledWith('delete_entry', expect.objectContaining({ path: '/www/a.txt' }));
+    expect(invoke).not.toHaveBeenCalledWith('bin_delete', expect.anything());
+    invoke.mockClear();
+    await deleteSafely('local', [{ path: 'C:\\work\\a.txt', isDir: false }], true);
+    expect(invoke).not.toHaveBeenCalledWith('move_to_recycle_bin', expect.anything());
+    expect(invoke).toHaveBeenCalledWith('delete_entry', expect.objectContaining({ path: 'C:\\work\\a.txt' }));
+  });
+
   it('moves to the server bin, and asks before erasing what could not be moved', async () => {
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === 'bin_delete') return [{ path: '/www/a.txt', item: item('/www/a.txt') }, { path: '/www/b.txt', item: null, error: 'Permission denied' }];

@@ -5,6 +5,11 @@ import { AlertCircle, AlertTriangle, HelpCircle, Check, X } from 'lucide-react';
 export function CustomModalContainer() {
   const { confirmConfig, promptConfig, closeConfirm, closePrompt } = useModalStore();
   const [promptValue, setPromptValue] = useState('');
+  // The confirm dialog's box (e.g. "Delete permanently"), unticked each time.
+  const [checked, setChecked] = useState(false);
+  useEffect(() => setChecked(false), [confirmConfig]);
+  const confirmDanger = !!confirmConfig && (confirmConfig.danger || checked);
+  const confirmLabel = confirmConfig && checked && confirmConfig.checkbox?.confirmLabel ? confirmConfig.checkbox.confirmLabel : confirmConfig?.confirmLabel;
   const promptInputRef = useRef<HTMLInputElement>(null);
 
   // Sync state and focus when prompt opens
@@ -26,10 +31,12 @@ export function CustomModalContainer() {
       if (e.key !== 'Escape' && e.key !== 'Enter') return;
       if (confirmConfig) {
         // Destructive confirmations need a deliberate click, not a stray Enter.
-        if (e.key === 'Enter' && confirmConfig.danger) return;
+        if (e.key === 'Enter' && confirmDanger) return;
+        // Enter on the box ticks it (the browser's own Space does too).
+        if (e.key === 'Enter' && (e.target as HTMLElement | null)?.tagName === 'INPUT') return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        closeConfirm(e.key === 'Enter');
+        closeConfirm(e.key === 'Enter', checked);
       } else if (promptConfig) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -39,7 +46,7 @@ export function CustomModalContainer() {
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [confirmConfig, promptConfig, promptValue, closeConfirm, closePrompt]);
+  }, [confirmConfig, confirmDanger, checked, promptConfig, promptValue, closeConfirm, closePrompt]);
 
   return (
     <>
@@ -52,8 +59,8 @@ export function CustomModalContainer() {
           {/* Card */}
           <div className="relative w-full max-w-sm bg-surface-1 border border-border rounded-xl shadow-2xl p-5 text-left space-y-4 animate-scale-in">
             <div className="flex items-center gap-3">
-              <div className={`p-2 rounded-lg shrink-0 ${confirmConfig.danger ? 'bg-accent-red/10 text-accent-red' : 'bg-brand-500/10 text-brand-500'}`}>
-                {confirmConfig.danger ? <AlertTriangle size={20} /> : <HelpCircle size={20} />}
+              <div className={`p-2 rounded-lg shrink-0 ${confirmDanger ? 'bg-accent-red/10 text-accent-red' : 'bg-brand-500/10 text-brand-500'}`}>
+                {confirmDanger ? <AlertTriangle size={20} /> : <HelpCircle size={20} />}
               </div>
               <h3 className="text-sm font-bold text-text-primary uppercase tracking-wider">
                 {confirmConfig.title}
@@ -63,6 +70,25 @@ export function CustomModalContainer() {
             <p className="text-xs text-text-secondary leading-relaxed whitespace-pre-line break-words max-h-[50vh] overflow-y-auto">
               {confirmConfig.message}
             </p>
+
+            {confirmConfig.checkbox && (
+              <label
+                className={`flex items-start gap-2.5 p-2.5 rounded-[8px] border cursor-pointer transition-colors ${
+                  checked ? 'border-red-500/60 bg-red-500/10' : 'border-border bg-surface-2/60 hover:border-border-hover'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(e) => setChecked(e.target.checked)}
+                  className="mt-0.5 accent-red-600 cursor-pointer"
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span className={`text-xs font-semibold ${checked ? 'text-red-600 dark:text-red-400' : 'text-text-primary'}`}>{confirmConfig.checkbox.label}</span>
+                  {confirmConfig.checkbox.hint && <span className="text-[11px] text-text-muted leading-snug">{confirmConfig.checkbox.hint}</span>}
+                </span>
+              </label>
+            )}
             
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
               <button
@@ -73,15 +99,15 @@ export function CustomModalContainer() {
                 Cancel
               </button>
               <button
-                onClick={() => closeConfirm(true)}
+                onClick={() => closeConfirm(true, checked)}
                 className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white cursor-pointer shadow-lg transition-all flex items-center gap-1 ${
-                  confirmConfig.danger
+                  confirmDanger
                     ? 'bg-red-600 hover:bg-red-500 shadow-red-600/15'
                     : 'bg-brand-600 hover:bg-brand-500 shadow-brand-600/15 hover:shadow-brand-500/25'
                 }`}
               >
                 <Check size={12} />
-                {confirmConfig.confirmLabel || 'Confirm'}
+                {confirmLabel || 'Confirm'}
               </button>
             </div>
           </div>

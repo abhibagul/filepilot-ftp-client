@@ -53,12 +53,26 @@ export async function scopeLine(connectionId: string, targets: DeleteTarget[]): 
   }
 }
 
+export interface DeleteQuestion {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger: boolean;
+  /** With the bin on: a box to skip it and erase instead. */
+  permanent?: { label: string; hint: string; confirmLabel: string };
+}
+
 /** The question before deleting: what will happen to `targets` on `connectionId`. */
-export function deleteQuestion(connectionId: string, targets: DeleteTarget[], production = false): { title: string; message: string; confirmLabel: string; danger: boolean } {
+export function deleteQuestion(connectionId: string, targets: DeleteTarget[], production = false): DeleteQuestion {
   const { bin, binDays } = useSafetyStore.getState();
   const what = targets.length === 1 ? `“${baseName(targets[0].path)}”` : `${targets.length} items`;
+  const skip = (where: string) => ({
+    label: `Delete permanently (skip ${where})`,
+    hint: `${targets.length === 1 ? 'It is' : 'They are'} erased now and cannot be restored.`,
+    confirmLabel: 'Delete permanently',
+  });
   if (bin && connectionId === 'local') {
-    return { title: 'Move to the Recycle Bin', message: `Move ${what} to the Recycle Bin?`, confirmLabel: 'Move to the Recycle Bin', danger: production };
+    return { title: 'Move to the Recycle Bin', message: `Move ${what} to the Recycle Bin?`, confirmLabel: 'Move to the Recycle Bin', danger: production, permanent: skip('the Recycle Bin') };
   }
   if (bin && !targets.every((t) => inBin(t.path))) {
     return {
@@ -66,6 +80,7 @@ export function deleteQuestion(connectionId: string, targets: DeleteTarget[], pr
       message: `Move ${what} to this server's bin? You can restore ${targets.length === 1 ? 'it' : 'them'} for ${binDays} days.`,
       confirmLabel: 'Move to the bin',
       danger: production,
+      permanent: skip('the bin'),
     };
   }
   return { title: 'Delete permanently', message: `Delete ${what} permanently? This cannot be undone.`, confirmLabel: 'Delete permanently', danger: true };
@@ -109,8 +124,11 @@ async function binAsSuperuser(connectionId: string, targets: DeleteTarget[], res
   return ok;
 }
 
-/** Delete `targets` on `connectionId` (after the caller asked), the safe way when switched on. */
-export async function deleteSafely(connectionId: string, targets: DeleteTarget[]): Promise<DeleteResult> {
+/**
+ * Delete `targets` on `connectionId` (after the caller asked), the safe way
+ * when switched on; `permanent` (the user ticked "Delete permanently") erases.
+ */
+export async function deleteSafely(connectionId: string, targets: DeleteTarget[], permanent = false): Promise<DeleteResult> {
   const { bin, binDays } = useSafetyStore.getState();
   const result: DeleteResult = { binned: [], recycled: 0, erased: 0, failures: [] };
   if (targets.length === 0) return result;
@@ -122,7 +140,7 @@ export async function deleteSafely(connectionId: string, targets: DeleteTarget[]
         confirmLabel: 'Delete permanently',
       });
 
-  if (!bin) {
+  if (!bin || permanent) {
     await erase(connectionId, targets, result);
     return result;
   }

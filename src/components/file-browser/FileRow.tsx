@@ -49,8 +49,7 @@ import { ChangePermissionsModal } from './ChangePermissionsModal';
 import { ImagePreviewModal } from './ImagePreviewModal';
 import { SinglePropertiesModal } from './SinglePropertiesModal';
 import { invoke } from '@tauri-apps/api/core';
-import { productionWarning, guardProduction } from '../../lib/productionGuard';
-import { deleteQuestion, scopeLine } from '../../lib/safeDelete';
+import { guardProduction } from '../../lib/productionGuard';
 import { useExternalEditStore } from '../../stores/externalEditStore';
 import { webUrlFor } from '../../lib/connectionMeta';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -64,7 +63,7 @@ import type { Workflow } from '../../lib/workflows/types';
 
 const NO_WORKFLOWS: Workflow[] = [];
 import { useClampedPosition, useMenuKeys } from '../../lib/useMenuKeys';
-import type { RowAction } from '../../lib/fileActions';
+import { deleteSelection, type RowAction } from '../../lib/fileActions';
 
 interface FileRowProps {
   pane: 'local' | 'remote';
@@ -143,7 +142,7 @@ export function FileRow({
   const refreshPane = () => (pane === 'local' ? refreshLocal() : refreshRemote(connectionId));
 
   const pinItem = useBookmarkStore((s) => s.pinItem);
-  const { confirm, prompt } = useModalStore();
+  const { prompt } = useModalStore();
   const unpinItem = useBookmarkStore((s) => s.unpinItem);
   // Bookmarks name the server of the pane this row is in (the left pane may
   // show a different server than the right one).
@@ -403,25 +402,12 @@ export function FileRow({
       ? Array.from(selectedPaths)
       : [entry.path];
 
-    const warning = productionWarning(connectionId);
-    const listed = pane === 'local' ? useFileSystemStore.getState().localEntries : useFileSystemStore.getState().remoteEntries;
-    const targets = pathsToDelete.map((p) => ({ path: p, isDir: listed.find((e) => e.path === p)?.entry_type === 'directory' }));
-    // What will happen: to the bin, to the Recycle Bin, or erased (Settings → Safety).
-    const q = deleteQuestion(connectionId, targets, !!warning);
-    // Folders or many items: say how much that is (counted on the server).
-    const scope = await scopeLine(connectionId, targets);
-    if (!await confirm(q.title, q.message + (scope ? `\n\n${scope}` : '') + warning, { danger: q.danger, confirmLabel: q.confirmLabel })) return;
-
-    // Make the store's selection match what is being deleted, then let it
-    // delete item by item (it carries on past failures and reports them).
+    // Make the store's selection what is being deleted, then ask and delete
+    // the same way as the Delete key (to the bin, or permanently if ticked).
     const store = useFileSystemStore.getState();
     if (pane === 'local') store.selectLocalPaths(pathsToDelete, true);
     else store.selectRemotePaths(pathsToDelete, true);
-    try {
-      await store.deleteSelected(connectionId);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Delete failed: ' + err, 'error', 10000);
-    }
+    await deleteSelection(pane);
   };
 
   const handleNewFolder = async () => {
