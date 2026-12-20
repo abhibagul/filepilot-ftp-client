@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { 
-  Search, Command, FileCode, HelpCircle, Laptop, Server, HardDrive, 
+  Search, FileCode, HelpCircle, Laptop, Server, HardDrive, 
   Settings, RefreshCw, Sliders, LogOut, Shuffle, ShieldCheck,
   Play, Workflow as WorkflowIcon, Puzzle,
 Trash2, Undo2, Compass, ListChecks, ArrowLeftRight, Eye, History, } from 'lucide-react';
@@ -753,14 +753,14 @@ export function CommandPalette() {
       />
 
       {/* Glossy Palette Container with border glow */}
-      <div className="relative w-full max-w-lg bg-surface-1/90 backdrop-blur-lg border border-border rounded-xl shadow-[0_0_50px_rgba(0,184,87,0.15)] overflow-hidden flex flex-col max-h-[50vh] animate-scale-in">
+      <div className="relative w-full max-w-xl bg-surface-1 border border-border rounded-[12px] shadow-2xl overflow-hidden flex flex-col max-h-[70vh] animate-scale-in">
         
         {/* Search Input Box */}
-        <div className="flex items-center gap-2.5 px-3 py-3 border-b border-border bg-surface-0/40">
+        <div className="flex items-center gap-2.5 px-4 py-3 border-b border-border">
           {isModeFile ? (
             <FileCode size={15} className="text-[#00b857] shrink-0" />
           ) : (
-            <Search size={15} className="text-text-secondary shrink-0 animate-pulse" />
+            <Search size={15} className="text-text-muted shrink-0" />
           )}
           <input
             ref={inputRef}
@@ -782,12 +782,11 @@ export function CommandPalette() {
                 ? "Search files in active directory (Backspace to exit)..."
                 : "Type a command or '>' to filter files..."
             }
-            className="flex-1 bg-transparent border-none text-text-primary text-xs focus:outline-none placeholder:text-text-muted font-sans"
+            className="flex-1 bg-transparent border-none text-text-primary text-[13px] focus:outline-none placeholder:text-text-muted font-sans"
           />
-          <div aria-hidden className="shrink-0 flex items-center gap-1.5 bg-surface-0 border border-border rounded-md px-2 py-0.5 text-[11px] font-black text-text-secondary">
-            <Command size={8} />
-            <span>ESC</span>
-          </div>
+          <kbd aria-hidden className="shrink-0 bg-surface-2 border border-border rounded-[5px] px-1.5 py-0.5 text-[10px] font-semibold font-sans text-text-muted">
+            Esc
+          </kbd>
         </div>
 
         {/* Grouped Category Options List */}
@@ -796,7 +795,7 @@ export function CommandPalette() {
           id="palette-results"
           role="listbox"
           aria-label="Results"
-          className="flex-1 overflow-y-auto py-2 max-h-[320px] scrollbar-thin scrollbar-thumb-[#113243]"
+          className="flex-1 min-h-0 overflow-y-auto p-1.5 max-h-[min(440px,60vh)] scrollbar-thin"
         >
           {orderedItems.length === 0 ? (
             <div role="status" className="flex flex-col items-center justify-center py-10 text-center text-text-muted gap-2">
@@ -805,9 +804,9 @@ export function CommandPalette() {
             </div>
           ) : (
             Object.keys(categories).map((catName) => (
-              <div key={catName} role="group" aria-label={catName} className="space-y-0.5">
+              <div key={catName} role="group" aria-label={catName}>
                 {/* Category Header */}
-                <div aria-hidden className="px-3.5 py-1 text-[11px] uppercase tracking-wider text-[#00b857] font-black bg-surface-1">
+                <div aria-hidden className="sticky top-0 z-[1] px-2.5 pt-2.5 pb-1 text-[10px] uppercase tracking-wider text-text-muted font-bold bg-surface-1">
                   {catName}
                 </div>
 
@@ -828,16 +827,14 @@ export function CommandPalette() {
                         closePalette();
                         item.action();
                       }}
-                      className={`palette-item flex items-center justify-between px-3.5 py-2 cursor-pointer transition-all border-l-2
-                        ${isActive 
-                          ? 'bg-surface-4 border-[#00b857] text-text-primary shadow-inner translate-x-0.5' 
-                          : 'border-transparent text-text-primary hover:text-text-primary'
-                        }`}
+                      className={`palette-item flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-[6px] cursor-pointer text-text-primary transition-colors ${
+                        isActive ? 'bg-brand-500/10' : ''
+                      }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <Icon size={12} aria-hidden className={isActive ? 'text-[#00b857]' : 'text-text-muted'} />
+                        <Icon size={13} aria-hidden className={`shrink-0 ${isActive ? 'text-text-primary' : 'text-text-muted'}`} />
                         <div className="flex flex-col min-w-0">
-                          <span className="text-[11px] font-semibold truncate leading-tight">
+                          <span className="text-[12px] truncate leading-tight">
                             {highlightText(item.name, query)}
                           </span>
                           {isModeFile && (
@@ -849,7 +846,7 @@ export function CommandPalette() {
                       </div>
 
                       {!isModeFile && item.shortcut && (
-                        <span className="text-[11px] font-mono font-bold text-text-muted bg-surface-0 border border-border px-1.5 py-0.5 rounded shrink-0">
+                        <span className="text-[10.5px] font-semibold text-text-muted bg-surface-2 border border-border px-1.5 py-px rounded-[5px] shrink-0">
                           <span className="sr-only">, shortcut </span>
                           {item.shortcut}
                         </span>

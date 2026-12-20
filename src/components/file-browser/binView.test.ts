@@ -11,7 +11,12 @@ describe('the bin window', () => {
     const long = shortPath('/home/u/domains/blanchedalmond-lyrebird-996446.hostingersite.com/public_html/assets', '/home/u', 40);
     expect(long.length).toBeLessThanOrEqual(40);
     expect(long.startsWith('~/domains')).toBe(true);
-    expect(long.endsWith('…/public_html/assets')).toBe(true);
+    expect(long.endsWith('…/assets')).toBe(true);
+    // The real case: the site folder alone is long; both ends stay.
+    const site = shortPath('/home/u253808308/domains/blanchedalmond-lyrebird-996446.hostingersite.com/public_html', '/home/u253808308');
+    expect(site.startsWith('~/domains/…/')).toBe(true);
+    expect(site.endsWith('public_html')).toBe(true);
+    expect(site.length).toBeLessThanOrEqual(52);
   });
 
   it('counts the days left before erasing', () => {

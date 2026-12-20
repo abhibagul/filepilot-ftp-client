@@ -35,6 +35,7 @@ const decode = (s: string) => {
 
 /** Read a server link; null for anything else (a plain host name included). */
 export function parseServerUrl(text: string): ServerUrl | null {
+  if (typeof text !== 'string') return null;
   const m = /^([a-z]+):\/\/(?:([^@/]*)@)?(\[[^\]]+\]|[^:/?#]+)(?::(\d{1,5}))?(\/[^?#]*)?/i.exec(text.trim());
   if (!m) return null;
   const scheme = SCHEMES[m[1].toLowerCase()];

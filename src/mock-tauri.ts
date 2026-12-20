@@ -142,12 +142,20 @@ FilePilotAPI.registerPanel("vault-stats", {
         return { name: "FilePilot Browser", version: __APP_VERSION__, supported_protocols: ["local", "sftp", "mockvault"] };
       }
       if (cmd === 'list_local_directory') {
+        const dir = String(args?.path ?? 'C:\\').replace(/\\$/, '');
+        const m = (d: number) => new Date(Date.UTC(2026, 11, 20) - d * 86400000).toISOString();
+        const e = (name: string, type: string, size: number | null, d: number) => ({ name, path: `${dir}\\${name}`, entry_type: type, size: size ?? undefined, modified: m(d) });
         return {
-          resolved_path: 'C:\\',
+          resolved_path: dir.length <= 2 ? dir + '\\' : dir,
           entries: [
-            { name: 'TestFolder', path: 'C:\\TestFolder', entry_type: 'directory' },
-            { name: 'notes.txt', path: 'C:\\notes.txt', entry_type: 'file', size: 40 },
-            { name: 'pages.csv', path: 'C:\\pages.csv', entry_type: 'file', size: 60 },
+            e('.cache', 'directory', null, 4),
+            e('Projects', 'directory', null, 0),
+            e('TestFolder', 'directory', null, 12),
+            e('A folder with a really long name for checking truncation in the pane', 'directory', null, 60),
+            e('notes.txt', 'file', 40, 1),
+            e('pages.csv', 'file', 60, 2),
+            e('Screenshot 2026-12-20 093746 - FilePilot session restore.png', 'file', 482_113, 0),
+            e('installer-filepilot-0.5.0-x64-setup.exe', 'file', 14_200_000, 0),
           ],
         };
       }
@@ -209,7 +217,59 @@ FilePilotAPI.registerPanel("vault-stats", {
         return { connection_id: `mock-${r.profile_id ?? r.host}`, host: r.host ?? 'mock.example.com', protocol: r.protocol ?? 'sftp', connected: true };
       }
       if (cmd === 'list_directory') {
-        return { resolved_path: args?.path ?? '/', entries: [{ name: 'site', path: `${String(args?.path ?? '').replace(/\/$/, '')}/site`, entry_type: 'directory' }] };
+        // A realistic site: long names, dotfiles, owners and permissions (for
+        // screenshots that show overflow and truncation).
+        const dir = String(args?.path ?? '/').replace(/\/$/, '') || '';
+        const day = (d: number) => new Date(Date.UTC(2026, 11, 20) - d * 86400000).toISOString();
+        const e = (name: string, type: string, size: number | null, d: number, perms: string) => ({
+          name, path: `${dir}/${name}`, entry_type: type, size: size ?? undefined, modified: day(d), permissions: perms, owner: '1001', group: '1001',
+        });
+        return {
+          resolved_path: dir || '/',
+          entries: [
+            e('.well-known', 'directory', null, 120, 'drwxr-xr-x'),
+            e('assets', 'directory', null, 3, 'drwxr-xr-x'),
+            e('blanchedalmond-lyrebird-996446.hostingersite.com', 'directory', null, 30, 'drwxr-xr-x'),
+            e('node_modules', 'directory', null, 1, 'drwxr-xr-x'),
+            e('uploads', 'directory', null, 0, 'drwxrwxr-x'),
+            e('.htaccess', 'file', 1204, 200, '-rw-r--r--'),
+            e('.env.production.local.backup-2026-12-01', 'file', 412, 19, '-rw-------'),
+            e('1783230188877_3474ca791f45-web-optimised-hero-banner-final-v2.webp', 'file', 23800, 3, '-rw-r--r--'),
+            e('index.php', 'file', 405, 2, '-rw-r--r--'),
+            e('error_log', 'file', 48_219_330, 0, '-rw-r--r--'),
+            e('backup-full-site-2026-12-19.tar.gz', 'file', 2_843_000_000, 1, '-rw-r--r--'),
+            e('robots.txt', 'file', 68, 90, '-rw-r--r--'),
+            e('wp-config.php', 'file', 3412, 45, '-rw-r-----'),
+          ],
+        };
+      }
+      if (cmd === 'find_changed') {
+        const root = String(args?.root ?? '/var/www').replace(/\/$/, '');
+        const ago = (h: number) => new Date(Date.now() - h * 3600000).toISOString();
+        return {
+          complete: true,
+          by_server: true,
+          files: [
+            { path: `${root}/wp-content/uploads/2026/12/1783230188877_3474ca791f45-web-optimised-hero-banner-final-v2.webp`, size: 23800, modified: ago(0.2), changed: ago(0.2) },
+            { path: `${root}/index.php`, size: 405, modified: ago(3), changed: ago(3) },
+            { path: `${root}/wp-includes/js/suspicious-loader.min.js`, size: 18211, modified: ago(400), changed: ago(1) },
+            { path: `${root}/.htaccess`, size: 1204, modified: ago(20), changed: ago(20) },
+          ],
+        };
+      }
+      if (cmd === 'take_launch_link' || cmd === 'link_handler_status') {
+        return cmd === 'take_launch_link' ? null : { supported: true, registered: false };
+      }
+      if (cmd === 'bin_list') {
+        const now = Date.now() / 1000;
+        return {
+          root: '/home/u253808308/.filepilot-bin',
+          items: [
+            { id: '1', name: 'index.html', original_path: '/home/u253808308/domains/blanchedalmond-lyrebird-996446.hostingersite.com/public_html/index.html', deleted_at: now - 300, is_dir: false, size: 2048 },
+            { id: '2', name: 'old-theme-with-a-very-long-folder-name-that-keeps-going', original_path: '/home/u253808308/domains/shop/wp-content/themes/old-theme-with-a-very-long-folder-name-that-keeps-going', deleted_at: now - 90000, is_dir: true, size: null },
+            { id: '3', name: '.htaccess', original_path: '/home/u253808308/public_html/.htaccess', deleted_at: now - 28.4 * 86400, is_dir: false, size: 1204 },
+          ],
+        };
       }
       if (cmd === 'run_sync_once') {
         const jobId = `workflow:${Date.now()}`;

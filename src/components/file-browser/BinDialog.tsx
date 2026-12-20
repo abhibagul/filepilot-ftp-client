@@ -146,7 +146,7 @@ export function BinDialog() {
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="bin-title" className="fixed inset-0 z-[90] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-fade-in" onClick={() => !busy && close()} />
-      <div className="relative w-full max-w-2xl h-[min(560px,80vh)] flex flex-col bg-surface-1 border border-border rounded-[14px] shadow-2xl text-left animate-scale-in overflow-hidden">
+      <div className="relative w-full max-w-2xl max-h-[min(600px,85vh)] flex flex-col bg-surface-1 border border-border rounded-[14px] shadow-2xl text-left animate-scale-in overflow-hidden">
         {/* Title */}
         <div className="flex items-start gap-3 px-5 pt-4 pb-3">
           <div className="w-9 h-9 rounded-[9px] bg-surface-2 border border-border text-text-secondary shrink-0 flex items-center justify-center">
@@ -216,7 +216,7 @@ export function BinDialog() {
               <Loader2 size={13} className="animate-spin" /> Reading the bin…
             </p>
           ) : all.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center gap-2 text-center px-8 border-t border-border">
+            <div className="min-h-[260px] h-full flex flex-col items-center justify-center gap-2 text-center px-8 border-t border-border">
               <div className="w-12 h-12 rounded-full bg-surface-2 border border-border flex items-center justify-center text-text-muted">
                 <Trash2 size={20} />
               </div>

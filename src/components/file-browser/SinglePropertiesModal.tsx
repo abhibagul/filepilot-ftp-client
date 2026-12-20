@@ -80,7 +80,7 @@ export function SinglePropertiesModal({
             <div className="p-1.5 rounded-lg bg-[#00b857]/10 text-[#00b857]">
               {isFolder ? <Folder size={15} /> : <FileText size={15} />}
             </div>
-            <span className="font-bold text-text-primary text-xs uppercase tracking-wider">Properties</span>
+            <span className="font-bold text-text-primary text-sm">Properties</span>
           </div>
           <button aria-label="Close"
             onClick={onClose}
@@ -191,7 +191,7 @@ export function SinglePropertiesModal({
         <div className="flex items-center justify-end px-5 py-4 border-t border-border/85 bg-surface-0 shrink-0">
           <button
             onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-[#00b857] hover:bg-[#009b46] text-white text-[11px] font-bold cursor-pointer border-none uppercase transition-all shadow-sm"
+            className="h-8 px-4 rounded-[7px] border border-border bg-surface-1 text-text-primary text-[12px] font-semibold cursor-pointer hover:bg-surface-hover transition-colors"
           >
             Close
           </button>

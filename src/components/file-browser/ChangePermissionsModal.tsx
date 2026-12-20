@@ -142,9 +142,9 @@ export function ChangePermissionsModal({
         
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-surface-2">
-          <div className="flex items-center gap-2 text-text-primary font-bold uppercase tracking-wider">
+          <div className="flex items-center gap-2 text-sm text-text-primary font-bold">
             <ShieldCheck size={16} className="text-brand-500" />
-            <span>Change Permissions</span>
+            <span>Change permissions</span>
           </div>
           <button aria-label="Close"
             type="button"

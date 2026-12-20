@@ -52,11 +52,12 @@
   --color-slate-850: #172033;
   --color-brand-450: #00b857;
 
-  /* Spacing */
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-xl: 20px;
+  /* Corners: Tailwind's usual sizes. Bigger ones made small buttons, inputs
+     and icon squares into pills and circles. */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
 }
 
 :root {
@@ -121,6 +122,9 @@ input, button, select, textarea {
 
 pre, code, kbd, .font-mono {
   font-family: 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace !important;
+  /* Fira Code joins "---" into one long line: permissions like -rw------- and
+     paths must show every character. */
+  font-variant-ligatures: none;
 }
 
 html, body, #root {

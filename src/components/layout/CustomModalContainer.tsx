@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { useModalStore } from '../../stores/modalStore';
-import { AlertCircle, AlertTriangle, HelpCircle, Check, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, HelpCircle } from 'lucide-react';
 
 export function CustomModalContainer() {
   const { confirmConfig, promptConfig, closeConfirm, closePrompt } = useModalStore();
@@ -57,23 +57,23 @@ export function CustomModalContainer() {
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-fade-in" onClick={() => closeConfirm(false)} />
           
           {/* Card */}
-          <div className="relative w-full max-w-sm bg-surface-1 border border-border rounded-xl shadow-2xl p-5 text-left space-y-4 animate-scale-in">
+          <div className="relative w-full max-w-md bg-surface-1 border border-border rounded-[14px] shadow-2xl p-5 text-left space-y-4 animate-scale-in">
             <div className="flex items-center gap-3">
-              <div className={`p-2 rounded-lg shrink-0 ${confirmDanger ? 'bg-accent-red/10 text-accent-red' : 'bg-brand-500/10 text-brand-500'}`}>
-                {confirmDanger ? <AlertTriangle size={20} /> : <HelpCircle size={20} />}
+              <div className={`w-9 h-9 rounded-[9px] shrink-0 flex items-center justify-center ${confirmDanger ? 'bg-accent-red/10 text-accent-red' : 'bg-surface-2 border border-border text-text-secondary'}`}>
+                {confirmDanger ? <AlertTriangle size={17} /> : <HelpCircle size={17} />}
               </div>
-              <h3 className="text-sm font-bold text-text-primary uppercase tracking-wider">
+              <h3 className="m-0 text-sm font-bold text-text-primary">
                 {confirmConfig.title}
               </h3>
             </div>
             
-            <p className="text-xs text-text-secondary leading-relaxed whitespace-pre-line break-words max-h-[50vh] overflow-y-auto">
+            <p className="m-0 text-[12.5px] text-text-secondary leading-relaxed whitespace-pre-line break-words max-h-[50vh] overflow-y-auto">
               {confirmConfig.message}
             </p>
 
             {confirmConfig.checkbox && (
               <label
-                className={`flex items-start gap-2.5 p-2.5 rounded-[8px] border cursor-pointer transition-colors ${
+                className={`flex items-start gap-2.5 p-3 rounded-[9px] border cursor-pointer transition-colors ${
                   checked ? 'border-red-500/60 bg-red-500/10' : 'border-border bg-surface-2/60 hover:border-border-hover'
                 }`}
               >
@@ -90,23 +90,21 @@ export function CustomModalContainer() {
               </label>
             )}
             
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 onClick={() => closeConfirm(false)}
-                className="px-3 py-1.5 rounded-lg border border-border text-[11px] font-semibold text-text-secondary hover:text-text-primary hover:bg-surface-hover cursor-pointer transition-all flex items-center gap-1"
+                className="h-8 px-3 rounded-[7px] border border-border bg-transparent text-[12px] font-semibold text-text-secondary hover:text-text-primary hover:bg-surface-hover cursor-pointer transition-colors"
               >
-                <X size={12} />
                 Cancel
               </button>
               <button
                 onClick={() => closeConfirm(true, checked)}
-                className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white cursor-pointer shadow-lg transition-all flex items-center gap-1 ${
+                className={`h-8 px-4 rounded-[7px] border text-[12px] font-semibold cursor-pointer transition-colors ${
                   confirmDanger
-                    ? 'bg-red-600 hover:bg-red-500 shadow-red-600/15'
-                    : 'bg-brand-600 hover:bg-brand-500 shadow-brand-600/15 hover:shadow-brand-500/25'
+                    ? 'bg-red-600 border-red-600 text-white hover:bg-red-700'
+                    : 'bg-brand-500 border-brand-500 text-[#04131b] hover:brightness-110'
                 }`}
               >
-                <Check size={12} />
                 {confirmLabel || 'Confirm'}
               </button>
             </div>
@@ -121,18 +119,18 @@ export function CustomModalContainer() {
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-fade-in" onClick={() => closePrompt(null)} />
           
           {/* Card */}
-          <div className="relative w-full max-w-sm bg-surface-1 border border-border rounded-xl shadow-2xl p-5 text-left space-y-4 animate-scale-in">
+          <div className="relative w-full max-w-md bg-surface-1 border border-border rounded-[14px] shadow-2xl p-5 text-left space-y-4 animate-scale-in">
             <div className="flex items-center gap-3">
-              <div className="p-2 rounded-lg bg-[#00b857]/10 text-[#00b857] shrink-0">
-                <AlertCircle size={20} />
+              <div className="w-9 h-9 rounded-[9px] bg-surface-2 border border-border text-text-secondary shrink-0 flex items-center justify-center">
+                <AlertCircle size={17} />
               </div>
-              <h3 className="text-sm font-bold text-text-primary uppercase tracking-wider">
+              <h3 className="m-0 text-sm font-bold text-text-primary">
                 {promptConfig.title}
               </h3>
             </div>
             
             <div className="space-y-1.5">
-              <label className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">
+              <label className="block text-[12px] text-text-secondary">
                 {promptConfig.message}
               </label>
               <input
@@ -141,24 +139,22 @@ export function CustomModalContainer() {
                 value={promptValue}
                 onChange={(e) => setPromptValue(e.target.value)}
                 placeholder={promptConfig.placeholder || 'Type here...'}
-                className="w-full bg-surface-2 border border-border hover:border-brand-500/30 focus:border-brand-500 focus:outline-none rounded-lg px-3 py-2 text-xs text-text-primary transition-all"
+                className="w-full h-9 bg-surface-1 border border-border hover:border-border-hover focus:border-brand-500 focus:outline-none rounded-[8px] px-3 text-[12.5px] text-text-primary transition-colors"
               />
             </div>
             
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 onClick={() => closePrompt(null)}
-                className="px-3 py-1.5 rounded-lg border border-border text-[11px] font-semibold text-text-secondary hover:text-text-primary hover:bg-surface-hover cursor-pointer transition-all flex items-center gap-1"
+                className="h-8 px-3 rounded-[7px] border border-border bg-transparent text-[12px] font-semibold text-text-secondary hover:text-text-primary hover:bg-surface-hover cursor-pointer transition-colors"
               >
-                <X size={12} />
                 Cancel
               </button>
               <button
                 onClick={() => closePrompt(promptValue)}
-                className="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-[11px] font-semibold text-white cursor-pointer shadow-lg shadow-brand-600/15 hover:shadow-brand-500/25 transition-all flex items-center gap-1"
+                className="h-8 px-4 rounded-[7px] border border-brand-500 bg-brand-500 text-[12px] font-semibold text-[#04131b] cursor-pointer hover:brightness-110"
               >
-                <Check size={12} />
-                Submit
+                OK
               </button>
             </div>
           </div>

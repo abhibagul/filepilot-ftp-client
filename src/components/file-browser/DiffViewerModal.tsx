@@ -116,8 +116,8 @@ export function DiffViewerModal({
               <GitCompare size={16} />
             </div>
             <div className="min-w-0">
-              <h3 className="text-xs font-bold text-text-primary uppercase tracking-wider">
-                Compare File Changes
+              <h3 className="m-0 text-sm font-bold text-text-primary">
+                Compare files
               </h3>
               <p className="text-[11px] text-text-secondary truncate mt-0.5 font-mono">
                 {fileName}

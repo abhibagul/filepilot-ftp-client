@@ -10,17 +10,21 @@ export function binHome(root: string): string {
 
 /**
  * A folder for one line: "~" for the home folder, and the middle left out
- * when long ("~/domains/blanch…/public_html"), keeping both ends.
+ * when long, keeping the start and the last folder
+ * ("~/domains/…/public_html"); a last folder too long itself keeps its ends.
  */
 export function shortPath(path: string, home: string, max = 52): string {
   let p = path;
   if (home && home !== '/' && (p === home || p.startsWith(home + '/'))) p = '~' + p.slice(home.length);
   if (p.length <= max) return p;
   const parts = p.split('/');
-  const last = parts.slice(-2).join('/');
-  const room = max - last.length - 2;
-  if (room < 6) return '…' + p.slice(-(max - 1));
-  return p.slice(0, room) + '…/' + last;
+  let last = parts[parts.length - 1] || p;
+  const head = parts.slice(0, Math.min(2, parts.length - 1)).join('/');
+  if (head.length + last.length + 3 > max) {
+    const keep = Math.max(8, max - head.length - 4);
+    if (last.length > keep) last = last.slice(0, Math.ceil(keep / 2)) + '…' + last.slice(-Math.floor(keep / 2));
+  }
+  return `${head}/…/${last}`;
 }
 
 /** Whole days until the bin erases an item (0: today). */

@@ -376,8 +376,8 @@ export function DualPaneView() {
           {/* Modal content */}
           <div className="relative w-full max-w-md bg-surface-1 border border-border rounded-xl shadow-2xl p-5 text-left space-y-4 animate-fade-in text-xs">
             <div className="flex items-center justify-between border-b border-border pb-3">
-              <span className="font-bold text-text-primary text-xs uppercase tracking-wider">
-                Transfer Simulation Preview
+              <span className="font-bold text-text-primary text-sm">
+                Dry run: what this transfer would do
               </span>
               <span className="text-[11px] bg-[#00b857]/10 text-[#00b857] px-2.5 py-0.5 rounded-full font-bold uppercase">
                 {simulationData.isUpload ? 'Upload' : 'Download'}
