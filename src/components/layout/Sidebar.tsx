@@ -1,3 +1,4 @@
+import { dialogOpen } from '../../lib/shortcuts';
 import { useState, useEffect, useCallback } from 'react';
 import {
   Plus,
@@ -131,6 +132,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
         const t = e.target as HTMLElement | null;
         if (t && (t.isContentEditable || /^(INPUT|TEXTAREA)$/.test(t.tagName) || t.closest('.monaco-editor, .xterm'))) return;
+        if (dialogOpen()) return;
         e.preventDefault();
         togglePanel();
       }

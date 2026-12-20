@@ -1,3 +1,4 @@
+import { dialogOpen } from '../../lib/shortcuts';
 import { useEffect, useRef, useState } from 'react';
 import { Breadcrumbs } from './Breadcrumbs';
 
@@ -35,7 +36,7 @@ export function PathBar({ path, onNavigate, placeholder }: PathBarProps) {
       const isEditKey = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'l' || e.key === 'L');
       if (!isEditKey) return;
       const pane = rootRef.current?.closest('[data-pane]');
-      if (!pane || !(pane as HTMLElement).dataset.focused) return;
+      if (!pane || !(pane as HTMLElement).dataset.focused || dialogOpen()) return;
       e.preventDefault();
       setEditing(true);
     };

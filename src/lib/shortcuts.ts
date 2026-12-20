@@ -91,6 +91,14 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
 ];
 
 /** True when typing in this element should not trigger shortcuts. */
+/**
+ * A dialog is open (settings, properties, the bin, a question…): app-wide
+ * shortcuts leave the tabs, panes and panels behind it alone.
+ */
+export function dialogOpen(): boolean {
+  return typeof document !== 'undefined' && !!document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"]');
+}
+
 export function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el || !el.tagName) return false;

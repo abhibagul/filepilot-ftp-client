@@ -41,7 +41,7 @@ import { NewWorkflowDialog } from '../workflows/NewWorkflowDialog';
 import { shortcutFromEvent } from '../workflows/TriggerEditor';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { useA11yPrefs } from '../../lib/a11yPrefs';
-import { isTypingTarget } from '../../lib/shortcuts';
+import { dialogOpen, isTypingTarget } from '../../lib/shortcuts';
 import { fileListCommand, focusFileList } from '../../lib/fileActions';
 
 // alert() from plugins and macro scripts shows the app's own dialog instead of
@@ -124,7 +124,7 @@ export function AppShell() {
   // Workflows' own shortcuts (Ctrl+Alt+… set in their "When").
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || isTypingTarget(e.target)) return;
+      if (e.defaultPrevented || isTypingTarget(e.target) || dialogOpen()) return;
       const shortcut = shortcutFromEvent(e);
       if (!shortcut) return;
       const wf = useWorkflowStore
@@ -281,11 +281,19 @@ export function AppShell() {
 
       if (e.key === 'F5' || (isCtrl && key === 'r')) {
         e.preventDefault();
-        if (!noFiles && !isTypingTarget(e.target)) refreshActive();
+        if (!noFiles && !isTypingTarget(e.target) && !dialogOpen()) refreshActive();
         return;
       }
 
       if (e.defaultPrevented || isTypingTarget(e.target)) return;
+      // A dialog is open: only Escape, and ? / F1 to close the shortcuts list.
+      if (dialogOpen() && e.key !== 'Escape') {
+        if (e.key === '?' || e.key === 'F1') {
+          e.preventDefault();
+          setShowShortcutsModal(false);
+        }
+        return;
+      }
 
 
       if ((isCtrl && e.shiftKey && e.key.toLowerCase() === 'p') || (isCtrl && e.key.toLowerCase() === 'k')) {

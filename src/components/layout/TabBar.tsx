@@ -15,6 +15,7 @@
  *   them over it opens it;
  * - Alt+click shows a place in the other pane of the tab in front.
  */
+import { dialogOpen } from '../../lib/shortcuts';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Plus,
@@ -173,6 +174,8 @@ export const TabBar: React.FC = () => {
       mru = touch(mru, fs.activeTabId, fs.tabs.map((t) => t.id));
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      // Tabs stay put behind an open dialog.
+      if (dialogOpen()) return;
       if (e.key === 'Alt') {
         if (!e.repeat) hintTimer = window.setTimeout(() => setHints(true), HINT_DELAY);
         return;

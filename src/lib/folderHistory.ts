@@ -3,6 +3,7 @@
  * one history per tab and pane. The file store reports each visit
  * (recordVisit); goBack and goForward move through it.
  */
+import { dialogOpen } from './shortcuts';
 import { create } from 'zustand';
 import { useFileSystemStore } from '../stores/fileSystemStore';
 
@@ -98,7 +99,7 @@ const typing = (el: Element | null) =>
 export function installHistoryKeys(): () => void {
   const onKey = (e: KeyboardEvent) => {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
-    if (typing(document.activeElement)) return;
+    if (typing(document.activeElement) || dialogOpen()) return;
     e.preventDefault();
     void (e.key === 'ArrowLeft' ? goBack : goForward)(paneOf(document.activeElement));
   };
@@ -107,7 +108,7 @@ export function installHistoryKeys(): () => void {
   const onMouse = (e: MouseEvent) => {
     if (e.button !== 3 && e.button !== 4) return;
     e.preventDefault();
-    if (e.type === 'mouseup') void (e.button === 3 ? goBack : goForward)(paneOf(e.target as Element | null));
+    if (e.type === 'mouseup' && !dialogOpen()) void (e.button === 3 ? goBack : goForward)(paneOf(e.target as Element | null));
   };
   window.addEventListener('keydown', onKey);
   window.addEventListener('mousedown', onMouse);

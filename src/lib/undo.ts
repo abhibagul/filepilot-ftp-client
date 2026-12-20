@@ -4,6 +4,7 @@
  * undoes the newest; each undo is checked when it runs (a renamed file must
  * still be where the rename put it), so it never overwrites anything.
  */
+import { dialogOpen } from './shortcuts';
 import { create } from 'zustand';
 import * as api from './tauri-api';
 import type { BinItem } from './tauri-api';
@@ -118,7 +119,7 @@ export function installUndoKey(): () => void {
     if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
     const el = e.target as HTMLElement | null;
     if (el && typeof el.closest === 'function' && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.closest('.monaco-editor, .xterm, [role="dialog"]'))) return;
-    if (!useSafetyStore.getState().undo) return;
+    if (!useSafetyStore.getState().undo || dialogOpen()) return;
     e.preventDefault();
     void useUndoStore.getState().undo();
   };
