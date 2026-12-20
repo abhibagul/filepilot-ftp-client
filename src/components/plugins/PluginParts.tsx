@@ -8,7 +8,7 @@ import {
   GitBranch, Image, KeyRound, Link, List, Lock, Mail, Map as MapIcon, MessageSquare, Monitor, Package, Rocket, Search,
   Server, Settings, Shield, Star, Table, Tag, Terminal, Timer, Upload, Users, Wrench, Zap,
   CircleCheck, CircleX, CircleAlert, TriangleAlert, Info, RefreshCw, Play, Pause, Download, ExternalLink, Clock,
-  HardDrive, Plus, Minus, X, Check, ChevronRight, Eye, EyeOff, Pencil, Sparkles, Gauge, Flame, Images, Scissors,
+  HardDrive, Plus, Minus, X, Check, ChevronRight, ChevronLeft, Eye, EyeOff, Pencil, Sparkles, Gauge, Flame, Images, Scissors,
   Inbox, Hash, CloudOff, Plug, Unplug, Megaphone, Palette, Layers, ListChecks, Settings2, ShieldAlert, Key,
   LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban,
   type LucideIcon,
@@ -33,7 +33,7 @@ const PANEL_ICONS: Record<string, LucideIcon> = {
   Wrench, Zap,
   // For panels: states and actions.
   CircleCheck, CircleX, CircleAlert, TriangleAlert, Info, RefreshCw, Play, Pause, Download, ExternalLink, Clock,
-  HardDrive, Plus, Minus, X, Check, ChevronRight, Eye, EyeOff, Pencil, Sparkles, Gauge, Flame, Images, Scissors,
+  HardDrive, Plus, Minus, X, Check, ChevronRight, ChevronLeft, Eye, EyeOff, Pencil, Sparkles, Gauge, Flame, Images, Scissors,
   Inbox, Hash, CloudOff, Plug, Unplug, Megaphone, Palette, Layers, ListChecks, Settings2, ShieldAlert, Key,
   LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban,
 };

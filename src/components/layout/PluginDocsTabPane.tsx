@@ -329,6 +329,15 @@ export function PluginDocsTabPane() {
               In workflow steps <code className={c}>ctx.progress</code> writes a line to the run’s log now and then, figures and details
               go to the log too, and <code className={c}>status: 'error'</code> fails the step. Steps cannot ask: give them fields.
             </P>
+            <h3 className="m-0 text-sm font-bold text-text-primary">Websites</h3>
+            <P>
+              <code className={c}>ctx.connection</code> is the connection the files are on: its saved profile’s{' '}
+              <code className={c}>id</code> (stable, unlike its name), <code className={c}>name</code> and{' '}
+              <code className={c}>website</code> (<code className={c}>{'{ url, root }'}</code> from the connection’s settings → Website,
+              or null). Each file then has its <code className={c}>url</code> (null outside that folder). When a connection has no
+              website, <code className={c}>await ctx.askWebsite({'{ url, root }'})</code> has FilePilot ask for it, with your suggestion
+              filled in, and save it in the connection; it gives the website, or null when the person cancels.
+            </P>
           </Section>
 
           <Section id="previews" title="File previews">
@@ -402,6 +411,11 @@ FilePilotAPI.registerPanel('counter', {
                 ['fp-empty', 'Nothing yet: an icon, a heading, a sentence, a button.'],
                 ['progress (ok / warn / error)', 'A thin bar: <progress value="3" max="10">.'],
                 ['fp-muted, fp-soft, fp-small, fp-mono, fp-truncate', 'Quieter text, smaller text, code font, one line with …'],
+                ['li > button.fp-item, fp-chevron', 'A whole list row you click (data-action on the button), with a › at its end.'],
+                ['button.fp-switch[role=switch][aria-checked]', 'A switch: give it data-action and aria-label; draw it again with aria-checked changed.'],
+                ['fp-narrow / fp-wide', 'Shown only when the panel is narrow (the side bar) or 600 px and wider (opened in a tab): one panel, two layouts.'],
+                ['input[data-filter="x"], [data-filter-item="x"], [data-filter-empty="x"]', 'Filter as you type, done by FilePilot: items whose text (or data-filter-text) lacks a typed word hide; the empty note shows when none is left.'],
+                ['select or checkbox with data-action', 'Acts as soon as it changes, with the panel’s values.'],
               ]}
             />
             <Code copy>{`render: () => \`
@@ -455,7 +469,8 @@ if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
             />
             <P>
               Values of type <code className={c}>password</code> are kept in the system keychain (encrypted with the master password when
-              there is one) and are removed with the plugin; other settings stay. <code className={c}>registerCheck(fn)</code> adds a{' '}
+              there is one) and are removed with the plugin; other settings stay. For secrets you name yourself (a token per account),
+              use <code className={c}>getSecret(name)</code> and <code className={c}>saveSecret(name, value)</code>: the keychain too. <code className={c}>registerCheck(fn)</code> adds a{' '}
               <b>Test settings</b> button: check the settings without changing anything and return a sentence, or{' '}
               <code className={c}>{"{ ok: false, message, details }"}</code> saying what to fix.
             </P>
