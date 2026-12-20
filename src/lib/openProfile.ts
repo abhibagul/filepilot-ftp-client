@@ -6,7 +6,7 @@
  * (bookmarks); otherwise the server's home folder is shown.
  */
 import { useConnectionStore } from '../stores/connectionStore';
-import { useFileSystemStore } from '../stores/fileSystemStore';
+import { useFileSystemStore, frontFileTab } from '../stores/fileSystemStore';
 import type { ConnectionProfile } from '../types/connection';
 import { withPasswordPrompt } from './profilePassword';
 import { startRemoteFolder } from './connectionMeta';
@@ -14,6 +14,12 @@ import { startRemoteFolder } from './connectionMeta';
 export async function openProfile(profile: ConnectionProfile, path?: string): Promise<void> {
   const cs = useConnectionStore.getState();
   const existing = Object.values(cs.sessions).find((s) => s.profileId === profile.id);
+  // Never into a plugin page or another tool tab: a files tab comes forward.
+  if (frontFileTab(existing?.info.connection_id) && existing) {
+    if (path) await useFileSystemStore.getState().navigateRemote(existing.info.connection_id, path);
+    useFileSystemStore.getState().setActivePane('remote');
+    return;
+  }
   const fs = useFileSystemStore.getState();
 
   if (existing) {

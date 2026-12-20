@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FileBrowser } from '../components/file-browser/FileBrowser';
 import { SplitPane } from '../components/layout/SplitPane';
-import { useFileSystemStore, getParentPath, joinPath } from '../stores/fileSystemStore';
+import { useFileSystemStore, getParentPath, joinPath, isToolTab } from '../stores/fileSystemStore';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useTransferStore, waitForTransfer } from '../stores/transferStore';
 import { useToastStore } from '../stores/toastStore';
@@ -266,6 +266,17 @@ export function DualPaneView() {
   // and list its home folder. (Switching tabs only re-focuses the tab's own
   // connection, which needs no reload.)
   useEffect(() => {
+    // A tool tab (plugin page, workflow…) in front: never put the connection
+    // there. A new connection gets a new files tab; one a tab already shows
+    // leaves the tool tab where it is (clicking it in the sidebar switches).
+    {
+      const fs = useFileSystemStore.getState();
+      const front = fs.tabs.find((t) => t.id === fs.activeTabId);
+      if (activeConnection && isToolTab(front)) {
+        if (fs.tabs.some((t) => t.connectionId === activeConnection.connection_id)) return;
+        fs.addTab();
+      }
+    }
     const fs = useFileSystemStore.getState();
     const tab = fs.tabs.find((t) => t.id === fs.activeTabId);
     if (!tab) return;

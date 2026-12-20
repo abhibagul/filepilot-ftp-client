@@ -218,6 +218,24 @@ const nextSeq = (key: string) => {
 /** Workflows, plugin pages, guides, editors: not a place with files. */
 export const isToolTab = (t: FileSystemTab | undefined) => !!t && (t.type ?? 'file-browser') !== 'file-browser';
 
+/**
+ * A connection is about to be shown: when a tool tab (plugin page, workflow,
+ * guide…) is in front, bring a files tab forward instead — the one already
+ * showing `connectionId`, else a new one. True if a tab showing it was found.
+ */
+export function frontFileTab(connectionId?: string | null): boolean {
+  const fs = useFileSystemStore.getState();
+  const front = fs.tabs.find((t) => t.id === fs.activeTabId);
+  if (!isToolTab(front)) return false;
+  const showing = connectionId ? fs.tabs.find((t) => !isToolTab(t) && t.connectionId === connectionId) : undefined;
+  if (showing) {
+    fs.setActiveTabId(showing.id);
+    return true;
+  }
+  fs.addTab();
+  return false;
+}
+
 /** Show a tool (workflow, plugin page, guide, …) as the tab in front. */
 const showTool = (_state: FileSystemState, tabs: FileSystemTab[], id: string): Partial<FileSystemState> => {
   const tab = tabs.find((t) => t.id === id)!;
