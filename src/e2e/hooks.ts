@@ -150,6 +150,7 @@ const calls: Record<string, Call> = {
     if (action === 'createLink') return invoke('create_symlink', { connectionId: id, target: args[0], link: args[1], replace: !!args[2] });
     // true: the server copied it itself; false: it cannot (the app transfers instead).
     if (action === 'copyWithin') return invoke('copy_within', { connectionId: id, from: args[0], to: args[1] });
+    if (action === 'chmodTree') return invoke('chmod_tree', { connectionId: id, path: args[0], dirMode: args[1], fileMode: args[2] });
     if (action === 'downloadPacked') {
       const [path, localDir] = args as string[];
       await downloadPacked(id, { name: path.split('/').pop() || path, path }, localDir);

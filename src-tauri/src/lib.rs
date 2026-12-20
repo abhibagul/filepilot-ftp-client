@@ -240,6 +240,7 @@ pub fn run() {
             commands::diagnostics::get_diagnostics,
             commands::diagnostics::open_log_folder,
             commands::diagnostics::app_info,
+            commands::permissions::chmod_tree,
             commands::diagnostics::open_data_folder,
             commands::backup::export_app_settings,
             commands::backup::import_app_settings,

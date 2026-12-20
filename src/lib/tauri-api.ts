@@ -217,6 +217,19 @@ export async function getSystemDrives(): Promise<string[]> {
   return invoke('get_system_drives');
 }
 
+export interface TreeModes {
+  folders: number;
+  files: number;
+  failed: string[];
+  by_server: boolean;
+}
+
+/** A folder and everything in it: `dirMode` for its folders, `fileMode` for its files. */
+export async function chmodTree(connectionId: string, path: string, dirMode: string, fileMode: string): Promise<TreeModes> {
+  checkWriteLock(connectionId);
+  return invoke('chmod_tree', { connectionId, path, dirMode, fileMode });
+}
+
 export async function setPermissions(connectionId: string, path: string, permissions: string): Promise<void> {
   checkWriteLock(connectionId);
   return invoke('set_permissions', { connectionId, path, permissions });

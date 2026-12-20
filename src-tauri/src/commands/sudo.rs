@@ -46,6 +46,8 @@ pub enum SudoOp {
     Remove { path: String },
     Mkdir { path: String },
     Chmod { path: String, mode: String },
+    /// A folder and everything in it: `dir_mode` for folders, `file_mode` for files.
+    ChmodTree { path: String, dir_mode: String, file_mode: String },
     /// Delete to the bin: `path` into `bin_dir` (a new folder of the bin).
     ToBin { path: String, bin_dir: String },
     /// A symbolic link at `link` to `target`; `replace` swaps an existing link.
@@ -112,6 +114,16 @@ fn script(op: &SudoOp) -> Result<(String, Vec<String>, String), String> {
                 return Err(format!("Not a permission mode: {}", mode));
             }
             (r#"chmod -- "$2" "$1""#.into(), vec![path.clone(), mode.clone()], format!("set permissions {} on {}", mode, path))
+        }
+        SudoOp::ChmodTree { path, dir_mode, file_mode } => {
+            absolute(path)?;
+            crate::commands::permissions::valid_mode(dir_mode)?;
+            crate::commands::permissions::valid_mode(file_mode)?;
+            (
+                r#"find "$1" -type d -exec chmod -- "$2" {} + && find "$1" -type f -exec chmod -- "$3" {} +"#.into(),
+                vec![path.clone(), dir_mode.clone(), file_mode.clone()],
+                format!("set folders to {} and files to {} in {}", dir_mode, file_mode, path),
+            )
         }
         SudoOp::Symlink { target, link, replace } => {
             valid_link_target(target)?;

@@ -28,6 +28,7 @@ export type SudoOp =
   | { op: 'remove'; path: string }
   | { op: 'mkdir'; path: string }
   | { op: 'chmod'; path: string; mode: string }
+  | { op: 'chmod_tree'; path: string; dir_mode: string; file_mode: string }
   | { op: 'to_bin'; path: string; bin_dir: string }
   | { op: 'symlink'; target: string; link: string; replace: boolean };
 
@@ -195,6 +196,9 @@ export const sudoMkdir = (connectionId: string, path: string) => askSudo(connect
 
 export const sudoChmod = (connectionId: string, paths: string[], mode: string) =>
   askSudo(connectionId, `set permissions ${mode} on ${paths.length === 1 ? quote(paths[0]) : `${paths.length} items`}`, paths, paths.map((path) => ({ op: 'chmod' as const, path, mode })));
+
+export const sudoChmodTree = (connectionId: string, path: string, dirMode: string, fileMode: string) =>
+  askSudo(connectionId, `set folders to ${dirMode} and files to ${fileMode} in ${quote(path)}`, [path], [{ op: 'chmod_tree', path, dir_mode: dirMode, file_mode: fileMode }]);
 
 export const sudoRemove = (connectionId: string, paths: string[]) =>
   askSudo(connectionId, `delete ${paths.length === 1 ? quote(paths[0]) : `${paths.length} items`} permanently`, paths, paths.map((path) => ({ op: 'remove' as const, path })));

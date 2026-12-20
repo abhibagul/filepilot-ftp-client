@@ -36,6 +36,7 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
       if (cmd === 'start_ssh_pty_session' && (window as any).__mockSshFail) {
         throw (window as any).__mockSshFail;
       }
+      if (cmd === 'chmod_tree') return { folders: 12, files: 340, failed: [], by_server: true };
       if (cmd === 'app_info') {
         return { version: '0.5.0', os: 'Windows', os_version: '10 (19045)', arch: 'x86_64', webview: '131.0.2903.112', debug: false, data_dir: 'C:\\Users\\me\\AppData\\Roaming\\com.filepilot.app', log_dir: 'C:\\Users\\me\\AppData\\Local\\com.filepilot.app\\logs' };
       }
