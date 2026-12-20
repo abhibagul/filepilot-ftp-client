@@ -1,4 +1,5 @@
 import { installQuitGuard } from './lib/quitGuard';
+import { WINDOW_SHOWN_EVENT } from './components/ui/BrandMark';
 import { useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { initDefaultLocalPath, useFileSystemStore } from './stores/fileSystemStore';
@@ -103,6 +104,8 @@ export default function App() {
       try {
         const { invoke } = await import('@tauri-apps/api/core');
         await invoke('close_splashscreen');
+        // The window is on screen now: the title bar's mark plays its intro.
+        window.setTimeout(() => window.dispatchEvent(new Event(WINDOW_SHOWN_EVENT)), 250);
       } catch (err) {
         console.error('Failed to transition from splashscreen to main window:', err);
       }

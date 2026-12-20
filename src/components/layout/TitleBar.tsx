@@ -105,7 +105,7 @@ export function TitleBar() {
       }`}
     >
       <div className="flex items-center gap-2 pl-3 pr-2 min-w-0 flex-1">
-        <BrandMark size={17} busy={transferring} dimmed={!focused} />
+        <BrandMark size={19} busy={transferring} dimmed={!focused} />
         <span className="font-semibold shrink-0">FilePilot</span>
         {title && (
           <span className="truncate min-w-0 text-text-muted" title={title}>
