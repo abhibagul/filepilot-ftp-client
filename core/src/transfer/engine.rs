@@ -691,11 +691,8 @@ impl TransferEngine {
         }
 
         if !atomic {
-            if dest_exists {
-                // Some servers refuse to rename over an existing file.
-                let _ = dest.delete_file(dest_path).await;
-            }
-            dest.rename(&dest_partial_path, dest_path).await.map_err(|e| {
+            // Over the old file, keeping its permissions.
+            crate::provider::replace_with(dest, &dest_partial_path, dest_path, dest_stat.as_ref()).await.map_err(|e| {
                 FilePilotError::Transfer(format!("Rename completed file failed: {}", e))
             })?;
         }

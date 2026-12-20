@@ -444,8 +444,29 @@ pub async fn write_file_content(
     let bytes = content.into_bytes();
     let size = bytes.len() as u64;
 
+    // Written next to the file first, then put in its place: a save cut off
+    // halfway (connection lost, disk full) leaves the old file as it was.
+    let partial = format!("{}.filepilot-partial", path);
     if connection_id == "local" {
-        tokio::fs::write(&path, bytes).await.map_err(|e| e.to_string())?;
+        let old = tokio::fs::metadata(&path).await.ok();
+        if let Err(e) = tokio::fs::write(&partial, &bytes).await {
+            let _ = tokio::fs::remove_file(&partial).await;
+            // A file that may be written in a folder that may not: in place.
+            if e.kind() == std::io::ErrorKind::PermissionDenied && old.is_some() {
+                tokio::fs::write(&path, &bytes).await.map_err(|e| e.to_string())?;
+                emit_log(&app_handle, LogLevel::Response, &format!("wrote file content successfully to: {}", path));
+                return Ok(());
+            }
+            return Err(e.to_string());
+        }
+        if let Some(old) = old {
+            // Same permissions as before (a private file stays private).
+            let _ = tokio::fs::set_permissions(&partial, old.permissions()).await;
+        }
+        if let Err(e) = tokio::fs::rename(&partial, &path).await {
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err(e.to_string());
+        }
     } else {
         // Clone the handle so the connection map is not locked for the
         // whole operation (that would stall connects and disconnects).
@@ -457,12 +478,38 @@ pub async fn write_file_content(
             .cloned()
             .ok_or_else(|| format!("Connection {} not found", connection_id))?;
         let provider = active_conn.provider.read().await;
+        // Object stores only show an upload once it is complete: in place.
+        let mut in_place = provider.capabilities().atomic_upload;
+        let old = if in_place { None } else { provider.stat(&path).await.ok() };
+        // The temporary file cannot be made (a folder that may not be written,
+        // holding a file that may): write the file itself, as before.
+        let mut stream = match provider.write_file(if in_place { &path } else { &partial }, 0, Some(size)).await {
+            Ok(st) => st,
+            Err(_) if !in_place && old.is_some() => {
+                in_place = true;
+                provider.write_file(&path, 0, Some(size)).await.map_err(|e| e.to_string())?
+            }
+            Err(e) => return Err(e.to_string()),
+        };
 
-        let mut stream = provider.write_file(&path, 0, Some(size)).await.map_err(|e| e.to_string())?;
-        use tokio::io::AsyncWriteExt;
-        stream.write_all(&bytes).await.map_err(|e| e.to_string())?;
-        stream.flush().await.map_err(|e| e.to_string())?;
-        stream.shutdown().await.map_err(|e| e.to_string())?;
+        let written: Result<(), String> = async {
+            use tokio::io::AsyncWriteExt;
+            stream.write_all(&bytes).await.map_err(|e| e.to_string())?;
+            stream.flush().await.map_err(|e| e.to_string())?;
+            stream.shutdown().await.map_err(|e| e.to_string())
+        }
+        .await;
+        if let Err(e) = written {
+            if !in_place {
+                let _ = provider.delete_file(&partial).await;
+            }
+            return Err(e);
+        }
+        if !in_place {
+            filepilot_core::provider::replace_with(&**provider, &partial, &path, old.as_ref())
+                .await
+                .map_err(|e| format!("Saved as {}, but it could not replace the file: {}", partial, e))?;
+        }
     };
 
     emit_log(&app_handle, LogLevel::Response, &format!("wrote file content successfully to: {}", path));

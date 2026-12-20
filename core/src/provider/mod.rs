@@ -446,3 +446,98 @@ pub trait TransferProvider: Send + Sync {
         Err(ProviderError::Unsupported("set_permissions".into()))
     }
 }
+
+/// The octal mode ("644", "4755") of a permissions string such as
+/// `-rw-r--r--` or `rwsr-xr-x`; None when it is not one.
+pub fn octal_from_permissions(perms: &str) -> Option<String> {
+    let p = perms.trim();
+    let p = if p.len() == 10 { &p[1..] } else { p };
+    let b = p.as_bytes();
+    if b.len() != 9 {
+        return None;
+    }
+    let mut special = 0u32;
+    let mut digits = [0u32; 3];
+    for (i, d) in digits.iter_mut().enumerate() {
+        let (r, w, x) = (b[i * 3], b[i * 3 + 1], b[i * 3 + 2]);
+        if !matches!(r, b'r' | b'-') || !matches!(w, b'w' | b'-') {
+            return None;
+        }
+        *d = if r == b'r' { 4 } else { 0 } + if w == b'w' { 2 } else { 0 };
+        match x {
+            b'x' => *d += 1,
+            b'-' => {}
+            b's' | b't' => {
+                *d += 1;
+                special |= [4, 2, 1][i];
+            }
+            b'S' | b'T' => special |= [4, 2, 1][i],
+            _ => return None,
+        }
+    }
+    let base = format!("{}{}{}", digits[0], digits[1], digits[2]);
+    Some(if special > 0 { format!("{}{}", special, base) } else { base })
+}
+
+/// Put `partial` in the place of `target`, which may exist: renamed over it
+/// where the server allows, else after deleting it. The old file's
+/// permissions are kept (a private config stays private, a script runnable).
+pub async fn replace_with(provider: &dyn TransferProvider, partial: &str, target: &str, old: Option<&RemoteEntry>) -> Result<(), ProviderError> {
+    if provider.rename(partial, target).await.is_err() {
+        if old.is_some() {
+            // Some servers refuse to rename over an existing file.
+            let _ = provider.delete_file(target).await;
+        }
+        provider.rename(partial, target).await?;
+    }
+    if provider.capabilities().can_chmod {
+        if let Some(mode) = old.and_then(|o| o.permissions.as_deref()).and_then(octal_from_permissions) {
+            let _ = provider.set_permissions(target, &mode).await;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::octal_from_permissions as o;
+
+    #[test]
+    fn permission_strings_to_octal() {
+        assert_eq!(o("-rw-r--r--").as_deref(), Some("644"));
+        assert_eq!(o("rw-------").as_deref(), Some("600"));
+        assert_eq!(o("-rwxr-xr-x").as_deref(), Some("755"));
+        assert_eq!(o("-rwsr-xr-x").as_deref(), Some("4755"));
+        assert_eq!(o("drwxrwxrwt").as_deref(), Some("1777"));
+        assert_eq!(o("-rwSr--r--").as_deref(), Some("4644"));
+        assert_eq!(o("0644"), None);
+        assert_eq!(o(""), None);
+    }
+
+    #[tokio::test]
+    async fn a_finished_file_replaces_the_old_one_keeping_its_permissions() {
+        use super::{replace_with, TransferProvider};
+        let dir = std::env::temp_dir().join(format!("fp-replace-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (target, partial) = (dir.join("wp-config.php"), dir.join("wp-config.php.filepilot-partial"));
+        std::fs::write(&target, "old").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        std::fs::write(&partial, "new").unwrap();
+        let local = crate::provider::local::LocalProvider::new();
+        let (t, p) = (target.to_string_lossy().to_string(), partial.to_string_lossy().to_string());
+        let old = local.stat(&t).await.ok();
+        replace_with(&local, &p, &t, old.as_ref()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert!(!partial.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
