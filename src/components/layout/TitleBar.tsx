@@ -1,4 +1,6 @@
 import { useEffect } from 'react';
+import { BrandMark } from '../ui/BrandMark';
+import { useTransferStore } from '../../stores/transferStore';
 import { create } from 'zustand';
 import { useConnectionStore } from '../../stores/connectionStore';
 
@@ -81,6 +83,8 @@ function useConnectionTitle() {
 export function TitleBar() {
   const { custom, maximized, focused } = useWindowFrame();
   const title = useConnectionTitle();
+  // Files moving: the mark's arrow flies.
+  const transferring = useTransferStore((s) => [...s.transfers.values()].some((t) => t.status === 'inprogress'));
 
   useEffect(() => {
     startWindowFrame();
@@ -101,12 +105,7 @@ export function TitleBar() {
       }`}
     >
       <div className="flex items-center gap-2 pl-3 pr-2 min-w-0 flex-1">
-        <img
-          src="/filepilotico.png"
-          alt=""
-          draggable={false}
-          className={`w-4 h-4 object-contain shrink-0 ${focused ? '' : 'opacity-60 grayscale'}`}
-        />
+        <BrandMark size={17} busy={transferring} dimmed={!focused} />
         <span className="font-semibold shrink-0">FilePilot</span>
         {title && (
           <span className="truncate min-w-0 text-text-muted" title={title}>

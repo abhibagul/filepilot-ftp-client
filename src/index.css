@@ -392,6 +392,64 @@ body {
   animation: fp-rise var(--dur-3) var(--ease-out) both;
 }
 
+/* The FilePilot mark (components/ui/BrandMark): settles in once, the
+   arrow flies while transfers run. */
+.brand-mark {
+  display: inline-flex;
+  line-height: 0;
+  transition: opacity var(--dur-2) ease-out, filter var(--dur-2) ease-out;
+}
+.brand-mark.is-dimmed {
+  opacity: 0.6;
+  filter: grayscale(1);
+}
+.brand-mark path {
+  fill: var(--color-brand-500);
+  transform-box: fill-box;
+}
+.brand-body {
+  animation: brand-body-in 520ms var(--ease-out) both;
+}
+.brand-arrow {
+  transform-origin: 0% 100%;
+  animation: brand-takeoff 760ms 140ms var(--ease-spring) both;
+  transition: transform 320ms var(--ease-spring);
+}
+.brand-mark:hover .brand-arrow {
+  transform: translate(6px, -6px);
+}
+.brand-trails line {
+  stroke: var(--color-brand-500);
+  stroke-width: 7;
+  stroke-linecap: round;
+  opacity: 0;
+}
+.brand-mark.is-busy .brand-arrow {
+  animation: brand-fly 1.6s var(--ease-in-out) infinite;
+}
+.brand-mark.is-busy .brand-trails line {
+  animation: brand-trail 1.6s ease-out infinite;
+}
+.brand-mark.is-busy .brand-trails line + line {
+  animation-delay: 0.45s;
+}
+@keyframes brand-body-in {
+  from { opacity: 0; transform: translate(-6%, 6%) scale(0.92); }
+}
+@keyframes brand-takeoff {
+  from { opacity: 0; transform: translate(-60%, 60%) scale(0.5); }
+  60% { opacity: 1; }
+}
+@keyframes brand-fly {
+  0%, 100% { transform: translate(0, 0); }
+  50% { transform: translate(9px, -9px); }
+}
+@keyframes brand-trail {
+  0% { opacity: 0; transform: translate(10px, -10px); }
+  30% { opacity: 0.75; }
+  100% { opacity: 0; transform: translate(-14px, 14px); }
+}
+
 /* Menus and drop-downs open from where they were asked for. */
 [role='menu'],
 .motion-pop {
