@@ -600,9 +600,13 @@ pub async fn migrate_folders(
             dir_options,
         )
         .await;
+        // Move semantics: delete the source only after a complete copy, and
+        // never with something in it that was not copied (it would be lost).
+        let not_copied = report.as_ref().and_then(|r| r.not_copied());
         emit_report(&win, &tid, report);
-
-        // Move semantics: delete the source only after a complete copy.
+        if let (true, true, Some(what)) = (result.is_ok(), delete_source, &not_copied) {
+            result = Err(format!("Copied. The original was kept because some of it was not copied ({}).", what));
+        }
         if result.is_ok() && delete_source && !ctrl.is_cancelled.load(Ordering::Relaxed) {
             let removed = if is_dir {
                 src_prov.rmdir(&src_path, true).await

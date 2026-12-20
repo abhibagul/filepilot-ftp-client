@@ -186,9 +186,36 @@ pub struct DirReport {
     /// `(source path, name used here)` for files this computer could not
     /// hold under their own name (see [`crate::winname`]).
     pub renamed: Vec<(String, String)>,
+    /// Neither files nor folders (sockets, devices…) or names no real file
+    /// can have: not copied.
+    pub left_out: usize,
 }
 
 impl DirReport {
+    /// What was in the source but not copied (links to folders, excluded,
+    /// changed on both sides, special files): a move must keep its source.
+    pub fn not_copied(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        let n = |k: usize, one: &str, many: &str| format!("{} {}", k, if k == 1 { one } else { many });
+        if !self.links_skipped.is_empty() {
+            parts.push(n(self.links_skipped.len(), "link to a folder", "links to folders"));
+        }
+        if self.excluded > 0 {
+            parts.push(n(self.excluded, "excluded item", "excluded items"));
+        }
+        if self.conflicts > 0 {
+            parts.push(n(self.conflicts, "file changed on both sides", "files changed on both sides"));
+        }
+        if self.left_out > 0 {
+            parts.push(n(self.left_out, "special item", "special items"));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(", "))
+        }
+    }
+
     /// Error text when some files failed, `None` when all went well.
     pub fn failure_summary(&self) -> Option<String> {
         let (path, err) = self.failed.first()?;
@@ -275,6 +302,8 @@ struct TreeScan {
     excluded: usize,
     /// `(source path, new name)` of entries saved under another name.
     renamed: Vec<(String, String)>,
+    /// Special files and impossible names, not copied.
+    left_out: usize,
 }
 
 fn is_cancelled(controller: Option<&TransferController>) -> bool {
@@ -753,6 +782,9 @@ impl TransferEngine {
                 }
                 let name = entry.name.trim_end_matches('/').to_string();
                 if crate::paths::is_unsafe_listed_name(&name) {
+                    if !name.is_empty() && name != "." && name != ".." {
+                        out.left_out += 1;
+                    }
                     continue;
                 }
                 let relative_name = if to_this_computer {
@@ -786,7 +818,10 @@ impl TransferEngine {
                             continue;
                         }
                     },
-                    EntryType::Other => continue,
+                    EntryType::Other => {
+                        out.left_out += 1;
+                        continue;
+                    }
                     t => (t, entry.size, entry.modified),
                 };
 
@@ -964,6 +999,7 @@ impl TransferEngine {
             excluded: scan.excluded,
             links_skipped: scan.links_skipped.clone(),
             renamed: scan.renamed.clone(),
+            left_out: scan.left_out,
             ..Default::default()
         };
 
@@ -1511,6 +1547,28 @@ mod tests {
         assert_eq!(report.copied, 1);
         assert_eq!(report.skipped, 22);
         assert_eq!(std::fs::read_to_string(dst.join("a/one.txt")).unwrap(), "one-one-changed");
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[tokio::test]
+    async fn a_folder_copy_says_what_it_left_out_so_a_move_keeps_its_source() {
+        let temp = std::env::temp_dir().join(format!("filepilot_dir_{}", uuid::Uuid::new_v4()));
+        let src = temp.join("src");
+        let dst = temp.join("dst");
+        write_tree(&src);
+        let (s, d) = (src.to_string_lossy().to_string(), dst.to_string_lossy().to_string());
+        let (source, dest, engine) = (LocalProvider::new(), LocalProvider::new(), TransferEngine::default());
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let all = DirOptions { concurrency: 2, skip_unchanged: false, retries: 0, exclude: Vec::new() };
+        let report = engine.transfer_dir_with_report(&source, &dest, &s, &d, "t1", tx, None, all.clone()).await.unwrap();
+        assert_eq!(report.not_copied(), None);
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let some = DirOptions { exclude: vec!["many_1*.txt".into()], ..all };
+        let report = engine.transfer_dir_with_report(&source, &dest, &s, &d, "t2", tx, None, some).await.unwrap();
+        assert_eq!(report.not_copied().as_deref(), Some("11 excluded items"));
 
         let _ = std::fs::remove_dir_all(&temp);
     }

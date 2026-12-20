@@ -347,6 +347,8 @@ export interface FolderTransferReport {
   links_skipped: string[];
   server_side_copy: boolean;
   excluded?: number;
+  /** Special files and impossible names, not copied. */
+  left_out?: number;
 }
 
 // ── Profiles ──────────────────────────────────────────────────────
