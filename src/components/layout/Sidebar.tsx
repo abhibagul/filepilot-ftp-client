@@ -1,4 +1,5 @@
 import { dialogOpen } from '../../lib/shortcuts';
+import { useShallow } from 'zustand/react/shallow';
 import { useState, useEffect, useCallback } from 'react';
 import {
   Plus,
@@ -106,7 +107,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
   const panels = usePluginStore((s) => s.registeredPanels);
   const plugins = usePluginStore((s) => s.plugins);
   const pluginUpdates = usePluginCatalogStore((s) => updatable(s.catalog, s.appVersion).length);
-  const { navigateLocal, navigateRemote, setActivePane } = useFileSystemStore();
+  const { navigateLocal, navigateRemote, setActivePane } = useFileSystemStore(useShallow((s) => ({ navigateLocal: s.navigateLocal, navigateRemote: s.navigateRemote, setActivePane: s.setActivePane })));
 
   const [{ section, open, width }, setLayout] = useState(savedLayout);
   const [resizing, setResizing] = useState(false);

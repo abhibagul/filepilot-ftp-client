@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowUpRight,
   ArrowDownLeft,
@@ -72,7 +73,7 @@ function when(iso?: string | null) {
 }
 
 export function SyncTab() {
-  const { localPath, remotePath, leftConnectionId } = useFileSystemStore();
+  const { localPath, remotePath, leftConnectionId } = useFileSystemStore(useShallow((s) => ({ localPath: s.localPath, remotePath: s.remotePath, leftConnectionId: s.leftConnectionId })));
   const activeConnection = useConnectionStore((s) => s.activeConnection);
   const sessions = useConnectionStore((s) => s.sessions);
   const profiles = useConnectionStore((s) => s.profiles);

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { 
   Search, FileCode, HelpCircle, Laptop, Server, HardDrive, 
   Settings, RefreshCw, Sliders, LogOut, Shuffle, ShieldCheck,
@@ -38,35 +39,7 @@ interface PaletteItem {
 }
 
 export function CommandPalette() {
-  const {
-    commandPaletteOpen,
-    setCommandPaletteOpen,
-    filePaletteOpen,
-    setFilePaletteOpen,
-    activeTabId,
-    addTab,
-    duplicateTab,
-    closeTab,
-    activePane,
-    localEntries,
-    remoteEntries,
-    localPath,
-    remotePath,
-    refreshLocal,
-    refreshRemote,
-    toggleCompareActive,
-    toggleSynchronizedBrowsing,
-    setSearchOpen,
-    showMessageLog,
-    showTransferPanel,
-    toggleMessageLog,
-    toggleTransferPanel,
-    navigateLocal,
-    navigateRemote,
-    leftConnectionId,
-    setLeftConnectionId,
-    updateTabConnection,
-  } = useFileSystemStore();
+  const { commandPaletteOpen, setCommandPaletteOpen, filePaletteOpen, setFilePaletteOpen, activeTabId, addTab, duplicateTab, closeTab, activePane, localEntries, remoteEntries, localPath, remotePath, refreshLocal, refreshRemote, toggleCompareActive, toggleSynchronizedBrowsing, setSearchOpen, showMessageLog, showTransferPanel, toggleMessageLog, toggleTransferPanel, navigateLocal, navigateRemote, leftConnectionId, setLeftConnectionId, updateTabConnection } = useFileSystemStore(useShallow((s) => ({ commandPaletteOpen: s.commandPaletteOpen, setCommandPaletteOpen: s.setCommandPaletteOpen, filePaletteOpen: s.filePaletteOpen, setFilePaletteOpen: s.setFilePaletteOpen, activeTabId: s.activeTabId, addTab: s.addTab, duplicateTab: s.duplicateTab, closeTab: s.closeTab, activePane: s.activePane, localEntries: s.localEntries, remoteEntries: s.remoteEntries, localPath: s.localPath, remotePath: s.remotePath, refreshLocal: s.refreshLocal, refreshRemote: s.refreshRemote, toggleCompareActive: s.toggleCompareActive, toggleSynchronizedBrowsing: s.toggleSynchronizedBrowsing, setSearchOpen: s.setSearchOpen, showMessageLog: s.showMessageLog, showTransferPanel: s.showTransferPanel, toggleMessageLog: s.toggleMessageLog, toggleTransferPanel: s.toggleTransferPanel, navigateLocal: s.navigateLocal, navigateRemote: s.navigateRemote, leftConnectionId: s.leftConnectionId, setLeftConnectionId: s.setLeftConnectionId, updateTabConnection: s.updateTabConnection })));
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
   const profiles = useConnectionStore((s) => s.profiles);

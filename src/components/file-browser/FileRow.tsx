@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { createPortal } from 'react-dom';
 import {
   File,
@@ -120,15 +121,19 @@ export function FileRow({
   useMenuKeys(menuRef, closeMenu, menuOpen);
   const menuAt = useClampedPosition(menuRef, menuPos.x, menuPos.y, menuOpen);
 
-  const {
-    refreshLocal,
-    renameEntry,
-    setDraggedItem,
-    selectedLocalPaths,
-    selectedRemotePaths,
-    localGitStatuses,
-    leftConnectionId,
-  } = useFileSystemStore();
+  // Only what a row uses: not every change in the store.
+  const { refreshLocal, renameEntry, setDraggedItem, selectedLocalPaths, selectedRemotePaths, localGitStatuses, leftConnectionId } =
+    useFileSystemStore(
+      useShallow((s) => ({
+        refreshLocal: s.refreshLocal,
+        renameEntry: s.renameEntry,
+        setDraggedItem: s.setDraggedItem,
+        selectedLocalPaths: s.selectedLocalPaths,
+        selectedRemotePaths: s.selectedRemotePaths,
+        localGitStatuses: s.localGitStatuses,
+        leftConnectionId: s.leftConnectionId,
+      }))
+    );
 
   const gitStatus = (pane === 'local' && !leftConnectionId)
     ? localGitStatuses[entry.name] || null
@@ -147,7 +152,7 @@ export function FileRow({
   const refreshPane = () => useFileSystemStore.getState().refreshPlace(connectionId);
 
   const pinItem = useBookmarkStore((s) => s.pinItem);
-  const { prompt } = useModalStore();
+  const prompt = useModalStore((s) => s.prompt);
   const unpinItem = useBookmarkStore((s) => s.unpinItem);
   // Bookmarks name the server of the pane this row is in (the left pane may
   // show a different server than the right one).

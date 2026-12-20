@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { FileBrowser } from '../components/file-browser/FileBrowser';
 import { SplitPane } from '../components/layout/SplitPane';
 import { useFileSystemStore, getParentPath, joinPath, isToolTab } from '../stores/fileSystemStore';
@@ -15,6 +16,7 @@ import { formatBytes } from '../lib/formatters';
 import { guardProduction } from '../lib/productionGuard';
 
 export function DualPaneView() {
+  // Only what the panes show: not every change in the store.
   const {
     localPath, localEntries, localLoading, localError,
     remotePath, remoteEntries, remoteLoading, remoteError,
@@ -24,7 +26,18 @@ export function DualPaneView() {
     updateTabConnection,
     encryptionEnabled,
     encryptionPassword,
-  } = useFileSystemStore();
+  } = useFileSystemStore(
+    useShallow((s) => ({
+      localPath: s.localPath, localEntries: s.localEntries, localLoading: s.localLoading, localError: s.localError,
+      remotePath: s.remotePath, remoteEntries: s.remoteEntries, remoteLoading: s.remoteLoading, remoteError: s.remoteError,
+      selectedLocalPaths: s.selectedLocalPaths, selectedRemotePaths: s.selectedRemotePaths,
+      navigateLocal: s.navigateLocal, navigateRemote: s.navigateRemote,
+      refreshLocal: s.refreshLocal, refreshRemote: s.refreshRemote,
+      updateTabConnection: s.updateTabConnection,
+      encryptionEnabled: s.encryptionEnabled,
+      encryptionPassword: s.encryptionPassword,
+    }))
+  );
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
   

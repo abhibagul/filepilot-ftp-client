@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import Editor from '../../lib/monacoEditor';
 import { useThemeStore } from '../../stores/themeStore';
 import { Play, Save, FileCode, Terminal, HelpCircle, Columns, Rows, Square, FlaskConical } from 'lucide-react';
@@ -31,7 +32,7 @@ export function MacroEditorTabPane({ tab }: MacroEditorTabPaneProps) {
     clearLogs,
   } = useMacroStore();
 
-  const { addMacroDocsTab } = useFileSystemStore();
+  const { addMacroDocsTab } = useFileSystemStore(useShallow((s) => ({ addMacroDocsTab: s.addMacroDocsTab })));
 
   const [scriptName, setScriptName] = useState<string>('My Custom Macro');
   const [code, setCode] = useState<string>('// Type your custom automation script here\nfp.log("Hello, FilePilot!");');

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { SiteImportPanel } from './SiteImportPanel';
 import { AutomationPanel } from './AutomationPanel';
 import { AgentsTab } from './settings/AgentsTab';
@@ -132,12 +133,7 @@ const SECTIONS: Section[] = [
 ];
 
 export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
-  const {
-    encryptionEnabled,
-    setEncryptionEnabled,
-    encryptionPassword,
-    setEncryptionPassword,
-  } = useFileSystemStore();
+  const { encryptionEnabled, setEncryptionEnabled, encryptionPassword, setEncryptionPassword } = useFileSystemStore(useShallow((s) => ({ encryptionEnabled: s.encryptionEnabled, setEncryptionEnabled: s.setEncryptionEnabled, encryptionPassword: s.encryptionPassword, setEncryptionPassword: s.setEncryptionPassword })));
 
 
   const [activeTab, setActiveTabState] = useState<TabType>(

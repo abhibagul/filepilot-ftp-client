@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Search, Loader2, Folder, X, Filter, FileCode } from 'lucide-react';
 import { useFileSystemStore, getParentPath } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -28,13 +29,7 @@ interface ContentSearchResult {
 }
 
 export function SearchModal({ isOpen, onClose }: SearchModalProps) {
-  const {
-    localPath,
-    remotePath,
-    navigateLocal,
-    navigateRemote,
-    leftConnectionId,
-  } = useFileSystemStore();
+  const { localPath, remotePath, navigateLocal, navigateRemote, leftConnectionId } = useFileSystemStore(useShallow((s) => ({ localPath: s.localPath, remotePath: s.remotePath, navigateLocal: s.navigateLocal, navigateRemote: s.navigateRemote, leftConnectionId: s.leftConnectionId })));
   // "Local" scope searches the left pane, which may itself be on a server.
   const leftConnId = leftConnectionId || 'local';
   const sessions = useConnectionStore((s) => s.sessions);

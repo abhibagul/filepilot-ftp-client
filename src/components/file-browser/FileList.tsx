@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect, useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Loader2, FolderOpen, FolderPlus, FilePlus, RefreshCw, Info, Eye, ListChecks, ListX, ArrowLeftRight, SquareTerminal, History, ClipboardPaste } from 'lucide-react';
 import type { RemoteEntry } from '../../types/file';
@@ -45,7 +46,17 @@ export function FileList({
   const parentRef = useRef<HTMLDivElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  const { localPath, remotePath, compareActive, draggedItem, setDraggedItem, leftConnectionId } = useFileSystemStore();
+  // Only what this list shows: not every change in the store (a redraw of the whole list).
+  const { localPath, remotePath, compareActive, draggedItem, setDraggedItem, leftConnectionId } = useFileSystemStore(
+    useShallow((s) => ({
+      localPath: s.localPath,
+      remotePath: s.remotePath,
+      compareActive: s.compareActive,
+      draggedItem: s.draggedItem,
+      setDraggedItem: s.setDraggedItem,
+      leftConnectionId: s.leftConnectionId,
+    }))
+  );
   // Local Windows permissions are just read-only or not ("drw-" on every
   // row): the column only matters for servers and Unix systems.
   const showPerms = !(pane === 'local' && !leftConnectionId && navigator.userAgent.includes('Windows'));
@@ -68,7 +79,7 @@ export function FileList({
   const [renamePaths, setRenamePaths] = useState<string[]>([]);
   const [paneMenuOpen, setPaneMenuOpen] = useState(false);
   const [paneMenuPos, setPaneMenuPos] = useState<{ x: number; y: number } | null>(null);
-  const { prompt } = useModalStore();
+  const prompt = useModalStore((s) => s.prompt);
   const [isPropertiesOpen, setIsPropertiesOpen] = useState(false);
 
   // Keyboard: the list is one focusable element (role="listbox"); the
@@ -336,10 +347,21 @@ export function FileList({
     );
   };
 
-  const shownEntries = showDotfiles ? entries : entries.filter((e) => !isDotfile(e.name));
-  const filteredEntries = filterText
-    ? shownEntries.filter((e) => e.name.toLowerCase().includes(filterText.toLowerCase()))
-    : shownEntries;
+  // Filtered and sorted only when one of these changes, not on every click
+  // (a big folder took seconds to sort).
+  const sortedEntries = useMemo(() => {
+    const shown = showDotfiles ? entries : entries.filter((e) => !isDotfile(e.name));
+    const needle = filterText.toLowerCase();
+    const filtered = needle ? shown.filter((e) => e.name.toLowerCase().includes(needle)) : shown;
+    return [...filtered].sort((a, b) => {
+      const aIsDir = a.entry_type === 'directory';
+      const bIsDir = b.entry_type === 'directory';
+      if (aIsDir && !bIsDir) return -1;
+      if (!aIsDir && bIsDir) return 1;
+      const comparison = compareBy(sortColumn, a, b, idNames);
+      return sortDirection === 'asc' ? comparison : -comparison;
+    });
+  }, [entries, showDotfiles, filterText, sortColumn, sortDirection, idNames]);
 
   // Hidden files must not stay selected: a delete would take what you cannot see.
   useEffect(() => {
@@ -351,16 +373,6 @@ export function FileList({
     if (keep.length !== current.size) (pane === 'local' ? store.selectLocalPaths : store.selectRemotePaths)(keep, true);
   }, [showDotfiles, entries, pane]);
 
-  const sortedEntries = [...filteredEntries].sort((a, b) => {
-    const aIsDir = a.entry_type === 'directory';
-    const bIsDir = b.entry_type === 'directory';
-    if (aIsDir && !bIsDir) return -1;
-    if (!aIsDir && bIsDir) return 1;
-
-    const comparison = compareBy(sortColumn, a, b, idNames);
-
-    return sortDirection === 'asc' ? comparison : -comparison;
-  });
 
   const isRootPath = (path: string, isLocal: boolean): boolean => {
     if (isLocal) {
@@ -374,17 +386,10 @@ export function FileList({
   };
 
   const showParentRow = !isRootPath(pane === 'local' ? localPath : remotePath, pane === 'local' && !leftConnectionId);
-  const displayEntries = showParentRow
-    ? [
-        {
-          name: '..',
-          path: 'PARENT_DIR',
-          entry_type: 'directory',
-          size: 0,
-        } as RemoteEntry,
-        ...sortedEntries,
-      ]
-    : sortedEntries;
+  const displayEntries = useMemo(
+    () => (showParentRow ? [{ name: '..', path: 'PARENT_DIR', entry_type: 'directory', size: 0 } as RemoteEntry, ...sortedEntries] : sortedEntries),
+    [showParentRow, sortedEntries]
+  );
 
   const virtualizer = useVirtualizer({
     count: displayEntries.length,

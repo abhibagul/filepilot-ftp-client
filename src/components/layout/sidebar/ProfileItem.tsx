@@ -42,7 +42,7 @@ export function ProfileItem({
   const loadProfiles = useConnectionStore((s) => s.loadProfiles);
   const pinnedItems = useBookmarkStore((s) => s.pinnedItems);
   const unpinItem = useBookmarkStore((s) => s.unpinItem);
-  const { confirm } = useModalStore();
+  const confirm = useModalStore((s) => s.confirm);
 
   const isEnterprise = profile.tags.includes('enterprise');
   const favorite = isFavorite(profile);

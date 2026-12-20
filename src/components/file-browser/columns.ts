@@ -34,17 +34,23 @@ export function cellText(id: ColumnId, e: RemoteEntry, names?: IdNames): string 
 export type SortColumn = 'name' | ColumnId;
 
 /** Compare two entries by a column (folders are kept first by the caller). */
+/** One collator for every comparison: localeCompare with options builds one per call (20× slower). */
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const timeOf = (m?: string | null) => (m ? Date.parse(m) || 0 : 0);
+
 export function compareBy(col: SortColumn, a: RemoteEntry, b: RemoteEntry, names?: IdNames): number {
-  const text = (x: string, y: string) => x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' });
+  const text = collator.compare;
   switch (col) {
     case 'name':
       return text(a.name, b.name);
     case 'size':
       return (a.size || 0) - (b.size || 0);
     case 'modified':
-      return (a.modified ? new Date(a.modified).getTime() : 0) - (b.modified ? new Date(b.modified).getTime() : 0);
-    case 'perms':
-      return (a.permissions || '').localeCompare(b.permissions || '');
+      return timeOf(a.modified) - timeOf(b.modified);
+    case 'perms': {
+      const [x, y] = [a.permissions || '', b.permissions || ''];
+      return x < y ? -1 : x > y ? 1 : 0;
+    }
     case 'owner':
     case 'group':
     case 'type':

@@ -21,6 +21,9 @@ const origins = new Map<string, TransferOrigin>();
 
 export function rememberOrigin(id: string, origin: TransferOrigin): void {
   origins.set(id, origin);
+  // Retry is offered for what the history shows (its 100 newest): the oldest
+  // beyond 1000 go, so a long session does not keep every transfer ever made.
+  while (origins.size > 1000) origins.delete(origins.keys().next().value as string);
   if (origins.size > MAX) origins.delete(origins.keys().next().value as string);
 }
 

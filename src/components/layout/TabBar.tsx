@@ -15,6 +15,7 @@
  *   them over it opens it;
  * - Alt+click shows a place in the other pane of the tab in front.
  */
+import { useShallow } from 'zustand/react/shallow';
 import { dialogOpen } from '../../lib/shortcuts';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
@@ -105,7 +106,7 @@ export function pageColor(tab: FileSystemTab): { bg: string; apart?: boolean } {
 let mru: string[] = [];
 
 export const TabBar: React.FC = () => {
-  const { tabs, activeTabId, setActiveTabId, addTab, closeTab, reorderTabs } = useFileSystemStore();
+  const { tabs, activeTabId, setActiveTabId, addTab, closeTab, reorderTabs } = useFileSystemStore(useShallow((s) => ({ tabs: s.tabs, activeTabId: s.activeTabId, setActiveTabId: s.setActiveTabId, addTab: s.addTab, closeTab: s.closeTab, reorderTabs: s.reorderTabs })));
   const sessions = useConnectionStore((s) => s.sessions);
   const profiles = useConnectionStore((s) => s.profiles);
   const transfers = useTransferStore((s) => s.transfers);

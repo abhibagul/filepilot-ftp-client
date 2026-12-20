@@ -109,15 +109,17 @@ export default function App() {
     }, 100);
 
     // Listen for transfer progress events from Rust backend
-    const unlisten = listen<TransferProgress>('transfer-progress', (event) => {
-      updateTransfer(event.payload);
+    // Progress arrives many times a second per transfer: applied in batches,
+    // up to ten times a second, so the window redraws once per batch.
+    const onProgress = (payload: TransferProgress) => {
+      updateTransfer(payload);
 
-      const status = event.payload.status;
+      const status = payload.status;
       const isFinished = status === 'completed' || status === 'failed';
 
       // Auto-refresh file lists upon successful transfer completion!
       if (status === 'completed') {
-        if (event.payload.connection_id) finishedOn.add(event.payload.connection_id);
+        if (payload.connection_id) finishedOn.add(payload.connection_id);
         const activeTransfers = useTransferStore.getState().transfers;
         if (activeTransfers.size === 0) {
           // The queue is empty: refresh now rather than after the pause.
@@ -131,7 +133,7 @@ export default function App() {
       if (isFinished) {
         // Attribute the transfer to the server it ran on (not to whichever
         // connection happens to be focused now).
-        const connId = event.payload.connection_id || null;
+        const connId = payload.connection_id || null;
         const activeProfileId = connId ? useConnectionStore.getState().sessions[connId]?.profileId ?? null : null;
         if (activeProfileId) {
           const profiles = useConnectionStore.getState().profiles;
@@ -153,17 +155,17 @@ export default function App() {
                         body: JSON.stringify({
                           token: vault.token,
                           connectionId: connId,
-                          filePath: `${event.payload.source_path} ➔ ${event.payload.dest_path}`,
-                          fileSize: event.payload.total_bytes || 0,
-                          action: event.payload.is_upload ? 'upload' : 'download',
+                          filePath: `${payload.source_path} ➔ ${payload.dest_path}`,
+                          fileSize: payload.total_bytes || 0,
+                          action: payload.is_upload ? 'upload' : 'download',
                           status: status === 'completed' ? 'success' : 'failed',
-                          errorMessage: event.payload.error || null
+                          errorMessage: payload.error || null
                         })
                       }).catch(err => console.error('[Vault Audit Log Error]', err));
 
                       // If successful upload, read the local file and save a file version backup
-                      if (status === 'completed' && event.payload.is_upload) {
-                        api.readFileContent('local', event.payload.source_path).then(content => {
+                      if (status === 'completed' && payload.is_upload) {
+                        api.readFileContent('local', payload.source_path).then(content => {
                           fetch(`${origin}/v1/files/version`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -171,7 +173,7 @@ export default function App() {
                               token: vault.token,
                               connectionId: activeProfileId,
                               profileName: profile.name,
-                              filePath: event.payload.dest_path,
+                              filePath: payload.dest_path,
                               content
                             })
                           }).catch(err => console.error('[Vault Version Save Error]', err));
@@ -189,6 +191,23 @@ export default function App() {
           }
         }
       }
+    };
+    let pendingProgress: TransferProgress[] = [];
+    let progressTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushProgress = () => {
+      progressTimer = null;
+      const batch = pendingProgress;
+      pendingProgress = [];
+      for (const p of batch) onProgress(p);
+    };
+    const unlisten = listen<TransferProgress>('transfer-progress', (event) => {
+      const p = event.payload;
+      // Of several updates of one running transfer only the newest matters;
+      // queued, finished and failed ones are all kept.
+      const last = pendingProgress[pendingProgress.length - 1];
+      if (p.status === 'inprogress' && last && last.id === p.id && last.status === 'inprogress') pendingProgress[pendingProgress.length - 1] = p;
+      else pendingProgress.push(p);
+      if (!progressTimer) progressTimer = setTimeout(flushProgress, 100);
     });
 
     // OS file drops are handled by the file panes (see lib/osDrop.ts):
@@ -210,6 +229,7 @@ export default function App() {
     return () => {
       clearTimeout(startupTimer);
       clearTimeout(splashTimer);
+      if (progressTimer) clearTimeout(progressTimer);
       unlisten.then((fn) => fn());
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);

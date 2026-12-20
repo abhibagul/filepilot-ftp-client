@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { X, ArrowDown, FolderOpen, Loader2, Info } from 'lucide-react';
 import { useFileSystemStore, joinPath, getDefaultLocalPath } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -26,7 +27,7 @@ function baseName(path: string): string {
 }
 
 export function MigrationWizardModal({ onClose }: MigrationWizardModalProps) {
-  const { localPath, remotePath, activePane, leftConnectionId } = useFileSystemStore();
+  const { localPath, remotePath, activePane, leftConnectionId } = useFileSystemStore(useShallow((s) => ({ localPath: s.localPath, remotePath: s.remotePath, activePane: s.activePane, leftConnectionId: s.leftConnectionId })));
   const activeConnection = useConnectionStore((s) => s.activeConnection);
   const sessions = useConnectionStore((s) => s.sessions);
   const profiles = useConnectionStore((s) => s.profiles);

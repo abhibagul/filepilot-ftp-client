@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useFileSystemStore, joinPath, getParentPath, toolInFront } from '../../stores/fileSystemStore';
 import type { RemoteEntry } from '../../types/file';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -32,18 +33,7 @@ const resolvePath = (p: string, pane: PaneContext) =>
 type ThemeType = 'matrix' | 'cyber' | 'dracula' | 'classic';
 
 export function TerminalPanel() {
-  const {
-    activePane,
-    localPath,
-    remotePath,
-    localEntries,
-    remoteEntries,
-    navigateLocal,
-    navigateRemote,
-    refreshLocal,
-    refreshRemote,
-    leftConnectionId,
-  } = useFileSystemStore();
+  const { activePane, localPath, remotePath, localEntries, remoteEntries, navigateLocal, navigateRemote, refreshLocal, refreshRemote, leftConnectionId } = useFileSystemStore(useShallow((s) => ({ activePane: s.activePane, localPath: s.localPath, remotePath: s.remotePath, localEntries: s.localEntries, remoteEntries: s.remoteEntries, navigateLocal: s.navigateLocal, navigateRemote: s.navigateRemote, refreshLocal: s.refreshLocal, refreshRemote: s.refreshRemote, leftConnectionId: s.leftConnectionId })));
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
 

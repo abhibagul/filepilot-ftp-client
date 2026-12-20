@@ -1,4 +1,5 @@
 import { createContext, useContext, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   FolderPlus, Trash2, Search, Link2, GitCompare, Globe,
   Terminal, RefreshCw, Upload, Download, Puzzle
@@ -18,25 +19,7 @@ import { deleteSelection, transferSelection } from '../../lib/fileActions';
 const ChipShown = createContext(false);
 
 export function Toolbar() {
-  const {
-    activePane,
-    localPath,
-    remotePath,
-    selectedLocalPaths,
-    selectedRemotePaths,
-    refreshLocal,
-    refreshRemote,
-    createDirectory,
-    compareActive,
-    synchronizedBrowsing,
-    toggleCompareActive,
-    toggleSynchronizedBrowsing,
-    setSearchOpen,
-    showMessageLog,
-    showTransferPanel,
-    toggleMessageLog,
-    toggleTransferPanel,
-  } = useFileSystemStore();
+  const { activePane, localPath, remotePath, selectedLocalPaths, selectedRemotePaths, refreshLocal, refreshRemote, createDirectory, compareActive, synchronizedBrowsing, toggleCompareActive, toggleSynchronizedBrowsing, setSearchOpen, showMessageLog, showTransferPanel, toggleMessageLog, toggleTransferPanel } = useFileSystemStore(useShallow((s) => ({ activePane: s.activePane, localPath: s.localPath, remotePath: s.remotePath, selectedLocalPaths: s.selectedLocalPaths, selectedRemotePaths: s.selectedRemotePaths, refreshLocal: s.refreshLocal, refreshRemote: s.refreshRemote, createDirectory: s.createDirectory, compareActive: s.compareActive, synchronizedBrowsing: s.synchronizedBrowsing, toggleCompareActive: s.toggleCompareActive, toggleSynchronizedBrowsing: s.toggleSynchronizedBrowsing, setSearchOpen: s.setSearchOpen, showMessageLog: s.showMessageLog, showTransferPanel: s.showTransferPanel, toggleMessageLog: s.toggleMessageLog, toggleTransferPanel: s.toggleTransferPanel })));
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
   // A plugin page, workflow or guide in front: the file buttons have no
