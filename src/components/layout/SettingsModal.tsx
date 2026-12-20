@@ -1010,7 +1010,7 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
             {activeTab === 'agents' && <AgentsTab />}
 
             {activeTab === 'about' && (
-              <AboutTab />
+              <AboutTab onShowCredits={() => setActiveTab('credits')} />
             )}
 
             {activeTab === 'credits' && (

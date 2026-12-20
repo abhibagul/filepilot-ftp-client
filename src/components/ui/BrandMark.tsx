@@ -16,7 +16,18 @@ const ARROW = 'M85 0.5 L113 1 L88 42 L81 26 L83 22 L94 12 Z';
 /** Sent once the main window is shown (the splash screen is gone): the intro plays then. */
 export const WINDOW_SHOWN_EVENT = 'filepilot:window-shown';
 
-export function BrandMark({ size = 16, busy = false, dimmed = false }: { size?: number; busy?: boolean; dimmed?: boolean }) {
+export function BrandMark({
+  size = 16,
+  busy = false,
+  dimmed = false,
+  introOnMount = false,
+}: {
+  size?: number;
+  busy?: boolean;
+  dimmed?: boolean;
+  /** Play the intro as soon as it is shown (not when the window first appears). */
+  introOnMount?: boolean;
+}) {
   const [intro, setIntro] = useState(false);
   const [hop, setHop] = useState(false);
   const timers = useRef<number[]>([]);
@@ -26,14 +37,19 @@ export function BrandMark({ size = 16, busy = false, dimmed = false }: { size?: 
       setIntro(true);
       timers.current.push(window.setTimeout(() => setIntro(false), 1400));
     };
-    window.addEventListener(WINDOW_SHOWN_EVENT, play);
-    // Where no splash hands over (the browser preview): play soon anyway.
-    const fallback = window.setTimeout(play, (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ ? 4000 : 300);
-    timers.current.push(fallback);
+    if (introOnMount) {
+      timers.current.push(window.setTimeout(play, 120));
+    } else {
+      window.addEventListener(WINDOW_SHOWN_EVENT, play);
+      // Where no splash hands over (the browser preview): play soon anyway.
+      const fallback = window.setTimeout(play, (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ ? 4000 : 300);
+      timers.current.push(fallback);
+    }
     return () => {
       window.removeEventListener(WINDOW_SHOWN_EVENT, play);
       timers.current.forEach(clearTimeout);
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const flyOnce = () => {

@@ -161,6 +161,51 @@ fn os_version() -> String {
     }
 }
 
+/// What Settings → About shows about this copy of FilePilot and its system.
+#[derive(serde::Serialize)]
+pub struct AppInfo {
+    version: String,
+    os: String,
+    os_version: String,
+    arch: String,
+    webview: Option<String>,
+    /// A development build (not a release).
+    debug: bool,
+    data_dir: Option<String>,
+    log_dir: Option<String>,
+}
+
+#[tauri::command]
+pub async fn app_info(app: AppHandle) -> AppInfo {
+    let os = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        other => other,
+    };
+    AppInfo {
+        version: app.package_info().version.to_string(),
+        os: os.to_string(),
+        os_version: os_version(),
+        arch: std::env::consts::ARCH.to_string(),
+        webview: tauri::webview_version().ok(),
+        debug: cfg!(debug_assertions),
+        data_dir: crate::data_dir(&app).ok().map(|d| d.to_string_lossy().to_string()),
+        log_dir: LOG_DIR.get().cloned().or_else(|| app.path().app_log_dir().ok()).map(|d| d.to_string_lossy().to_string()),
+    }
+}
+
+/// Open the folder holding FilePilot's data (its database, plugins, keys).
+#[tauri::command]
+pub async fn open_data_folder(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = crate::data_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    app.opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 /// Open the folder holding the log files.
 #[tauri::command]
 pub async fn open_log_folder(app: AppHandle) -> Result<(), String> {

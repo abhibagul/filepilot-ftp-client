@@ -239,6 +239,8 @@ pub fn run() {
             // Diagnostics, backup
             commands::diagnostics::get_diagnostics,
             commands::diagnostics::open_log_folder,
+            commands::diagnostics::app_info,
+            commands::diagnostics::open_data_folder,
             commands::backup::export_app_settings,
             commands::backup::import_app_settings,
         ])
