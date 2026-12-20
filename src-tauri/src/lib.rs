@@ -99,7 +99,6 @@ pub fn run() {
             commands::file_ops::get_file_metadata,
             commands::file_ops::backup_revert_file,
             commands::file_ops::search_files,
-            commands::file_ops::copy_local_files,
             commands::file_ops::download_url_to_path,
             commands::file_ops::local_file_sha256,
             commands::file_ops::generate_share_link,

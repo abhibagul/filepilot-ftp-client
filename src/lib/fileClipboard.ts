@@ -71,6 +71,11 @@ async function fromExplorer(since: FileClip | null): Promise<FileClip | null> {
   if (since && (!seq || seq === since.seq)) return null;
   const paths = await invoke<string[]>('clipboard_files').catch(() => []);
   if (!paths.length) return null;
+  return { mode: 'copy', conn: 'local', items: await localItems(paths), seq };
+}
+
+/** Files and folders of this computer, by path, as items to place. */
+async function localItems(paths: string[]): Promise<ClipItem[]> {
   const items: ClipItem[] = [];
   const listings = new Map<string, RemoteEntry[]>();
   for (const path of paths) {
@@ -80,7 +85,7 @@ async function fromExplorer(since: FileClip | null): Promise<FileClip | null> {
     const e = listings.get(parent)!.find((x) => x.name === name);
     items.push({ path, name, isDir: e?.entry_type === 'directory', size: e?.size ?? 0, time: timeOf(e?.modified) });
   }
-  return { mode: 'copy', conn: 'local', items, seq };
+  return items;
 }
 
 /** "report - Copy.txt", then "report - Copy (2).txt": a copy pasted into its own folder. */
@@ -103,18 +108,32 @@ interface Step {
 
 /** Paste what was copied or cut into the pane's folder (or `intoFolder`). */
 export async function pasteFiles(pane: Pane, intoFolder?: string): Promise<void> {
-  const fs = useFileSystemStore.getState();
-  const dest = paneConnectionId(pane);
-  if (!dest) return;
-  const here = pane === 'local' ? fs.localPath : fs.remotePath;
-  const destDir = intoFolder ?? here;
-  const destLocal = isLocal(dest) || (pane === 'local' && !fs.leftConnectionId);
+  if (!paneConnectionId(pane)) return;
   let clip = useFileClipboard.getState().clip;
   clip = (await fromExplorer(clip)) ?? clip;
   if (!clip) {
     notify('Nothing to paste: copy or cut files first (Ctrl+C, Ctrl+X).', 'info');
     return;
   }
+  await placeItems(pane, clip, intoFolder);
+}
+
+/**
+ * Files dropped from Explorer / Finder: copied into the pane's folder as a
+ * paste is (existing names ask; into their own folder they become "… - Copy").
+ */
+export async function copyLocalPathsInto(pane: Pane, paths: string[], intoFolder?: string): Promise<void> {
+  if (!paneConnectionId(pane) || paths.length === 0) return;
+  await placeItems(pane, { mode: 'copy', conn: 'local', items: await localItems(paths), seq: 0 }, intoFolder);
+}
+
+async function placeItems(pane: Pane, clip: FileClip, intoFolder?: string): Promise<void> {
+  const fs = useFileSystemStore.getState();
+  const dest = paneConnectionId(pane);
+  if (!dest) return;
+  const here = pane === 'local' ? fs.localPath : fs.remotePath;
+  const destDir = intoFolder ?? here;
+  const destLocal = isLocal(dest) || (pane === 'local' && !fs.leftConnectionId);
   const { mode, conn: src, items } = clip;
   const samePlace = src === dest;
   if (!isLocal(dest) && !(await guardProduction(dest, 'paste', `Paste ${plural(items.length)} into ${destDir}.`))) return;

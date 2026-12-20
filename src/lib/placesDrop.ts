@@ -85,9 +85,27 @@ export async function dropOnPlace(target: FileSystemTab, dt: DataTransfer): Prom
     if (!ok) return;
   }
 
-  toast.addToast(`Copying ${what} to ${name}, ${dest.path}`, 'info', 3500);
+  // Names already there are replaced only when asked to.
+  const there = await (dest.isLocal ? api.listLocalDirectory(dest.path) : api.listDirectory(dest.connectionId!, dest.path))
+    .then((l) => new Set(l.entries.map((e) => e.name.toLowerCase())))
+    .catch(() => new Set<string>());
+  const clashing = sources.items.filter((i) => there.has(i.name.toLowerCase()));
+  let items = sources.items;
+  if (clashing.length > 0) {
+    const names = clashing.slice(0, 3).map((i) => `“${i.name}”`).join(', ') + (clashing.length > 3 ? ` and ${clashing.length - 3} more` : '');
+    const { ok, checked } = await useModalStore.getState().confirmWithCheckbox(
+      `Already in ${name}`,
+      `${names} ${clashing.length === 1 ? 'is' : 'are'} already in ${dest.path}. Those are kept unless you tick the box.`,
+      { confirmLabel: 'Copy', checkbox: { label: `Replace ${clashing.length === 1 ? 'it' : 'them'}`, confirmLabel: 'Copy and replace' } }
+    );
+    if (!ok) return;
+    if (!checked) items = items.filter((i) => !clashing.includes(i));
+    if (items.length === 0) return;
+  }
+
+  toast.addToast(`Copying ${items.length === count ? what : `${items.length} of ${count} items`} to ${name}, ${dest.path}`, 'info', 3500);
   let failed = 0;
-  for (const item of sources.items) {
+  for (const item of items) {
     try {
       await api.migrateFolders(sources.connectionId, item.path, dest.connectionId, joinPath(dest.path, item.name, dest.isLocal), false);
     } catch (err) {
@@ -95,7 +113,7 @@ export async function dropOnPlace(target: FileSystemTab, dt: DataTransfer): Prom
       toast.addToast(`Could not copy ${item.name} to ${name}: ${err}`, 'error', 8000);
     }
   }
-  if (failed === count) return;
+  if (failed === items.length) return;
   // The place shows them the next time it is in front.
   if (dest.isLocal && useFileSystemStore.getState().activeTabId === target.id) void useFileSystemStore.getState().refreshLocal();
 }

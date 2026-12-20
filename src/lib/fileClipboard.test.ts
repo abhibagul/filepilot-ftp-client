@@ -21,7 +21,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 const ask = vi.fn();
 vi.mock('../components/file-browser/PasteConflictHost', () => ({ askPasteConflict: (q: unknown) => ask(q) }));
 
-import { copyFiles, copyName, pasteFiles, useFileClipboard } from './fileClipboard';
+import { copyFiles, copyLocalPathsInto, copyName, pasteFiles, useFileClipboard } from './fileClipboard';
 import { useFileSystemStore } from '../stores/fileSystemStore';
 import { useConnectionStore } from '../stores/connectionStore';
 
@@ -107,5 +107,18 @@ describe('copy, cut and paste', () => {
     osFiles = ['C:\\Pics\\photo.jpg'];
     await pasteFiles('remote');
     expect(sent('migrate_folders').at(-1)).toMatchObject({ srcConnId: null, srcPath: 'C:\\Pics\\photo.jpg', destConnId: 'srv', destPath: '/var/www/photo.jpg', deleteSource: false });
+  });
+
+  it('a file dropped from Explorer into its own folder becomes a copy, never a copy onto itself', async () => {
+    await copyLocalPathsInto('local', ['/home/me/notes.txt']);
+    expect(sent('copy_within')).toEqual([{ connectionId: null, from: '/home/me/notes.txt', to: '/home/me/notes - Copy.txt' }]);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('a file dropped from elsewhere asks before replacing one of the same name', async () => {
+    ask.mockResolvedValue(null); // cancelled
+    await copyLocalPathsInto('local', ['/tmp/notes.txt']);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(sent('copy_within')).toEqual([]);
   });
 });

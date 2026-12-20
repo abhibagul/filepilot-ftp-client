@@ -607,40 +607,6 @@ pub async fn search_files(
     Ok(results)
 }
 
-/// Recursively copy local files and directories to a destination directory.
-#[tauri::command]
-pub async fn copy_local_files(sources: Vec<String>, dest_dir: String) -> Result<(), String> {
-    for src in sources {
-        let src_path = std::path::Path::new(&src);
-        let name = src_path
-            .file_name()
-            .ok_or_else(|| format!("Invalid source path filename: {}", src))?
-            .to_string_lossy();
-        let target = std::path::Path::new(&dest_dir).join(&*name);
-        
-        if src_path.is_dir() {
-            copy_dir_all(src_path, &target).map_err(|e| format!("Copy dir error: {}", e))?;
-        } else {
-            std::fs::copy(src_path, &target).map_err(|e| format!("Copy file error: {}", e))?;
-        }
-    }
-    Ok(())
-}
-
-fn copy_dir_all(src: impl AsRef<std::path::Path>, dst: impl AsRef<std::path::Path>) -> std::io::Result<()> {
-    std::fs::create_dir_all(&dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            copy_dir_all(entry.path(), dst.as_ref().join(entry.file_name()))?;
-        } else {
-            std::fs::copy(entry.path(), dst.as_ref().join(entry.file_name()))?;
-        }
-    }
-    Ok(())
-}
-
 /// Pick a safe file name for a downloaded URL: the Content-Disposition name
 /// if any, else the last path segment, without query string, fragment,
 /// directory parts or characters that are invalid on Windows.

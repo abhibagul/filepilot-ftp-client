@@ -430,10 +430,6 @@ export async function getFileMetadata(connectionId: string, path: string): Promi
   return invoke('get_file_metadata', { connectionId, path });
 }
 
-export async function copyLocalFiles(sources: string[], destDir: string): Promise<void> {
-  return invoke('copy_local_files', { sources, destDir });
-}
-
 export async function downloadUrlToPath(
   url: string,
   destConnectionId: string | null,

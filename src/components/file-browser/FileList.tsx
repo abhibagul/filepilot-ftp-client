@@ -5,12 +5,11 @@ import type { RemoteEntry } from '../../types/file';
 import { FileRow } from './FileRow';
 import { BatchRenameModal } from './BatchRenameModal';
 import { PropertiesModal } from './PropertiesModal';
-import { useFileSystemStore, joinPath } from '../../stores/fileSystemStore';
+import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { protocolLabel, useConnectionStore } from '../../stores/connectionStore';
 import { useToastStore } from '../../stores/toastStore';
 import { captureDrop, isOsFileDrag, stageDrop } from '../../lib/osDrop';
 import { useModalStore } from '../../stores/modalStore';
-import * as api from '../../lib/tauri-api';
 import { ContextMenu } from '../layout/sidebar/ContextMenu';
 import { deleteSelection, rowAction, transferSelection, type FileListCommand } from '../../lib/fileActions';
 import { useViewPrefs, shownColumns, fitColumns, isDotfile, COLUMNS, UNIX_ONLY, clampWidth, type ColumnId } from '../../lib/viewPrefs';
@@ -20,7 +19,7 @@ import { patternMatcher } from '../../lib/pattern';
 import { openTerminalHere } from '../../lib/terminalHere';
 import { openChanged } from './ChangedDialog';
 import { prepareDragOut } from '../../lib/dragOut';
-import { copyFiles, pasteFiles } from '../../lib/fileClipboard';
+import { copyFiles, copyLocalPathsInto, pasteFiles } from '../../lib/fileClipboard';
 import { compareBy, type SortColumn } from './columns';
 import type { MenuItem } from '../layout/sidebar/ContextMenu';
 
@@ -710,13 +709,10 @@ export function FileList({
           // Same path as an upload from the left pane: conflict checks,
           // offline queue and the transfer panel all apply.
           window.dispatchEvent(new CustomEvent('trigger-transfer-queue', { detail: { isUpload: true, files } }));
-        } else if (leftConnectionId) {
-          for (const f of files) {
-            await api.migrateFolders(null, f.path, leftConnectionId, joinPath(localPath, f.name, false), false);
-          }
         } else {
-          await api.copyLocalFiles(files.map((f) => f.path), localPath);
-          await useFileSystemStore.getState().refreshPlace('local');
+          // As a paste: existing names ask, and into their own folder they
+          // become "… - Copy" (a copy onto itself would empty the file).
+          await copyLocalPathsInto('local', files.map((f) => f.path));
         }
       } catch (err) {
         toast.addToast(`Drop failed: ${err}`, 'error', 8000);
