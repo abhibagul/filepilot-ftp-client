@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::future::Future;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use std::time::{Duration, Instant};
@@ -306,6 +307,45 @@ struct TreeScan {
     left_out: usize,
 }
 
+type DestKey = (usize, String);
+
+fn destination_locks() -> &'static std::sync::Mutex<HashMap<DestKey, Arc<tokio::sync::Mutex<()>>>> {
+    static LOCKS: std::sync::OnceLock<std::sync::Mutex<HashMap<DestKey, Arc<tokio::sync::Mutex<()>>>>> = std::sync::OnceLock::new();
+    LOCKS.get_or_init(Default::default)
+}
+
+/// Held while a file is written; dropping it lets the next writer in.
+struct DestinationGuard {
+    key: DestKey,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for DestinationGuard {
+    fn drop(&mut self) {
+        self.guard.take();
+        let mut map = destination_locks().lock().unwrap_or_else(|e| e.into_inner());
+        if map.get(&self.key).is_some_and(|m| Arc::strong_count(m) == 1) {
+            map.remove(&self.key);
+        }
+    }
+}
+
+/// Wait until no other transfer writes `path` on `dest`. A server is told
+/// apart by its connection (the provider shared by its transfers); this
+/// computer is one place whichever provider value reaches it.
+async fn lock_destination(dest: &dyn TransferProvider, path: &str) -> DestinationGuard {
+    let server = if dest.protocol() == Protocol::Local { 0 } else { dest as *const dyn TransferProvider as *const () as usize };
+    let key = (server, path.to_string());
+    let lock = destination_locks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key.clone())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let guard = lock.lock_owned().await;
+    DestinationGuard { key, guard: Some(guard) }
+}
+
 fn is_cancelled(controller: Option<&TransferController>) -> bool {
     controller.map(|c| c.is_cancelled.load(Ordering::Relaxed)).unwrap_or(false)
 }
@@ -386,6 +426,11 @@ impl TransferEngine {
         progress_tx: mpsc::UnboundedSender<TransferProgress>,
         controller: Option<&TransferController>,
     ) -> Result<(), FilePilotError> {
+        // One transfer at a time into a destination file: two (the same
+        // file dropped twice, a retry while it still runs, a sync meanwhile)
+        // would write the same partial file and spoil it.
+        let _one_writer = lock_destination(dest, dest_path).await;
+
         // Get source file metadata for total size
         let stat = source.stat(source_path).await?;
         if stat.entry_type == EntryType::Directory {
@@ -1275,6 +1320,8 @@ impl TransferEngine {
                 .await;
         }
 
+        // One writer at a time (see transfer_file; not held for its fallbacks above).
+        let _one_writer = lock_destination(dest, dest_path).await;
         let temp_path = format!("{}.filepilot-parallel", dest_path);
         // A segmented temp file has holes, so it can never be resumed safely.
         let _ = dest.delete_file(&temp_path).await;
@@ -1471,10 +1518,9 @@ impl TransferEngine {
             }
         }
 
-        if dest.stat(dest_path).await.is_ok() {
-            let _ = dest.delete_file(dest_path).await;
-        }
-        dest.rename(temp_path, dest_path).await.map_err(|e| {
+        // Over the old file, keeping its permissions.
+        let old = dest.stat(dest_path).await.ok().filter(|st| st.entry_type != EntryType::Directory);
+        crate::provider::replace_with(dest, temp_path, dest_path, old.as_ref()).await.map_err(|e| {
             FilePilotError::Transfer(format!("Rename completed file failed: {}", e))
         })?;
 
@@ -1567,6 +1613,30 @@ mod tests {
         let report = engine.transfer_dir_with_report(&source, &dest, &s, &d, "t2", tx, None, some).await.unwrap();
         assert_eq!(report.not_copied().as_deref(), Some("11 excluded items"));
 
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[tokio::test]
+    async fn two_copies_into_one_file_at_once_take_turns() {
+        let temp = std::env::temp_dir().join(format!("filepilot_twice_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let src = temp.join("big.bin");
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &data).unwrap();
+        let dst = temp.join("copy.bin");
+        let (s, d) = (src.to_string_lossy().to_string(), dst.to_string_lossy().to_string());
+        let (a, b) = (LocalProvider::new(), LocalProvider::new());
+        let engine = TransferEngine::default();
+        let (tx1, _r1) = mpsc::unbounded_channel();
+        let (tx2, _r2) = mpsc::unbounded_channel();
+        let (one, two) = tokio::join!(
+            engine.transfer_file(&a, &a, &s, &d, "t1", tx1, None),
+            engine.transfer_file(&b, &b, &s, &d, "t2", tx2, None)
+        );
+        one.unwrap();
+        two.unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), data);
+        assert!(!temp.join("copy.bin.filepilot-partial").exists());
         let _ = std::fs::remove_dir_all(&temp);
     }
 
