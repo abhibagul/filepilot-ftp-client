@@ -28,7 +28,9 @@ struct TransferSettings {
 impl Default for TransferSettings {
     fn default() -> Self {
         Self {
-            parallel_enabled: false,
+            // Big files (8 MB and more) go in several streams: much faster to a
+            // distant server, where one stream waits on every round trip.
+            parallel_enabled: true,
             threads: 4,
             sched_enabled: false,
             sched_limit: 0,

@@ -177,7 +177,8 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
   const [newVaultToken, setNewVaultToken] = useState('');
 
   // New settings state
-  const [enableParallel, setEnableParallel] = useState(false);
+  // On unless switched off (big files in several streams).
+  const [enableParallel, setEnableParallel] = useState(true);
   const [parallelThreads, setParallelThreads] = useState(4);
   const [bandwidthActive, setBandwidthActive] = useState(false);
   const [bandwidthLimit, setBandwidthLimit] = useState(500); // in KB/s
@@ -542,13 +543,13 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-2">
                         <Cpu size={14} className="text-[#00b857]" />
-                        <span className="font-extrabold text-text-primary text-xs">Multi-threaded Transfers</span>
+                        <span className="font-extrabold text-text-primary text-xs">Big files in several streams</span>
                       </div>
                       <span className="text-[11px] text-text-secondary block leading-normal">
-                        Accelerate file transfers by running multiple connection streams concurrently.
+                        Files of 8 MB and more are sent in parts at the same time: much faster to a distant server. Turn off if a server limits connections.
                       </span>
                     </div>
-                    <button role="switch" aria-checked={enableParallel} aria-label="Multi-threaded transfers"
+                    <button role="switch" aria-checked={enableParallel} aria-label="Big files in several streams"
                       type="button"
                       onClick={() => setEnableParallel(!enableParallel)}
                       className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
