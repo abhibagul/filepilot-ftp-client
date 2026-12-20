@@ -195,8 +195,9 @@ export function Select<V extends string | number>({
         createPortal(
           <div
             data-select-popup
-            className="fixed z-[200] bg-surface-1 border border-border rounded-lg shadow-2xl overflow-hidden flex flex-col animate-fade-in"
+            className="fixed z-[200] bg-surface-1 border border-border rounded-lg shadow-2xl overflow-hidden flex flex-col motion-pop"
             style={{
+              ['--menu-origin' as string]: pos.up ? 'bottom center' : 'top center',
               left: pos.left,
               width: pos.width,
               maxHeight: pos.maxHeight,

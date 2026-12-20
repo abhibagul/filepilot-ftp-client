@@ -5,6 +5,7 @@
  * small live graph), the speed limit, and a ⋯ menu (import and export the
  * queue, the audit log, clearing the history).
  */
+import { settle } from '../../lib/motion';
 import { TERMINAL_HERE_EVENT } from '../../lib/terminalHere';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
@@ -80,6 +81,9 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
     onExpandedChange?.(v);
   };
   const [view, setView] = useState<PanelView>('transfers');
+  // Another view: it fades in rather than snapping (not with "Reduce motion").
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => settle(bodyRef.current), [view]);
   // The tabs in the order the user dragged them to (saved).
   const [order, setOrder] = useState<PanelView[]>(() => loadPanelOrder(VIEWS.map((v) => v.id)));
   const reorder = (next: PanelView[]) => {
@@ -321,7 +325,7 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
       </div>
 
       {expanded && (
-        <div className="flex-1 flex flex-col min-h-0 bg-surface-0/20">
+        <div ref={bodyRef} className="flex-1 flex flex-col min-h-0 bg-surface-0/20">
           {view === 'transfers' && <TransfersView />}
           {view === 'sync' && (
             <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">

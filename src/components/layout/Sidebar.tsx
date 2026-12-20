@@ -1,6 +1,7 @@
 import { dialogOpen } from '../../lib/shortcuts';
+import { settle } from '../../lib/motion';
 import { useShallow } from 'zustand/react/shallow';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Plus,
   Settings,
@@ -275,6 +276,9 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
     });
 
   const openCount = Object.keys(sessions).length;
+  // Another section: its content fades in.
+  const sectionRef = useRef<HTMLDivElement>(null);
+  useEffect(() => settle(sectionRef.current, 0.3, 150), [section]);
   const panelOpen = section.startsWith('panel:') ? panels.find((p) => panelSection(p.pluginId, p.id) === section) : undefined;
   const pluginName = (id: string) => plugins.find((p) => p.manifest.id === id)?.manifest.name ?? id;
   const current = panelOpen
@@ -420,7 +424,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
               <PanelLeftClose size={14} />
             </button>
           </div>
-          <div className={`flex-1 min-h-0 ${panelOpen ? 'flex flex-col overflow-hidden' : 'overflow-y-auto px-2 py-2'}`}>
+          <div ref={sectionRef} className={`flex-1 min-h-0 ${panelOpen ? 'flex flex-col overflow-hidden' : 'overflow-y-auto px-2 py-2'}`}>
             {section === 'connections' && (
               <div className="space-y-4">
                 <SavedConnections

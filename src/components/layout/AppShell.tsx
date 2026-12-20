@@ -1,4 +1,5 @@
-import { lazy, Suspense, useState, useEffect } from 'react';
+import { lazy, Suspense, useState, useEffect, useRef } from 'react';
+import { settle } from '../../lib/motion';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { installServerLinks, OPEN_URL_EVENT } from '../../lib/serverLinks';
 import type { ServerUrl } from '../../lib/serverUrl';
@@ -155,6 +156,10 @@ export function AppShell() {
   // File system store bindings for keybindings
   const activePane = useFileSystemStore((s) => s.activePane);
   const activeTab = useFileSystemStore((s) => s.tabs.find(t => t.id === s.activeTabId));
+  // Another tab in front: its page fades in rather than snapping.
+  const tabBodyRef = useRef<HTMLDivElement>(null);
+  const frontTabId = activeTab?.id;
+  useEffect(() => settle(tabBodyRef.current, 0.3, 150), [frontTabId]);
   const refreshLocal = useFileSystemStore((s) => s.refreshLocal);
   const refreshRemote = useFileSystemStore((s) => s.refreshRemote);
   const activeConnection = useConnectionStore((s) => s.activeConnection);
@@ -392,6 +397,7 @@ export function AppShell() {
           <TabBar />
           {/* A page that fails to draw shows why, in its place (the tabs stay usable). */}
           <ErrorBoundary what="This tab" resetKey={activeTab?.id}>
+          <div ref={tabBodyRef} className="flex-1 flex flex-col min-h-0">
           {(() => {
             // A tool: its own page, full size.
             if (activeTab && isToolTab(activeTab)) return toolPane(activeTab);
@@ -420,6 +426,7 @@ export function AppShell() {
             })();
             return files;
           })()}
+          </div>
           </ErrorBoundary>
         </div>
 

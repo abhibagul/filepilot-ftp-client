@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect, useMemo } from 'react';
+import { settle } from '../../lib/motion';
 import { useShallow } from 'zustand/react/shallow';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Loader2, FolderOpen, FolderPlus, FilePlus, RefreshCw, Info, Eye, ListChecks, ListX, ArrowLeftRight, SquareTerminal, History, ClipboardPaste } from 'lucide-react';
@@ -90,6 +91,8 @@ export function FileList({
   /** After going up a folder: put the cursor on the folder we came from. */
   const cursorOnName = useRef<string | null>(null);
   const currentPath = pane === 'local' ? localPath : remotePath;
+  // A folder opened: its list fades in (not on a refresh of the same folder).
+  useEffect(() => settle(parentRef.current, 0.25, 140), [currentPath]);
   const paneLabel = pane === 'local' ? (leftConnectionId ? 'Left' : 'This computer') : 'Server';
 
   const handlePaneContextMenu = (e: React.MouseEvent) => {
