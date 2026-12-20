@@ -27,7 +27,11 @@ export function shellWord(s: string): string {
   return q(s);
 }
 
-/** `cd` to `dir` as one shell word (nothing in it is expanded). */
+/**
+ * `cd` to `dir` as one shell word (nothing in it is expanded). A leading
+ * space keeps it out of the shell's history where it ignores such lines
+ * (bash's ignorespace, the default on Debian and Ubuntu).
+ */
 export function cdCommand(dir: string): string {
-  return `cd -- ${shellWord(dir)}\n`;
+  return ` cd -- ${shellWord(dir)}\n`;
 }

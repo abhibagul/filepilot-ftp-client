@@ -26,7 +26,6 @@ import {
   Minimize2,
   Move,
   LayoutGrid,
-  FolderSync,
   SquareTerminal,
   FolderInput,
   Columns2,
@@ -37,7 +36,7 @@ import {
 } from 'lucide-react';
 import { useThemeStore } from '../../stores/themeStore';
 import { terminalTheme } from './ssh/terminalTheme';
-import { FollowToggle, IconButton, StatusDot } from './ssh/SshControls';
+import { FolderLinkMenu, IconButton, StatusDot } from './ssh/SshControls';
 
 import { SplitPane } from './SplitPane';
 import { useWorkflowStore } from '../../stores/workflowStore';
@@ -134,8 +133,17 @@ export function SshTerminalPanel() {
 
   // Macro panel state
   const [showMacroPanel, setShowMacroPanel] = useState(true);
-  const [autoFollow, setAutoFollow] = useState(true);
-  const [syncSftpToSsh, setSyncSftpToSsh] = useState(true);
+  // Folder linking (remembered): the file pane follows the terminal, and the other way.
+  const [autoFollow, setAutoFollowState] = useState(() => localStorage.getItem('filepilot_ssh_files_follow') !== 'false');
+  const [syncSftpToSsh, setSyncSftpToSshState] = useState(() => localStorage.getItem('filepilot_ssh_terminal_follows') !== 'false');
+  const setAutoFollow = (on: boolean) => {
+    localStorage.setItem('filepilot_ssh_files_follow', String(on));
+    setAutoFollowState(on);
+  };
+  const setSyncSftpToSsh = (on: boolean) => {
+    localStorage.setItem('filepilot_ssh_terminal_follows', String(on));
+    setSyncSftpToSshState(on);
+  };
 
   // Keepalive state
   const [keepaliveInterval, setKeepaliveInterval] = useState(() => {
@@ -1650,21 +1658,14 @@ export function SshTerminalPanel() {
         <div className="flex-1" />
 
         <div className="flex items-center gap-0.5 shrink-0">
-          {/* The terminal and the file pane can follow each other's folder. */}
-          <div role="group" aria-label="Follow each other's folder" className="hidden md:flex items-center gap-0.5 p-0.5 rounded-md bg-surface-2 border border-border mr-1.5">
-            <FollowToggle
-              on={autoFollow}
-              onChange={setAutoFollow}
-              icon={<FolderSync size={12} />}
-              label="Files follow"
-              title="When you change folder in the terminal, the file pane goes there too"
-            />
-            <FollowToggle
-              on={syncSftpToSsh}
-              onChange={setSyncSftpToSsh}
-              icon={<SquareTerminal size={12} />}
-              label="Terminal follows"
-              title="When you open a folder in the file pane, the terminal goes there too"
+          {/* The terminal and the file pane can keep to the same folder. */}
+          <div className="hidden md:block mr-1.5">
+            <FolderLinkMenu
+              filesFollow={autoFollow}
+              terminalFollows={syncSftpToSsh}
+              onFilesFollow={setAutoFollow}
+              onTerminalFollows={setSyncSftpToSsh}
+              onGoNow={activeTab && activeTab.connectionStatus === 'connected' && remotePath ? handleSyncPath : undefined}
             />
           </div>
 

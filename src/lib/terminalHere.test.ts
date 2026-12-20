@@ -14,7 +14,7 @@ describe('terminal here', () => {
   });
 
   it('quotes the folder so nothing in it runs', () => {
-    expect(cdCommand('/var/www/it\'s $(here)')).toBe("cd -- '/var/www/it'\\''s $(here)'\n");
+    expect(cdCommand('/var/www/it\'s $(here)')).toBe(" cd -- '/var/www/it'\\''s $(here)'\n");
   });
 
   it('keeps a leading ~/ meaning home, and quotes the rest', () => {
