@@ -1,4 +1,11 @@
 // @vitest-environment happy-dom
+// Nothing has a size here: draw every row (the app draws those in view).
+vi.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: ({ count, getItemKey }: { count: number; getItemKey: (i: number) => string }) => ({
+    getTotalSize: () => count * 48,
+    getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, key: getItemKey(index), start: index * 48 })),
+  }),
+}));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';

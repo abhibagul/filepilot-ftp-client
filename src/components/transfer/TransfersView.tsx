@@ -4,7 +4,8 @@
  * name; a failed one shows why, with Retry (and Sudo when it was refused for
  * permission).
  */
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { createPortal } from 'react-dom';
 import { ArrowUp, ArrowDown, ArrowLeftRight, Pause, Play, X, RotateCcw, ShieldCheck, CheckCircle2, FileText, WifiOff } from 'lucide-react';
 import { useTransferStore, type OfflineTransferItem } from '../../stores/transferStore';
@@ -112,6 +113,10 @@ const FILTERS: { id: TransferFilter; label: string }[] = [
   { id: 'done', label: 'Done' },
 ];
 
+/** Every row's height (h-12). */
+const ROW_HEIGHT = 48;
+const keyOf = (i: TransferItem) => (i.kind === 'offline' ? `o-${i.item.id}` : i.t.id);
+
 export function TransfersView() {
   const transfers = useTransferStore((s) => s.transfers);
   const history = useTransferStore((s) => s.history);
@@ -120,10 +125,20 @@ export function TransfersView() {
   const retry = useTransferStore((s) => s.retryTransfer);
   const [filter, setFilter] = useState<TransferFilter>('all');
 
-  const items = transferItems(transfers, history, offline);
-  const counts = countByGroup(items);
-  const shown = filter === 'all' ? items : items.filter((i) => groupOf(i) === filter);
+  const items = useMemo(() => transferItems(transfers, history, offline), [transfers, history, offline]);
+  const counts = useMemo(() => countByGroup(items), [items]);
+  const shown = useMemo(() => (filter === 'all' ? items : items.filter((i) => groupOf(i) === filter)), [items, filter]);
   const retryable = items.filter((i) => i.kind === 'transfer' && groupOf(i) === 'failed' && originOf(i.t.id));
+  // Thousands of files dropped at once are thousands of rows: only those in
+  // view are drawn (every row is ROW_HEIGHT tall).
+  const listRef = useRef<HTMLDivElement>(null);
+  const virtualizer = useVirtualizer({
+    count: shown.length,
+    getScrollElement: () => listRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 10,
+    getItemKey: (i) => keyOf(shown[i]),
+  });
 
   const retryAll = async () => {
     let n = 0;
@@ -180,11 +195,17 @@ export function TransfersView() {
         )}
       </div>
 
-      <div role="list" aria-label="Transfers" className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
+      <div ref={listRef} role="list" aria-label="Transfers" className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
         {shown.length === 0 ? (
           <EmptyState filter={filter} />
         ) : (
-          shown.map((i) => <Row key={i.kind === 'offline' ? `o-${i.item.id}` : i.t.id} item={i} />)
+          <div role="none" style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
+            {virtualizer.getVirtualItems().map((v) => (
+              <div role="none" key={v.key} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${v.start}px)` }}>
+                <Row item={shown[v.index]} />
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>
