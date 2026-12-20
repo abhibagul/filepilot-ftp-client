@@ -34,6 +34,7 @@ import { PluginPanelTabPane } from './PluginPanelTabPane';
 import { PluginDocsTabPane } from './PluginDocsTabPane';
 import { PluginDetailsTabPane } from '../plugins/PluginDetailsTabPane';
 import { InstallReviewHost } from '../plugins/PluginParts';
+import { PluginUiHost } from '../plugins/PluginUiHost';
 import { SshMacroEditorTabPane } from './SshMacroEditorTabPane';
 
 import { useThemeStore } from '../../stores/themeStore';
@@ -493,6 +494,7 @@ export function AppShell() {
       <AlertContainer />
       <McpApprovalDialog />
       <InstallReviewHost />
+      <PluginUiHost />
       <ToastContainer />
       <WindowOutline />
       </div>

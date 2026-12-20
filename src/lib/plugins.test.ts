@@ -33,6 +33,7 @@ import { runWorkflow } from './workflows/engine';
 import { registerStep, unregisterSteps } from './workflows/catalog';
 import { useConnectionStore } from '../stores/connectionStore';
 import type { Workflow } from './workflows/types';
+import { usePluginUi } from './pluginUi';
 
 describe('what plugins declare', () => {
   const manifest: ContributingManifest = {
@@ -237,5 +238,29 @@ describe('plugins in workflows and menus', () => {
     const message = await runPluginCommand(manifest.id, 'wc', [{ name: 'a.txt', path: '/var/www/a.txt', isDir: false }], 'c1');
     expect(message).toBe('ok');
     expect(sshRun).toEqual(['uptime']);
+  });
+
+  it('stops a command when the person presses Stop: no more file or SSH calls', async () => {
+    files['/var/www/a.txt'] = 'x';
+    request.mockImplementationOnce(async (_m: string, p: any) => {
+      await handleContextCall(manifest.id, [p.invocation, 'progress', [1, 3, 'one']]);
+      const run = usePluginUi.getState().runs[0];
+      expect(run).toMatchObject({ done: 1, total: 3, text: 'one' });
+      usePluginUi.getState().stopRun(run.id);
+      const goOn = await handleContextCall(manifest.id, [p.invocation, 'progress', [2, 3, 'two']]);
+      await expect(handleContextCall(manifest.id, [p.invocation, 'ssh', ['uptime']])).rejects.toThrow('Stopped');
+      return { message: goOn ? 'went on' : 'stopped' };
+    });
+    expect(await runPluginCommand(manifest.id, 'wc', [{ name: 'a.txt', path: '/var/www/a.txt', isDir: false }], 'c1')).toBe('stopped');
+    expect(sshRun).toEqual([]);
+    // The card goes away with the run.
+    expect(usePluginUi.getState().runs).toEqual([]);
+  });
+
+  it('lets only commands ask questions, not workflow steps', async () => {
+    request.mockImplementationOnce(async (_m: string, p: any) => handleContextCall(manifest.id, [p.invocation, 'ask', [{ title: 'Sure?', fields: [] }]]));
+    const run = await runWorkflow(wf('C:/logs/app.log'));
+    expect(run.status).toBe('failed');
+    expect(run.message).toMatch(/can only ask questions in a command/);
   });
 });

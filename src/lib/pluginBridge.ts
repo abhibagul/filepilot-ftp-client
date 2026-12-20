@@ -14,6 +14,7 @@ import type { Location } from './workflows/types';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useModalStore } from '../stores/modalStore';
 import { isProduction } from './connectionMeta';
+import { askPerson, cleanOutcome, endRun, reportProgress, runStopped, startRun, type PluginOutcome } from './pluginUi';
 
 export interface PluginInfo {
   id: string;
@@ -43,7 +44,17 @@ interface Invocation {
   /** May change production servers (workflows: their setting; commands: asked first). */
   allowProduction: boolean;
   log: (line: string) => void;
+  /** A command run: its progress card (and Stop) have this id. */
+  runId?: string;
+  /** A workflow step: stopped with the run. */
+  signal?: AbortSignal;
+  /** When progress was last written to the log (steps). */
+  lastProgressLog?: number;
+  /** The person cancelled a question the command asked. */
+  askCancelled?: boolean;
 }
+
+const stopped = (inv: Invocation) => (inv.runId ? runStopped(inv.runId) : !!inv.signal?.aborted);
 
 const invocations = new Map<string, Invocation>();
 let invocationSeq = 0;
@@ -76,7 +87,27 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
   const a = Array.isArray(rest) ? rest : [];
   const name = lookup(pluginId)?.manifest.name ?? pluginId;
   const path = String(a[0] ?? '');
+  // After Stop, only logging and progress still answer.
+  if (method !== 'log' && method !== 'progress' && stopped(inv)) throw new Error('Stopped');
   switch (method) {
+    case 'ask': {
+      if (!inv.runId || !inv.interactive) throw new Error(`${name} can only ask questions in a command you started (workflow steps have fields instead)`);
+      const answer = await askPerson(pluginId, name, a[0]);
+      if (answer === null) inv.askCancelled = true;
+      return answer;
+    }
+    case 'progress': {
+      if (inv.runId) return reportProgress(inv.runId, a[0], a[1], a[2]);
+      // A workflow step: a line in the run's log now and then.
+      const now = Date.now();
+      const text = String(a[2] ?? '').slice(0, 200);
+      if (text && (!inv.lastProgressLog || now - inv.lastProgressLog > 2000)) {
+        inv.lastProgressLog = now;
+        const total = Number(a[1]) || 0;
+        inv.log(total ? `${text} (${Number(a[0]) || 0} of ${total})` : text);
+      }
+      return !stopped(inv);
+    }
     case 'log':
       inv.log(String(a[0] ?? '').slice(0, 2000));
       logTo(pluginId, 'info', String(a[0] ?? ''));
@@ -225,10 +256,16 @@ export function pluginStepDef(plugin: PluginInfo, step: PluginStep): StepDef {
       }
       if (ctx.signal.aborted) throw new StopRun('stopped', 'Stopped');
       const r = await withInvocation(
-        { pluginId: plugin.id, grants, interactive: ctx.interactive, allowProduction: !!ctx.workflow.allowProduction, log: ctx.log },
+        { pluginId: plugin.id, grants, interactive: ctx.interactive, allowProduction: !!ctx.workflow.allowProduction, log: ctx.log, signal: ctx.signal },
         (invocation) => found.runtime.request('step_run', { id: step.id, params: values, invocation, testRun: ctx.testRun })
       );
-      return r?.message ? { message: String(r.message) } : undefined;
+      const outcome = cleanOutcome(r);
+      // Figures and details go to the run's log, under the message.
+      for (const s of outcome.stats ?? []) ctx.log(`${s.label}: ${s.value}`);
+      for (const d of outcome.details ?? []) ctx.log(`${d.status === 'error' ? '✗ ' : d.status === 'warn' ? '! ' : ''}${d.text}`);
+      const message = outcome.message ?? outcome.title;
+      if (outcome.status === 'error') throw new Error(message || `${step.title} did not work`);
+      return message ? { message } : undefined;
     },
   };
 }
@@ -256,6 +293,17 @@ export interface CommandFile {
  * connection (null: this computer). Resolves with the plugin's message.
  */
 export async function runPluginCommand(pluginId: string, commandId: string, files: CommandFile[], connectionId: string | null): Promise<string | undefined> {
+  const outcome = await runPluginCommandOutcome(pluginId, commandId, files, connectionId);
+  return outcome?.message ?? outcome?.title;
+}
+
+/** Run a command; resolves with what it reported (undefined: not run, e.g. the production question was declined). */
+export async function runPluginCommandOutcome(
+  pluginId: string,
+  commandId: string,
+  files: CommandFile[],
+  connectionId: string | null,
+): Promise<PluginOutcome | undefined> {
   const found = lookup(pluginId);
   if (!found) throw new Error('The plugin is not running');
   const conn = connectionId ?? 'local';
@@ -274,11 +322,19 @@ export async function runPluginCommand(pluginId: string, commandId: string, file
     if (!allowProduction) return undefined;
   }
   const server = conn === 'local' ? null : (profile?.name ?? conn);
-  const r = await withInvocation(
-    { pluginId, grants, interactive: true, allowProduction, log: (line) => logTo(pluginId, 'info', line) },
-    (invocation) => found.runtime.request('command_run', { id: commandId, invocation, files, server })
-  );
-  return r?.message ? String(r.message) : undefined;
+  const runId = `run-${++invocationSeq}-${Date.now().toString(36)}`;
+  const title = (found.manifest as { contributes?: { commands?: { id: string; title: string }[] } }).contributes?.commands?.find((c) => c.id === commandId)?.title ?? commandId;
+  startRun({ id: runId, pluginId, pluginName: found.manifest.name, title });
+  const inv: Invocation = { pluginId, grants, interactive: true, allowProduction, log: (line) => logTo(pluginId, 'info', line), runId };
+  try {
+    const r = await withInvocation(inv, (invocation) => found.runtime.request('command_run', { id: commandId, invocation, files, server }));
+    const outcome = cleanOutcome(r);
+    // Cancelled at its question and nothing to report: nothing to say either.
+    if (inv.askCancelled && !outcome.message && !outcome.title) return undefined;
+    return outcome;
+  } finally {
+    endRun(runId);
+  }
 }
 
 // ── Previews ──────────────────────────────────────────────────────────────

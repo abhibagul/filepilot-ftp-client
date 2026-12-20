@@ -117,12 +117,14 @@ pub async fn resolve_request_secret(
 /// plain-text entries and upgrades legacy-format ones. Returns how many
 /// entries were rewritten.
 pub async fn migrate_all(pool: &SqlitePool, master_password: &str) -> usize {
-    let ids: Vec<(String,)> = sqlx::query_as(
+    let mut ids: Vec<(String,)> = sqlx::query_as(
         "SELECT DISTINCT credential_id FROM connection_profiles WHERE credential_id IS NOT NULL AND credential_id != ''",
     )
     .fetch_all(pool)
     .await
     .unwrap_or_default();
+    // Plugins' saved tokens too.
+    ids.extend(crate::commands::plugin_secrets::indexed_ids(pool).await.into_iter().map(|id| (id,)));
 
     let mut rewritten = 0;
     for (id,) in ids {

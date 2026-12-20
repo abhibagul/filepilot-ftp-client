@@ -20,7 +20,7 @@
     "description": { "type": "string" },
     "author": { "type": "string" },
     "icon": {
-      "description": "Its icon in the Plugins view and on its page: a lucide icon name, e.g. Cloud (the plugin guide lists those FilePilot has). Default: its first panel's or step's icon.",
+      "description": "Its icon in the Plugins view and on its page: a file in the plugin folder (icon.svg or icon.png, square, at most 64 KB) or a lucide icon name, e.g. Cloud (the plugin guide lists those FilePilot has). Default: its first panel's or step's icon.",
       "type": "string"
     },
     "homepage": { "type": "string", "format": "uri" },
@@ -48,10 +48,25 @@
         "type": "object",
         "required": ["key", "label"],
         "properties": {
-          "key": { "type": "string" },
+          "key": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
           "label": { "type": "string" },
-          "type": { "enum": ["text", "password", "number", "boolean"] },
-          "default": {}
+          "type": { "description": "password: kept in the system keychain.", "enum": ["text", "password", "number", "boolean", "select", "textarea"] },
+          "default": {},
+          "help": { "description": "A sentence under the field.", "type": "string" },
+          "placeholder": { "type": "string" },
+          "link": {
+            "description": "A link after the hint (https only).",
+            "type": "object",
+            "required": ["label", "url"],
+            "properties": { "label": { "type": "string" }, "url": { "type": "string", "pattern": "^https://" } }
+          },
+          "required": { "description": "Needed: the plugin says Finish setting up until it is filled in.", "type": "boolean" },
+          "group": { "description": "A heading the field goes under.", "type": "string" },
+          "options": {
+            "description": "For select: the choices.",
+            "type": "array",
+            "items": { "type": "object", "required": ["value", "label"], "properties": { "value": { "type": "string" }, "label": { "type": "string" } } }
+          }
         }
       }
     },

@@ -29,6 +29,8 @@ export interface CatalogPlugin {
   permissions?: string[];
   /** What it adds to FilePilot, in a few short lines ("Workflow step “Clear cache”"). */
   adds?: string[];
+  /** Its icon, as a data: address of an SVG or PNG (see safeIcon). */
+  icon?: string;
 }
 
 /** Compare dotted versions ("1.10.0" > "1.9.2"). */
@@ -50,6 +52,8 @@ export interface PluginPageData {
   manifest?: PluginManifest;
   readme?: string;
   changelog?: string;
+  /** Its own icon, from its folder or release zip. */
+  icon?: string;
 }
 
 const installedVersion = (id: string) => usePluginStore.getState().plugins.find((p) => p.manifest.id === id)?.manifest.version;
@@ -170,13 +174,19 @@ export const usePluginCatalogStore = create<CatalogState>((set, get) => {
       const installed = usePluginStore.getState().plugins.find((p) => p.manifest.id === pluginId);
       const entry = get().catalog?.find((c) => c.id === pluginId);
       try {
-        type Page = { manifest?: PluginManifest | null; readme?: string | null; changelog?: string | null };
+        type Page = { manifest?: PluginManifest | null; readme?: string | null; changelog?: string | null; icon?: string | null };
         const page = installed
           ? await invoke<Page>('plugin_page', { pluginId, devPath: installed.dev ?? null })
           : entry
             ? await invoke<Page>('preview_catalog_plugin', { url: entry.download, sha256: entry.sha256, pluginId })
             : {};
-        setPage({ loading: false, manifest: page.manifest ?? undefined, readme: page.readme ?? undefined, changelog: page.changelog ?? undefined });
+        setPage({
+          loading: false,
+          manifest: page.manifest ?? undefined,
+          readme: page.readme ?? undefined,
+          changelog: page.changelog ?? undefined,
+          icon: page.icon ?? undefined,
+        });
       } catch (e) {
         setPage({ loading: false, error: String(e) });
       }

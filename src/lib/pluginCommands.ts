@@ -1,5 +1,7 @@
 /** Running plugin commands from the app's menus, with feedback. */
-import { runPluginCommand, type CommandFile } from './pluginBridge';
+import { runPluginCommandOutcome, type CommandFile } from './pluginBridge';
+import { isRich, showResult } from './pluginUi';
+import { usePluginStore } from '../stores/pluginStore';
 import { useToastStore } from '../stores/toastStore';
 import { useFileSystemStore } from '../stores/fileSystemStore';
 import { useConnectionStore } from '../stores/connectionStore';
@@ -9,8 +11,11 @@ export async function runCommandOnFiles(pluginId: string, commandId: string, tit
   const toast = useToastStore.getState().addToast;
   toast(`${title}…`, 'info', 2000);
   try {
-    const message = await runPluginCommand(pluginId, commandId, files, connectionId);
-    toast(message || `${title}: done`, 'success', 5000);
+    const outcome = await runPluginCommandOutcome(pluginId, commandId, files, connectionId);
+    if (!outcome) return; // Not run (a question was declined).
+    const name = usePluginStore.getState().plugins.find((p) => p.manifest.id === pluginId)?.manifest.name ?? pluginId;
+    if (isRich(outcome)) showResult(pluginId, name, title, outcome);
+    else toast(outcome.message || `${title}: done`, outcome.status === 'error' ? 'error' : outcome.status === 'warn' ? 'info' : 'success', outcome.status === 'error' ? 9000 : 5000);
     // A command may have saved files next to the ones it was given.
     void useFileSystemStore.getState().refreshPlace(connectionId ?? 'local').catch(() => {});
   } catch (err) {

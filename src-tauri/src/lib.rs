@@ -227,6 +227,8 @@ pub fn run() {
             commands::plugin::load_plugin_script,
             commands::plugin::install_plugin,
             commands::plugin::delete_plugin,
+            commands::plugin_secrets::get_plugin_secret,
+            commands::plugin_secrets::set_plugin_secret,
             commands::plugin::toggle_plugin,
             commands::plugin::respond_plugin_request,
             commands::plugin::plugin_push_chunk,

@@ -29,6 +29,39 @@ interface PluginContext {
   writeFile(path: string, data: Uint8Array | string): Promise<void>;
   /** Run a shell command on the server you were given (needs "ssh"; the user allows it once per server). */
   ssh(command: string): Promise<string>;
+  /**
+   * Say how far it got: a card with a bar and Stop for commands, a line in
+   * the run log for steps. Resolves to false once the person pressed Stop:
+   * finish what you are doing and return (later file and SSH calls fail).
+   */
+  progress(done: number, total: number, text?: string): Promise<boolean>;
+}
+
+/** A field of a question asked with ctx.ask. */
+interface AskField {
+  key: string;
+  label: string;
+  type?: 'text' | 'textarea' | 'number' | 'select' | 'toggle';
+  default?: string | number | boolean;
+  /** For "select". */
+  options?: Array<{ value: string; label: string } | string>;
+  help?: string;
+  placeholder?: string;
+  /** For "number". */
+  min?: number;
+  max?: number;
+  required?: boolean;
+}
+
+interface AskForm {
+  title: string;
+  /** A sentence or two above the fields. */
+  message?: string;
+  /** The button's words, e.g. "Resize". Default "Continue". */
+  submit?: string;
+  fields: AskField[];
+  /** Start with what was chosen last time (a name of your choice, e.g. "resize"). */
+  remember?: string;
 }
 
 interface StepContext extends PluginContext {
@@ -41,6 +74,12 @@ interface CommandContext extends PluginContext {
   files: PluginFile[];
   /** The server they are on (its name), or null for this computer. */
   server: string | null;
+  /**
+   * Ask before going on, in a FilePilot dialog: numbers come back as
+   * numbers, toggles as true or false. Resolves to null when the person
+   * cancels (return without a result: FilePilot then says nothing).
+   */
+  ask(form: AskForm): Promise<Record<string, string | number | boolean> | null>;
 }
 
 interface PreviewFile {
@@ -59,8 +98,28 @@ interface PreviewFile {
  */
 type StepParams = Record<string, any>;
 
-/** What a step or command reports: a message, or nothing. */
-type Outcome = string | { message?: string } | void;
+type ResultStatus = 'ok' | 'warn' | 'error';
+
+/**
+ * What a step or command reports: a message, or nothing. A command that
+ * returns a title, figures, details or a link gets a result window; a
+ * message alone is a short notice. In workflows the figures and details go
+ * to the run's log, and status "error" fails the step.
+ */
+type Outcome =
+  | string
+  | void
+  | {
+      message?: string;
+      title?: string;
+      status?: ResultStatus;
+      /** Up to 8, e.g. { label: 'Smaller by', value: '75%' }. */
+      stats?: Array<{ label: string; value: string | number }>;
+      /** One line each, e.g. a file that failed, with status "error". */
+      details?: Array<string | { text: string; status?: ResultStatus }>;
+      /** A button that opens an https address. */
+      link?: { label: string; url: string };
+    };
 
 interface HttpResponse {
   status: number;
@@ -73,7 +132,13 @@ interface PanelOptions {
   title: string;
   /** Its button in the activity bar: a lucide icon name, e.g. "Cloud" (the plugin guide lists those FilePilot has). */
   icon?: string;
-  /** The panel's HTML (no scripts). Buttons with data-action="…" call onAction. */
+  /**
+   * The panel's HTML (no scripts), in FilePilot's look and theme. Plain
+   * headings, buttons, inputs and tables already match; the guide lists the
+   * fp- classes (cards, badges, notices, figures, lists, empty states) and
+   * icons (<i data-icon="Cloud"></i>). Buttons with data-action="…" call
+   * onAction; data-confirm="Clear everything?" asks first.
+   */
   render(): Promise<string> | string;
   /** A button was clicked; `values` has the panel's inputs by name. Return false to keep the panel as it is (it is drawn again otherwise). */
   onAction?(action: string, values: Record<string, string | boolean>): unknown;
@@ -81,8 +146,20 @@ interface PanelOptions {
 
 interface SettingOptions {
   label: string;
-  type?: 'text' | 'password' | 'number' | 'boolean';
+  /** "password" values are kept in the system keychain, encrypted with the master password when there is one. */
+  type?: 'text' | 'password' | 'number' | 'boolean' | 'select' | 'textarea';
   default?: unknown;
+  /** A sentence under the field. */
+  help?: string;
+  placeholder?: string;
+  /** A link after the hint, e.g. { label: 'Create a token', url: 'https://…' } (https only). */
+  link?: { label: string; url: string };
+  /** Needed: the plugin shows "Finish setting up" until it is filled in. */
+  required?: boolean;
+  /** A heading; fields of one group stay together. */
+  group?: string;
+  /** For "select": the choices, or a function that gives them when the settings open (e.g. read from an API). */
+  options?: Array<{ value: string; label: string } | string> | (() => Promise<Array<{ value: string; label: string } | string>>);
 }
 
 // ── Connection types (manifest "protocol") ──────────────────────────────
@@ -160,6 +237,12 @@ declare const FilePilotAPI: {
   refreshPanel(id: string): void;
   /** A setting the user fills in on the plugin's page (Plugins view → the plugin → Settings). */
   registerSetting(key: string, options: SettingOptions): void;
+  /**
+   * A Test button under the settings: check they work without changing
+   * anything. Return a sentence (worked), { ok: false, message } (what to
+   * fix), with details lines if useful; a thrown error counts as failed.
+   */
+  registerCheck(run: () => Promise<string | { ok?: boolean; message?: string; details?: string[] } | void>): void;
   /** The value the user saved, else the setting's default, else null. */
   getSetting(key: string): Promise<string | null>;
   saveSetting(key: string, value: string): Promise<void>;

@@ -127,6 +127,52 @@ fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result
 pub struct PluginDetails {
     pub manifest: Value,
     pub enabled: bool,
+    /// Its own icon (manifest "icon": "icon.svg"), as a data: address.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub icon: Option<String>,
+}
+
+/// Largest icon file a plugin may have.
+const MAX_ICON_BYTES: usize = 64 * 1024;
+
+/// The kind of picture an icon file name says it is ("icon.svg"), if any.
+fn icon_kind(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".svg") {
+        Some("image/svg+xml")
+    } else if lower.ends_with(".png") {
+        Some("image/png")
+    } else {
+        None
+    }
+}
+
+/// An icon file's bytes as a data: address, if they are what the name says.
+fn icon_data_uri(name: &str, bytes: &[u8]) -> Option<String> {
+    use base64::Engine;
+    let kind = icon_kind(name)?;
+    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+        return None;
+    }
+    let looks_right = match kind {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        _ => String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]).contains("<svg"),
+    };
+    looks_right.then(|| format!("data:{};base64,{}", kind, base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// The plugin's own icon file (manifest "icon": "icon.svg"), read from its folder.
+fn icon_from_folder(dir: &Path, manifest: &Value) -> Option<String> {
+    let name = manifest.get("icon")?.as_str()?;
+    icon_kind(name)?;
+    let file = dir.join(name);
+    // Only a file inside the plugin's folder.
+    let inside = matches!((file.canonicalize(), dir.canonicalize()), (Ok(f), Ok(d)) if f.starts_with(&d));
+    if !inside {
+        return None;
+    }
+    let bytes = fs::read(&file).ok()?;
+    icon_data_uri(name, &bytes)
 }
 
 /// List all plugins in app data directory.
@@ -161,9 +207,11 @@ pub async fn list_plugins(
                         if let Ok(manifest) = serde_json::from_str::<Value>(&content) {
                             if let Some(id) = manifest.get("id").and_then(|v| v.as_str()) {
                                 let enabled = !disabled_ids.contains(&id.to_string());
+                                let icon = icon_from_folder(&path, &manifest);
                                 list.push(PluginDetails {
                                     manifest,
                                     enabled,
+                                    icon,
                                 });
                             }
                         }
@@ -295,6 +343,7 @@ pub struct DevPlugin {
     pub manifest: Value,
     pub script: String,
     pub stamp: u64,
+    pub icon: Option<String>,
 }
 
 #[tauri::command]
@@ -311,7 +360,8 @@ pub async fn read_dev_plugin(path: String) -> Result<DevPlugin, String> {
     };
     let stamp = mtime(&dir.join("manifest.json")).max(mtime(&script_path));
     let script = fs::read_to_string(&script_path).map_err(|e| format!("Failed to read plugin script: {}", e))?;
-    Ok(DevPlugin { manifest, script, stamp })
+    let icon = icon_from_folder(dir, &manifest);
+    Ok(DevPlugin { manifest, script, stamp, icon })
 }
 
 /// Install a plugin from a source directory.
@@ -367,6 +417,10 @@ pub async fn delete_plugin(
     if plugin_dir.exists() {
         fs::remove_dir_all(plugin_dir)
             .map_err(|e| format!("Failed to delete plugin files: {}", e))?;
+    }
+    // Its saved tokens and passwords go with it.
+    if let Ok(pool) = app_handle.state::<AppState>().get_db().await {
+        super::plugin_secrets::delete_plugin_secrets(&pool, &plugin_id).await;
     }
     Ok(())
 }
@@ -693,6 +747,7 @@ pub struct PluginPage {
     pub manifest: Option<Value>,
     pub readme: Option<String>,
     pub changelog: Option<String>,
+    pub icon: Option<String>,
 }
 
 /// README.md / CHANGELOG.md (any case) of a folder, cut to a sensible size.
@@ -727,7 +782,13 @@ pub async fn plugin_page(app_handle: AppHandle, plugin_id: String, dev_path: Opt
         }
         None => plugin_dir_for(&get_plugins_dir(&app_handle)?, &plugin_id)?,
     };
-    Ok(page_texts(&dir))
+    let mut page = page_texts(&dir);
+    if let Ok(text) = fs::read_to_string(dir.join("manifest.json")) {
+        if let Ok(manifest) = serde_json::from_str::<Value>(&text) {
+            page.icon = icon_from_folder(&dir, &manifest);
+        }
+    }
+    Ok(page)
 }
 
 /// The manifest, README and changelog inside a plugin zip, read in memory.
@@ -756,10 +817,25 @@ fn page_from_zip(bytes: &[u8], plugin_id: &str) -> Result<PluginPage, String> {
     }
     let find = |wanted: &str| names.iter().find(|n| n.strip_prefix(&prefix).map(|r| r.eq_ignore_ascii_case(wanted)).unwrap_or(false)).cloned();
     let (readme_name, changelog_name) = (find("README.md"), find("CHANGELOG.md"));
+    let readme = readme_name.and_then(|n| read(&n));
+    let changelog = changelog_name.and_then(|n| read(&n));
+    // Its icon file, by the name the manifest gives (inside the plugin's folder only).
+    let icon_name = manifest
+        .get("icon")
+        .and_then(Value::as_str)
+        .filter(|n| icon_kind(n).is_some() && !n.contains("..") && !n.starts_with('/') && !n.contains('\\'))
+        .map(|n| format!("{}{}", prefix, n));
+    let icon = icon_name.and_then(|n| {
+        let mut f = archive.by_name(&n).ok()?;
+        let mut buf = Vec::new();
+        (&mut f).take(MAX_ICON_BYTES as u64 + 1).read_to_end(&mut buf).ok()?;
+        icon_data_uri(&n, &buf)
+    });
     Ok(PluginPage {
         manifest: Some(manifest),
-        readme: readme_name.and_then(|n| read(&n)),
-        changelog: changelog_name.and_then(|n| read(&n)),
+        readme,
+        changelog,
+        icon,
     })
 }
 
@@ -779,6 +855,24 @@ pub async fn preview_catalog_plugin(url: String, sha256: String, plugin_id: Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_icons_are_checked() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"></svg>"#;
+        assert!(icon_data_uri("icon.svg", svg).unwrap().starts_with("data:image/svg+xml;base64,"));
+        // A name that lies about its contents, a kind that is not allowed, too big.
+        assert!(icon_data_uri("icon.png", svg).is_none());
+        assert!(icon_data_uri("icon.gif", svg).is_none());
+        assert!(icon_data_uri("icon.svg", &vec![b' '; MAX_ICON_BYTES + 1]).is_none());
+        let dir = std::env::temp_dir().join(format!("fp-icon-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("icon.svg"), svg).unwrap();
+        assert!(icon_from_folder(&dir, &serde_json::json!({ "icon": "icon.svg" })).is_some());
+        // A lucide name, or a file outside the folder: no picture.
+        assert!(icon_from_folder(&dir, &serde_json::json!({ "icon": "Cloud" })).is_none());
+        assert!(icon_from_folder(&dir, &serde_json::json!({ "icon": "../icon.svg" })).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn unknown_permissions_are_refused() {

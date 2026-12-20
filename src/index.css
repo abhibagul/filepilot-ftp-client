@@ -830,3 +830,9 @@ select option:disabled {
 .fp-markdown th, .fp-markdown td { border: 1px solid var(--color-border); padding: 5px 8px; text-align: left; vertical-align: top; }
 .fp-markdown th { background: var(--color-surface-2); color: var(--color-text-primary); font-weight: 600; }
 .fp-markdown hr { border: 0; border-top: 1px solid var(--color-border); margin: 1.2em 0; }
+
+/* A moving bar for work of unknown length (plugin progress). */
+@keyframes fp-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}

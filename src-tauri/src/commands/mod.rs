@@ -21,6 +21,7 @@ pub mod crypto;
 pub mod sync;
 pub mod archive;
 pub mod plugin;
+pub mod plugin_secrets;
 pub mod git;
 pub mod oauth;
 pub mod dropped;

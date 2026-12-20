@@ -18,6 +18,8 @@ function runWorker(code: string, permissions: string[]) {
     String,
     Map,
     Set,
+    Array,
+    Number,
   };
   ctx.self = ctx;
   ctx.postMessage = (m: unknown) => messages.push(m);
@@ -43,6 +45,28 @@ describe('plugin worker', () => {
     );
     expect(messages.map((m) => m.type)).toEqual(['registerProtocol', 'registerPanel', 'ready']);
     expect(messages[0].scheme).toBe('demo');
+  });
+
+  it('sends settings with their hints, and answers for choices and the Test', async () => {
+    const { messages, ctx } = runWorker(
+      `FilePilotAPI.registerSetting("token", { label: "API token", type: "password", required: true, help: "From the dashboard", link: { label: "Create one", url: "https://example.com/t" } });
+       FilePilotAPI.registerSetting("site", { label: "Site", type: "select", options: async () => [{ value: "a1", label: "example.com" }, "b2"] });
+       FilePilotAPI.registerCheck(async () => ({ ok: false, message: "Token refused", details: ["401"] }));`,
+      ['network']
+    );
+    const token = messages.find((m) => m.type === 'registerSetting' && m.setting.key === 'token').setting;
+    expect(token).toMatchObject({ label: 'API token', type: 'password', required: true, help: 'From the dashboard', link: { label: 'Create one', url: 'https://example.com/t' }, dynamicOptions: false });
+    expect(messages.find((m) => m.type === 'registerSetting' && m.setting.key === 'site').setting.dynamicOptions).toBe(true);
+    expect(messages.some((m) => m.type === 'registerCheck')).toBe(true);
+    const ask = async (id: number, method: string, params: Record<string, unknown>) => {
+      await (ctx.onmessage as (e: unknown) => Promise<void>)({ data: { type: 'request', id, method, params } });
+      return messages.find((m) => m.type === 'response' && m.id === id);
+    };
+    expect((await ask(1, 'setting_options', { key: 'site' })).value).toEqual([
+      { value: 'a1', label: 'example.com' },
+      { value: 'b2', label: 'b2' },
+    ]);
+    expect((await ask(2, 'check_run', {})).value).toEqual({ ok: false, message: 'Token refused', details: ['401'] });
   });
 
   it('does not use eval for plugin code', () => {

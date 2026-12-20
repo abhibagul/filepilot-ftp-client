@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import DOMPurify from 'dompurify';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
 import { usePluginStore, renderPluginPanel, sendPluginPanelAction } from '../../stores/pluginStore';
-
+import { useModalStore } from '../../stores/modalStore';
+import { PANEL_KIT_CSS } from './panelKit';
+import { PanelIcon } from './PluginParts';
 
 // Plugin HTML is shown only after this: no scripts, event handlers, frames,
 // forms or embedded objects. Buttons work through data-action (see the docs).
@@ -14,15 +17,10 @@ const PURIFY_CONFIG = {
   ADD_TAGS: ['style'],
 };
 
-const BASE_STYLE = `
-  :host { all: initial; display: block; min-height: 100%; background: #ffffff; font-family: Inter, system-ui, sans-serif; font-size: 13px; color: #1e293b; }
-  .fp-root { padding: 0; }
-  button { cursor: pointer; font: inherit; }
-  button[disabled] { opacity: .6; cursor: default; }
-  a { color: #4f46e5; }
-`;
+/** Turned off in Settings → Appearance: the app's own switch reaches in here too. */
+const APP_MOTION_OFF = `:host-context(.reduce-motion) *, :host-context(.reduce-motion) *::before, :host-context(.reduce-motion) *::after { transition: none !important; animation-duration: .001s !important; }`;
 
-function collectValues(root: ShadowRoot): Record<string, string | boolean> {
+export function collectValues(root: ParentNode): Record<string, string | boolean> {
   const values: Record<string, string | boolean> = {};
   root.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input[name], select[name], textarea[name]').forEach((el) => {
     if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
@@ -35,16 +33,26 @@ function collectValues(root: ShadowRoot): Record<string, string | boolean> {
   return values;
 }
 
+/** The plugin's HTML, cleaned, in the app's look. */
+export function panelMarkup(html: string): string {
+  const clean = DOMPurify.sanitize(html, PURIFY_CONFIG) as string;
+  return `<style>${PANEL_KIT_CSS}${APP_MOTION_OFF}</style><div class="fp-root">${clean}</div>`;
+}
+
 /**
- * A plugin's panel (registerPanel): its HTML, cleaned, in a shadow root, with
- * its buttons and links working. Shown in the sidebar, or in a tab.
+ * A plugin's panel (registerPanel): its HTML, cleaned, in a shadow root, in
+ * the app's theme, with its buttons, links and icons working. Shown in the
+ * sidebar, or in a tab.
  */
 export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panelId: string }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const shadowRef = useRef<ShadowRoot | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState('');
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
+  // <i data-icon="Cloud"> in the panel: drawn by the app, into those elements.
+  const [icons, setIcons] = useState<{ el: Element; name: string }[]>([]);
 
   const panel = usePluginStore((s) => s.registeredPanels.find((p) => p.pluginId === pluginId && p.id === panelId));
   const revision = usePluginStore((s) => s.panelRevisions[`${pluginId}:${panelId}`] || 0);
@@ -55,8 +63,8 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
     if (!shadowRef.current) shadowRef.current = host.attachShadow({ mode: 'open' });
     try {
       const html = await renderPluginPanel(pluginId, panelId);
-      const clean = DOMPurify.sanitize(html, PURIFY_CONFIG) as string;
-      shadowRef.current.innerHTML = `<style>${BASE_STYLE}</style><div class="fp-root">${clean}</div>`;
+      shadowRef.current.innerHTML = panelMarkup(html);
+      setIcons(Array.from(shadowRef.current.querySelectorAll('i[data-icon]')).map((el) => ({ el, name: el.getAttribute('data-icon') || '' })));
       setStatus('ready');
     } catch (err: any) {
       setError(err?.message || String(err));
@@ -65,7 +73,7 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
   }, [panel, pluginId, panelId]);
 
   useEffect(() => {
-    draw();
+    void draw();
   }, [draw, revision]);
 
   // Buttons with data-action go to the plugin; links open in the browser.
@@ -82,58 +90,86 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
         return;
       }
       const target = path.find((el) => el instanceof HTMLElement && el.dataset?.action) as HTMLElement | undefined;
-      if (!target || !shadowRef.current) return;
+      const root = shadowRef.current;
+      if (!target || !root) return;
       e.preventDefault();
-      if (busy) return;
+      if (busyRef.current || target.hasAttribute('disabled')) return;
+      // data-confirm="Clear everything?": asked first, in the app's own dialog.
+      const question = target.dataset.confirm;
+      if (question) {
+        const ok = await useModalStore.getState().confirm(panel?.title || 'Are you sure?', question, {
+          danger: target.classList.contains('danger'),
+          confirmLabel: target.dataset.confirmLabel || target.textContent?.trim() || 'OK',
+        });
+        if (!ok) return;
+      }
+      busyRef.current = true;
       setBusy(true);
+      // The clicked button turns into a spinner; the others wait.
+      const buttons = Array.from(root.querySelectorAll<HTMLElement>('[data-action]'));
+      target.setAttribute('data-busy', '');
+      const wasDisabled = buttons.map((b) => b.hasAttribute('disabled'));
+      buttons.forEach((b) => b.setAttribute('disabled', ''));
       try {
-        const redraw = await sendPluginPanelAction(pluginId, panelId, target.dataset.action!, collectValues(shadowRef.current));
+        const redraw = await sendPluginPanelAction(pluginId, panelId, target.dataset.action!, collectValues(root));
         if (redraw) await draw();
+        else {
+          target.removeAttribute('data-busy');
+          buttons.forEach((b, i) => !wasDisabled[i] && b.removeAttribute('disabled'));
+        }
       } catch (err: any) {
         setError(err?.message || String(err));
         setStatus('error');
       } finally {
+        busyRef.current = false;
         setBusy(false);
       }
     };
     host.addEventListener('click', onClick);
     return () => host.removeEventListener('click', onClick);
-  }, [status, busy, draw, pluginId, panelId]);
+  }, [status, draw, pluginId, panelId, panel?.title]);
 
   if (!panel) {
     return (
-      <div className="flex-1 flex items-center justify-center p-8 bg-surface-0 text-text-tertiary text-[12px] text-center">
+      <div className="flex-1 flex items-center justify-center p-8 text-text-muted text-[12px] text-center">
         This plugin panel is not available. The plugin may be off or failed to load (see Plugins in the sidebar).
       </div>
     );
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-0" style={{ background: '#ffffff' }}>
+    <div className="flex-1 flex flex-col min-h-0">
       {status === 'error' && (
-        <div className="m-4 p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-[12px] flex items-start gap-2">
-          <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-          <div className="flex-1">
+        <div role="alert" className="m-3 p-3 rounded-lg border border-accent-red/30 bg-accent-red/10 text-text-primary text-[12px] flex items-start gap-2">
+          <AlertTriangle size={14} className="mt-0.5 shrink-0 text-accent-red" />
+          <div className="flex-1 min-w-0">
             <div className="font-semibold">{panel.title} could not be shown</div>
-            <div className="mt-0.5 break-words">{error}</div>
+            <div className="mt-0.5 break-words text-text-secondary">{error}</div>
           </div>
           <button
+            type="button"
             onClick={() => {
               setStatus('loading');
-              draw();
+              void draw();
             }}
-            className="flex items-center gap-1 text-[11px] font-semibold hover:underline"
+            className="flex items-center gap-1 text-[11px] font-semibold text-text-primary hover:underline bg-transparent border-none cursor-pointer"
           >
-            <RefreshCw size={12} /> Retry
+            <RefreshCw size={12} /> Try again
           </button>
         </div>
       )}
       {status === 'loading' && (
-        <div className="flex items-center gap-2 p-4 text-[12px] text-slate-500">
+        <div className="flex items-center gap-2 p-4 text-[12px] text-text-muted">
           <Loader2 size={14} className="animate-spin" /> Loading {panel.title}…
         </div>
       )}
       <div ref={hostRef} className="flex-1 overflow-auto" aria-busy={busy} />
+      {icons.map(({ el, name }, i) => createPortal(<PanelIcon name={name} size={16} fallback={NoIcon} />, el, `${i}-${name}`))}
     </div>
   );
+}
+
+/** An icon name FilePilot does not have: nothing, rather than a wrong picture. */
+function NoIcon() {
+  return null;
 }

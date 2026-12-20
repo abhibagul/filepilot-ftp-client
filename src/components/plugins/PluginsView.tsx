@@ -31,6 +31,7 @@ import { getSetting, saveSetting } from '../../lib/tauri-api';
 import { installFromFolder, loadDevFolder, newPlugin, removePlugin } from '../../lib/pluginActions';
 import { ContextMenu, type MenuItem } from '../layout/sidebar/ContextMenu';
 import { PluginTile, pluginIconName } from './PluginParts';
+import { useSetupState } from '../../lib/pluginSettings';
 
 const openDetails = (id: string, name: string) => useFileSystemStore.getState().addPluginDetailsTab(id, name);
 
@@ -116,6 +117,12 @@ function InstalledRow({ plugin, catalogEntry, onMenu }: { plugin: PluginDetails;
   const m = plugin.manifest;
   const error = usePluginStore((s) => (plugin.enabled ? s.loadErrors[m.id] : undefined));
   const update = catalogEntry && hasUpdate(catalogEntry);
+  const setup = usePluginStore((s) => s.registeredSettings);
+  const missing = useSetupState((s) => s.missing[m.id]);
+  useEffect(() => {
+    if (plugin.enabled && missing === undefined) void useSetupState.getState().check(m.id, setup);
+  }, [plugin.enabled, missing, setup, m.id]);
+  const needsSetup = plugin.enabled && !error && !!missing?.length;
   return (
     <button
       type="button"
@@ -124,13 +131,15 @@ function InstalledRow({ plugin, catalogEntry, onMenu }: { plugin: PluginDetails;
       title={error ? `Not running: ${error}` : m.description}
       className={`group flex items-center gap-2.5 w-full px-2 py-1.5 rounded-md text-left border-none bg-transparent hover:bg-surface-hover cursor-pointer ${plugin.enabled ? '' : 'opacity-60'}`}
     >
-      <PluginTile icon={pluginIconName(m)} size={28} muted={!plugin.enabled} />
+      <PluginTile icon={pluginIconName(m)} image={plugin.icon ?? catalogEntry?.icon} size={28} muted={!plugin.enabled} />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-1.5">
           <span className="truncate text-xs font-semibold text-text-primary">{m.name}</span>
           {plugin.dev && <span className="shrink-0 text-[9px] font-bold uppercase px-1 rounded bg-teal-500/15 text-text-primary">Dev</span>}
         </span>
-        <span className="block truncate text-[11px] text-text-muted">{plugin.enabled ? m.description || `v${m.version}` : 'Off'}</span>
+        <span className={`block truncate text-[11px] ${needsSetup ? 'text-amber-500' : 'text-text-muted'}`}>
+          {!plugin.enabled ? 'Off' : needsSetup ? 'Finish setting up' : m.description || `v${m.version}`}
+        </span>
       </span>
       {error && <AlertTriangle size={13} className="shrink-0 text-accent-red" aria-label="Not running" />}
       {update && <CircleArrowUp size={13} className="shrink-0 text-brand-500" aria-label={`Update to ${catalogEntry!.version}`} />}
@@ -145,7 +154,7 @@ function AvailableRow({ p }: { p: CatalogPlugin }) {
   return (
     <div className="group flex items-center gap-2 w-full px-2 py-1.5 rounded-md hover:bg-surface-hover">
       <button type="button" onClick={() => openDetails(p.id, p.name)} className="flex items-center gap-2.5 min-w-0 flex-1 text-left border-none bg-transparent p-0 cursor-pointer">
-        <PluginTile size={28} />
+        <PluginTile image={p.icon} size={28} />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1">
             <span className="truncate text-xs font-semibold text-text-primary">{p.name}</span>

@@ -6,6 +6,9 @@ import { useToastStore } from './toastStore';
 import { saveDurable } from '../lib/durableStorage';
 import { checkContributions, type Contributions, type PluginCommand, type PluginPreview } from '../lib/pluginContributions';
 import { connectBridge, handleContextCall, registerPluginSteps, unregisterPluginSteps } from '../lib/pluginBridge';
+import { cleanCheck, cleanChoices, normalizeSetting, readSetting, useSetupState, writeSetting, type CheckResult, type RegisteredSetting, type SettingChoice } from '../lib/pluginSettings';
+
+export type { RegisteredSetting } from '../lib/pluginSettings';
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -15,7 +18,7 @@ export interface PluginManifest {
   version: string;
   description?: string;
   author?: string;
-  /** Its icon (a lucide name, like panels), shown in the Plugins view and on its page. */
+  /** Its icon: a file of the plugin ("icon.svg", "icon.png") or a lucide name, shown in the Plugins view and on its page. */
   icon?: string;
   homepage?: string;
   tags?: string[];
@@ -57,19 +60,13 @@ export interface RegisteredPanel {
   icon?: string;
 }
 
-export interface RegisteredSetting {
-  pluginId: string;
-  key: string;
-  label: string;
-  type: 'text' | 'password' | 'number' | 'boolean';
-  default?: any;
-}
-
 export interface PluginDetails {
   manifest: PluginManifest;
   enabled: boolean;
   /** Loaded from this folder while it is being developed (not installed). */
   dev?: string;
+  /** Its own icon file (manifest "icon": "icon.svg"), as a data: address. */
+  icon?: string;
 }
 
 export interface RegisteredCommand extends PluginCommand {
@@ -106,6 +103,8 @@ interface PluginState {
   registeredProtocols: Record<string, string>;
   registeredPanels: RegisteredPanel[];
   registeredSettings: RegisteredSetting[];
+  /** Plugins that offer a Test for their settings (registerCheck). */
+  registeredChecks: string[];
   /** Why an enabled plugin is not running, by plugin id. */
   loadErrors: Record<string, string>;
   /** Bumped when a plugin asks for a panel to be drawn again ("pluginId:panelId"). */
@@ -199,6 +198,24 @@ export async function sendPluginPanelAction(
   return !!r?.rerender;
 }
 
+/** The choices a plugin gives for one of its settings (registerSetting with options: async () => [...]). */
+export async function pluginSettingChoices(pluginId: string, key: string): Promise<SettingChoice[]> {
+  const rt = runtimes.get(pluginId);
+  if (!rt) throw new Error('The plugin is not running');
+  return cleanChoices(await rt.request('setting_options', { key }));
+}
+
+/** Run a plugin's Test of its settings. A failure is a result, not an error. */
+export async function runPluginCheck(pluginId: string): Promise<CheckResult> {
+  const rt = runtimes.get(pluginId);
+  if (!rt) return { ok: false, message: 'The plugin is not running', details: [] };
+  try {
+    return cleanCheck(await rt.request('check_run', {}));
+  } catch (err: any) {
+    return { ok: false, message: err?.message || String(err), details: [] };
+  }
+}
+
 /** Write chunks of one read stream to the backend in order. */
 const streamChains = new Map<string, Promise<unknown>>();
 
@@ -215,15 +232,19 @@ export async function handlePluginCall(pluginId: string, pluginName: string, met
       return webRequest({ url, method: options?.method, headers: options?.headers, body: options?.body, publicOnly: true });
     }
     case 'getSetting': {
-      const saved = await invoke<string | null>('get_setting', { key: settingKey(args[0]) });
+      const known = usePluginStore.getState().registeredSettings.find((x) => x.pluginId === pluginId && x.key === String(args[0]));
+      // Secret settings come from the keychain; keys a plugin keeps for itself (not settings) from the database.
+      const saved = known ? await readSetting(pluginId, known.key, known.type) : await invoke<string | null>('get_setting', { key: settingKey(args[0]) });
       if (saved !== null && saved !== undefined) return saved;
       // Not saved yet: the default the settings form shows.
-      const known = usePluginStore.getState().registeredSettings.find((x) => x.pluginId === pluginId && x.key === String(args[0]));
       return known && known.default !== undefined && known.default !== null ? String(known.default) : null;
     }
-    case 'saveSetting':
-      await invoke('save_setting', { key: settingKey(args[0]), value: String(args[1] ?? '') });
+    case 'saveSetting': {
+      const known = usePluginStore.getState().registeredSettings.find((x) => x.pluginId === pluginId && x.key === String(args[0]));
+      if (known) await writeSetting(pluginId, known.key, String(args[1] ?? ''), known.type);
+      else await invoke('save_setting', { key: settingKey(args[0]), value: String(args[1] ?? '') });
       return null;
+    }
     case 'notify': {
       const [title, body] = args.map((a) => String(a ?? '').slice(0, 300));
       // A toast, not a dialog: a plugin must not be able to interrupt the user.
@@ -303,11 +324,18 @@ export const usePluginStore = create<PluginState>((set, get) => {
     }
   });
 
+  /** A setting declared (manifest or code); a later one with the same key replaces it. */
+  const addSetting = (st: RegisteredSetting) => {
+    set((s) => ({ registeredSettings: [...s.registeredSettings.filter((x) => x.pluginId !== st.pluginId || x.key !== st.key), st] }));
+    useSetupState.getState().invalidate(st.pluginId);
+  };
+
   return {
     plugins: [],
     registeredProtocols: {},
     registeredPanels: [],
     registeredSettings: [],
+    registeredChecks: [],
     loadErrors: {},
     panelRevisions: {},
     registeredCommands: [],
@@ -350,6 +378,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
           isLoaded: false,
           registeredPanels: [],
           registeredSettings: [],
+          registeredChecks: [],
           registeredProtocols: {},
           registeredCommands: [],
           registeredPreviews: [],
@@ -362,8 +391,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
         const devErrors: Record<string, string> = {};
         for (const path of get().devPaths) {
           try {
-            const d = await invoke<{ manifest: PluginManifest; script: string; stamp: number }>('read_dev_plugin', { path });
-            dev.push({ manifest: d.manifest, enabled: true, dev: path, script: d.script, stamp: d.stamp });
+            const d = await invoke<{ manifest: PluginManifest; script: string; stamp: number; icon?: string | null }>('read_dev_plugin', { path });
+            dev.push({ manifest: d.manifest, enabled: true, dev: path, script: d.script, stamp: d.stamp, icon: d.icon ?? undefined });
             devStamps.set(path, d.stamp);
           } catch (err: any) {
             devErrors[`dev:${path}`] = err?.message || String(err);
@@ -372,7 +401,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         const installed: PluginDetails[] = await invoke('list_plugins');
         const list: PluginDetails[] = [
           ...installed.filter((p) => !dev.some((d) => d.manifest.id === p.manifest.id)),
-          ...dev.map(({ manifest, enabled, dev: path }) => ({ manifest, enabled, dev: path })),
+          ...dev.map(({ manifest, enabled, dev: path, icon }) => ({ manifest, enabled, dev: path, icon })),
         ];
         set({ plugins: list, loadErrors: devErrors });
 
@@ -387,20 +416,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
               : await invoke('load_plugin_script', { pluginId: manifest.id });
             manifests.set(manifest.id, manifest);
             // Settings listed in manifest.json, before the code may add more.
-            for (const st of Array.isArray(manifest.settings) ? manifest.settings : []) {
-              if (!st || typeof st.key !== 'string' || !st.key) continue;
-              set((s) => ({
-                registeredSettings: [
-                  ...s.registeredSettings.filter((x) => x.pluginId !== manifest.id || x.key !== st.key),
-                  {
-                    pluginId: manifest.id,
-                    key: st.key,
-                    label: st.label || st.key,
-                    type: (['text', 'password', 'number', 'boolean'].includes(st.type) ? st.type : 'text') as RegisteredSetting['type'],
-                    default: st.default,
-                  },
-                ],
-              }));
+            for (const raw of Array.isArray(manifest.settings) ? manifest.settings : []) {
+              const st = raw && typeof raw === 'object' ? normalizeSetting(manifest.id, raw as Record<string, unknown>) : null;
+              if (st) addSetting(st);
             }
             const rt = await startPlugin(manifest, script, {
               onRegisterContribution: (kind, id) => {
@@ -431,19 +449,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
                     { pluginId: manifest.id, id, title, icon },
                   ],
                 })),
-              onRegisterSetting: (key, label, type, defaultValue) =>
-                set((s) => ({
-                  registeredSettings: [
-                    ...s.registeredSettings.filter((x) => x.pluginId !== manifest.id || x.key !== key),
-                    {
-                      pluginId: manifest.id,
-                      key,
-                      label,
-                      type: (['text', 'password', 'number', 'boolean'].includes(type) ? type : 'text') as RegisteredSetting['type'],
-                      default: defaultValue,
-                    },
-                  ],
-                })),
+              onRegisterSetting: (raw) => {
+                const st = normalizeSetting(manifest.id, raw);
+                if (st) addSetting(st);
+                else appendLog(manifest.id, 'error', `Ignored setting "${String(raw.key ?? '')}": a key is letters, digits, ".", "_" and "-"`);
+              },
+              onRegisterCheck: () =>
+                set((s) => ({ registeredChecks: s.registeredChecks.includes(manifest.id) ? s.registeredChecks : [...s.registeredChecks, manifest.id] })),
               onRefreshPanel: (id) =>
                 set((s) => {
                   const k = `${manifest.id}:${id}`;

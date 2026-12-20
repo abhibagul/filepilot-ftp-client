@@ -40,6 +40,7 @@ import { Switch } from '../layout/settings/PreferencesCards';
 import { PluginSettingsForm, PluginTile, pluginIconName } from './PluginParts';
 import { FeatureGroups, PermissionList, featureCount, featureSummary, listCls } from './PluginFeatures';
 import { Markdown } from './Markdown';
+import { useSetupState } from '../../lib/pluginSettings';
 
 type SectionId = 'overview' | 'features' | 'permissions' | 'settings' | 'activity' | 'changes' | 'details';
 
@@ -152,6 +153,10 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
   const appVersion = usePluginCatalogStore((s) => s.appVersion);
   const pages = usePluginCatalogStore((s) => s.pages);
   const [section, setSection] = useState<SectionId>('overview');
+  const missing = useSetupState((s) => s.missing[pluginId]);
+  useEffect(() => {
+    if (plugin?.enabled && missing === undefined) void useSetupState.getState().check(pluginId, allSettings);
+  }, [plugin?.enabled, missing, allSettings, pluginId]);
   const [compact, setCompact] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const hero = useRef<HTMLDivElement>(null);
@@ -197,6 +202,7 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
   const knowsContents = !!(plugin || page?.manifest);
 
   const name = manifest.name ?? pluginId;
+  const picture = plugin?.icon ?? page?.icon ?? entry?.icon;
   const panels = allPanels.filter((p) => p.pluginId === pluginId);
   const hasSettings = allSettings.some((s) => s.pluginId === pluginId);
   const update = !!(entry && plugin && hasUpdate(entry));
@@ -339,7 +345,7 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
           }`}
         >
           <div className="max-w-[1120px] mx-auto px-6 h-14 flex items-center gap-3">
-            <PluginTile icon={pluginIconName(manifest)} size={32} muted={!!plugin && !plugin.enabled} />
+            <PluginTile icon={pluginIconName(manifest)} image={picture} size={32} muted={!!plugin && !plugin.enabled} />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 text-[11px] text-text-muted">
                 <span className="text-sm font-semibold text-text-primary truncate">{name}</span>
@@ -357,7 +363,7 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
         {/* Summary card */}
         <div ref={hero} className={`${card} overflow-hidden`}>
           <div className="p-5 flex items-start gap-4">
-            <PluginTile icon={pluginIconName(manifest)} size={52} muted={!!plugin && !plugin.enabled} />
+            <PluginTile icon={pluginIconName(manifest)} image={picture} size={52} muted={!!plugin && !plugin.enabled} />
             <div className="min-w-0 flex-1">
               <h1 className="m-0 text-lg font-semibold text-text-primary leading-tight">{name}</h1>
               <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-text-muted">
@@ -382,6 +388,20 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
             ))}
           </dl>
         </div>
+
+        {plugin?.enabled && !error && !!missing?.length && (
+          <div role="status" className="mt-4 flex items-center gap-3 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs text-text-primary">
+            <Settings2 size={14} className="text-amber-500 shrink-0" />
+            <span className="flex-1 min-w-0">
+              <b>Finish setting up {name}.</b> {missing.length === 1 ? `${missing[0]} is needed.` : `Needed: ${missing.join(', ')}.`}
+            </span>
+            {current.id !== 'settings' && (
+              <button type="button" className={btn} onClick={() => pick('settings')}>
+                Open settings
+              </button>
+            )}
+          </div>
+        )}
 
         {(error || tooNew) && (
           <p role="alert" className="mt-4 mb-0 flex items-start gap-2 rounded-lg border border-accent-red/30 bg-accent-red/10 px-3 py-2 text-xs text-text-primary">

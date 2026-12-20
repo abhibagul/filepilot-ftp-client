@@ -32,7 +32,10 @@ export interface PluginHostManifest {
 export interface PluginHostEvents {
   onRegisterProtocol(scheme: string): void;
   onRegisterPanel(id: string, title: string, icon?: string): void;
-  onRegisterSetting(key: string, label: string, type: string, defaultValue: unknown): void;
+  /** A setting as the plugin described it (checked by normalizeSetting). */
+  onRegisterSetting(setting: Record<string, unknown>): void;
+  /** The plugin offers a Test for its settings (registerCheck). */
+  onRegisterCheck(): void;
   onRefreshPanel(id: string): void;
   /** A step, command or preview of the manifest got its code. */
   onRegisterContribution(kind: 'step' | 'command' | 'preview', id: string): void;
@@ -85,6 +88,9 @@ const __panels = new Map();
 const __steps = new Map();
 const __commands = new Map();
 const __previews = new Map();
+const __settingOptions = new Map();
+let __check = null;
+const __choices = (list) => (Array.isArray(list) ? list.map((o) => (o !== null && typeof o === 'object' ? { value: __text(o.value), label: __text(o.label === undefined ? o.value : o.label) } : { value: __text(o), label: __text(o) })) : undefined);
 
 // What a step or command may use while it runs; FilePilot checks every call
 // against what it was given (see the guide: permissions).
@@ -96,9 +102,15 @@ function __context(invocation, extra) {
     readText: (path) => c('readText', [__text(path)]),
     writeFile: (path, data) => c('writeFile', [__text(path), data instanceof Uint8Array ? data : new TextEncoder().encode(__text(data))]),
     ssh: (command) => c('ssh', [__text(command)]),
+    /** Ask the person before going on (commands only); null when they cancel. */
+    ask: (form) => c('ask', [__plain(form)]),
+    /** Say how far it got; false once the person pressed Stop. */
+    progress: (done, total, text) => c('progress', [Number(done) || 0, Number(total) || 0, __text(text)]),
   }));
 }
-const __result = (r) => (r === undefined || r === null ? {} : typeof r === 'string' ? { message: r } : { message: r.message === undefined ? undefined : __text(r.message) });
+// Plain data only crosses to FilePilot (functions and the like are dropped).
+const __plain = (v) => { try { return JSON.parse(JSON.stringify(v === undefined ? null : v)); } catch (_) { return null; } };
+const __result = (r) => (r === undefined || r === null ? {} : typeof r === 'string' ? { message: r } : (__plain(r) || {}));
 const __writeSessions = new Map();
 const __text = (v) => (v === undefined || v === null ? '' : String(v));
 
@@ -114,7 +126,28 @@ const FilePilotAPI = Object.freeze({
   },
   registerSetting(key, options) {
     options = options || {};
-    __post({ type: 'registerSetting', key: __text(key), label: __text(options.label || key), settingType: __text(options.type || 'text'), defaultValue: options.default === undefined ? null : options.default });
+    const k = __text(key);
+    if (typeof options.options === 'function') __settingOptions.set(k, options.options);
+    const link = options.link && typeof options.link === 'object' ? { label: __text(options.link.label), url: __text(options.link.url) } : undefined;
+    const d = options.default;
+    __post({ type: 'registerSetting', setting: {
+      key: k,
+      label: __text(options.label || key),
+      type: __text(options.type || 'text'),
+      default: d === undefined || d === null ? null : typeof d === 'object' ? __text(d) : d,
+      help: options.help === undefined ? undefined : __text(options.help),
+      placeholder: options.placeholder === undefined ? undefined : __text(options.placeholder),
+      link,
+      required: options.required === true,
+      group: options.group === undefined ? undefined : __text(options.group),
+      options: typeof options.options === 'function' ? undefined : __choices(options.options),
+      dynamicOptions: typeof options.options === 'function',
+    } });
+  },
+  registerCheck(handler) {
+    if (typeof handler !== 'function') throw new Error('registerCheck needs a function');
+    __check = handler;
+    __post({ type: 'registerCheck' });
   },
   refreshPanel(id) { __post({ type: 'refreshPanel', id: __text(id) }); },
   registerStep(id, handler) {
@@ -192,6 +225,17 @@ async function __handle(method, p) {
       __writeSessions.delete(p.stream_id);
       if (session && session.writeEnd) await session.writeEnd();
       return {};
+    }
+    case 'setting_options': {
+      const fn = __settingOptions.get(p.key);
+      return fn ? (__choices(await fn()) || []) : [];
+    }
+    case 'check_run': {
+      if (!__check) throw new Error('This plugin has no test');
+      const r = await __check();
+      if (r === undefined || r === null) return {};
+      if (typeof r === 'string') return { message: r };
+      return { ok: r.ok === false ? false : true, message: r.message === undefined ? undefined : __text(r.message), details: Array.isArray(r.details) ? r.details.map(__text) : undefined };
     }
     case 'panel_render': {
       const panel = __panels.get(p.id);
@@ -359,7 +403,10 @@ export function startPlugin(
           else events.onLog('error', `Ignored panel "${m.id}": it is not listed in the manifest`);
           return;
         case 'registerSetting':
-          if (m.key) events.onRegisterSetting(m.key, m.label, m.settingType, m.defaultValue);
+          if (m.setting && typeof m.setting === 'object') events.onRegisterSetting(m.setting);
+          return;
+        case 'registerCheck':
+          events.onRegisterCheck();
           return;
         case 'registerContribution': {
           const kind = m.kind as 'step' | 'command' | 'preview';

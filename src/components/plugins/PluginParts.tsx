@@ -1,19 +1,20 @@
 // Parts of the plugin views (sidebar, details tab): what a plugin adds and
 // may do, its settings and log, the review before installing from a folder,
 // and the icons plugin panels name.
-import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import {
   Puzzle, ShieldCheck, Globe, FileText, FileOutput, SquareTerminal, LayoutPanelLeft,
   Activity, Archive, BarChart3, Bell, Bookmark, Bot, Box, Bug, Calendar, Cloud, Code2, Cpu, Database, FileCode, Folder,
   GitBranch, Image, KeyRound, Link, List, Lock, Mail, Map as MapIcon, MessageSquare, Monitor, Package, Rocket, Search,
   Server, Settings, Shield, Star, Table, Tag, Terminal, Timer, Upload, Users, Wrench, Zap,
+  CircleCheck, CircleX, CircleAlert, TriangleAlert, Info, RefreshCw, Play, Pause, Download, ExternalLink, Clock,
+  HardDrive, Plus, Minus, X, Check, ChevronRight, Eye, EyeOff, Pencil, Sparkles, Gauge, Flame, Images, Scissors,
+  Inbox, Hash, CloudOff, Plug, Unplug, Megaphone, Palette, Layers, ListChecks, Settings2, ShieldAlert, Key,
+  LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban,
   type LucideIcon,
 } from 'lucide-react';
-import { usePluginStore, type PluginManifest } from '../../stores/pluginStore';
-import * as api from '../../lib/tauri-api';
+import { type PluginManifest } from '../../stores/pluginStore';
 import { contributionAbilities, declaredPermissions, PERMISSION_TEXT, type Permission } from '../../lib/pluginContributions';
-import { Switch } from '../layout/settings/PreferencesCards';
 import { STEP_ICONS } from '../workflows/fields';
 
 const PERMISSION_ICON: Record<Permission, typeof Globe> = {
@@ -30,10 +31,15 @@ const PANEL_ICONS: Record<string, LucideIcon> = {
   Folder, GitBranch, Globe, Image, KeyRound, LayoutPanelLeft, Link, List, Lock, Mail, Map: MapIcon, MessageSquare, Monitor,
   Package, Puzzle, Rocket, Search, Server, Settings, Shield, ShieldCheck, Star, Table, Tag, Terminal, Timer, Upload, Users,
   Wrench, Zap,
+  // For panels: states and actions.
+  CircleCheck, CircleX, CircleAlert, TriangleAlert, Info, RefreshCw, Play, Pause, Download, ExternalLink, Clock,
+  HardDrive, Plus, Minus, X, Check, ChevronRight, Eye, EyeOff, Pencil, Sparkles, Gauge, Flame, Images, Scissors,
+  Inbox, Hash, CloudOff, Plug, Unplug, Megaphone, Palette, Layers, ListChecks, Settings2, ShieldAlert, Key,
+  LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban,
 };
 export const PANEL_ICON_NAMES = Object.keys(PANEL_ICONS);
 
-export function PanelIcon({ name, size = 17, fallback = LayoutPanelLeft }: { name?: string; size?: number; fallback?: LucideIcon }) {
+export function PanelIcon({ name, size = 17, fallback = LayoutPanelLeft }: { name?: string; size?: number; fallback?: LucideIcon | (() => null) }) {
   const Icon = (name && PANEL_ICONS[name]) || fallback;
   return <Icon size={size} aria-hidden />;
 }
@@ -45,8 +51,27 @@ export function pluginIconName(m?: Partial<PluginManifest> | null): string | und
   return known(m.icon) ?? known(m.panels?.[0]?.icon) ?? known(m.contributes?.steps?.[0]?.icon);
 }
 
-/** A plugin's icon, in the app's quiet green tint (grey when off). */
-export function PluginTile({ icon, size = 32, muted = false }: { id?: string; icon?: string; size?: number; muted?: boolean }) {
+/** A plugin's own picture, if it is a small SVG or PNG data: address (nothing else is shown). */
+export function safeIcon(uri?: string | null): string | undefined {
+  if (!uri || uri.length > 100_000) return undefined;
+  return /^data:image\/(svg\+xml|png);base64,[A-Za-z0-9+/]+=*$/.test(uri) ? uri : undefined;
+}
+
+/** A plugin's icon: its own picture, or a named icon in the app's quiet green tint (grey when off). */
+export function PluginTile({ icon, image, size = 32, muted = false }: { id?: string; icon?: string; image?: string | null; size?: number; muted?: boolean }) {
+  const picture = safeIcon(image);
+  if (picture) {
+    return (
+      <img
+        src={picture}
+        alt=""
+        aria-hidden
+        draggable={false}
+        className={`shrink-0 rounded-lg object-contain ${muted ? 'grayscale opacity-60' : ''}`}
+        style={{ width: size, height: size }}
+      />
+    );
+  }
   return (
     <span
       aria-hidden
@@ -167,63 +192,6 @@ export function InstallReviewHost() {
   );
 }
 
-// ── Settings and log ──────────────────────────────────────────────────────
+// ── Settings ──────────────────────────────────────────────────────────────
 
-/** The settings a plugin registered, saved as the user types. */
-export function PluginSettingsForm({ pluginId, stacked = false }: { pluginId: string; stacked?: boolean }) {
-  const all = usePluginStore((s) => s.registeredSettings);
-  const settings = all.filter((s) => s.pluginId === pluginId);
-  const [values, setValues] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    let gone = false;
-    (async () => {
-      const map: Record<string, string> = {};
-      for (const s of settings) {
-        const v = await api.getSetting(`plugin:${pluginId}:${s.key}`).catch(() => null);
-        map[s.key] = v !== null ? v : String(s.default ?? '');
-      }
-      if (!gone) setValues(map);
-    })();
-    return () => {
-      gone = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [all, pluginId]);
-
-  const save = (key: string, value: string) => {
-    setValues((v) => ({ ...v, [key]: value }));
-    api.saveSetting(`plugin:${pluginId}:${key}`, value).catch((err) => console.error('Failed to save plugin setting:', err));
-  };
-
-  if (settings.length === 0) return <p className="text-[12px] text-text-muted m-0">This plugin has no settings.</p>;
-  return (
-    <div className={`grid gap-3 ${stacked ? '' : 'sm:grid-cols-2'}`}>
-      {settings.map((s) => {
-        const value = values[s.key] ?? '';
-        const id = `ps-${s.pluginId}-${s.key}`;
-        return s.type === 'boolean' ? (
-          <div key={s.key} className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-surface-1 border border-border">
-            <span className="text-[12px] font-semibold text-text-primary">{s.label}</span>
-            <Switch checked={value === 'true'} onChange={(on) => save(s.key, String(on))} label={s.label} />
-          </div>
-        ) : (
-          <div key={s.key} className="space-y-1">
-            <label htmlFor={id} className="block text-[12px] font-semibold text-text-secondary">
-              {s.label}
-            </label>
-            <input
-              id={id}
-              type={s.type === 'password' ? 'password' : s.type === 'number' ? 'number' : 'text'}
-              value={value}
-              onChange={(e) => save(s.key, e.target.value)}
-              className="w-full h-8 px-2.5 rounded-lg bg-surface-1 border border-border text-xs text-text-primary focus:outline-none focus:border-brand-500"
-            />
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-
+export { PluginSettingsForm } from './PluginSettingsForm';
