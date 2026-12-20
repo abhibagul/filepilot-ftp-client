@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tauri::State;
 use tokio::sync::Mutex;
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Deserialize, Clone)]
 pub struct SshCredentials {
     pub host: String,
     pub port: Option<u16>,
@@ -21,6 +21,20 @@ pub struct SshCredentials {
     pub options: Option<std::collections::HashMap<String, String>>,
     #[serde(default, alias = "profileId")]
     pub profile_id: Option<String>,
+}
+
+/// Never the password or option values (passphrases) in a log.
+impl std::fmt::Debug for SshCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshCredentials")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "…"))
+            .field("options", &self.options.as_ref().map(|o| o.keys().collect::<Vec<_>>()))
+            .field("profile_id", &self.profile_id)
+            .finish()
+    }
 }
 
 impl SshCredentials {

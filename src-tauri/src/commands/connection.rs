@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tauri::State;
 use tokio::sync::RwLock;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct ConnectRequest {
     pub protocol: Protocol,
     pub host: String,
@@ -16,6 +16,21 @@ pub struct ConnectRequest {
     #[serde(default)]
     pub options: std::collections::HashMap<String, String>,
     pub profile_id: Option<String>,
+}
+
+/// Never the password or option values (secret keys, passphrases) in a log.
+impl std::fmt::Debug for ConnectRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectRequest")
+            .field("protocol", &self.protocol)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "…"))
+            .field("options", &self.options.keys().collect::<Vec<_>>())
+            .field("profile_id", &self.profile_id)
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize)]
