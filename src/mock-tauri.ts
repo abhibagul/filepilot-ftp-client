@@ -37,6 +37,15 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
         return null;
       }
       if (cmd === 'get_plugin_secret') return mockSaved[`secret:${args?.pluginId}:${args?.key}`] || null;
+      // Plugins a test page hands in (window.__mockPlugins), and its fake web (window.__mockHttp).
+      const extra: { manifest: any; script: string; icon?: string; readme?: string; changelog?: string }[] = (window as any).__mockPlugins ?? [];
+      const given = extra.find((x) => x.manifest.id === args?.pluginId);
+      if (cmd === 'load_plugin_script' && given) return given.script;
+      if (cmd === 'plugin_page' && given) return { manifest: given.manifest, readme: given.readme, changelog: given.changelog, icon: given.icon };
+      if (cmd === 'web_request' && (window as any).__mockHttp) {
+        const r = await (window as any).__mockHttp(args.request.url, args.request);
+        return { headers: {}, ok: (r.status ?? 200) < 400, status: 200, body: '', ...r };
+      }
       if (cmd === 'load_plugin_script' && args?.pluginId === KIT_DEMO_ID) return KIT_DEMO_SCRIPT;
       if (cmd === 'plugin_page' && args?.pluginId === KIT_DEMO_ID) return { manifest: KIT_DEMO_MANIFEST, readme: KIT_DEMO_README, icon: KIT_DEMO_ICON };
       console.log("[Tauri Mock Invoke]", cmd, args);
@@ -90,6 +99,7 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
       if (cmd === 'list_plugins') {
         return [
           { enabled: true, manifest: KIT_DEMO_MANIFEST, icon: KIT_DEMO_ICON },
+          ...(((window as any).__mockPlugins ?? []) as { manifest: any; icon?: string }[]).map((x) => ({ enabled: true, manifest: x.manifest, icon: x.icon })),
           { enabled: true, manifest: JSON.parse(starterFiles('Word tools')['manifest.json']) },
           {
             enabled: true,

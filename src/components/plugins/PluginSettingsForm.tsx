@@ -37,7 +37,7 @@ function Hint({ s }: { s: RegisteredSetting }) {
   );
 }
 
-function Choices({ s, value, onChange, id }: { s: RegisteredSetting; value: string; onChange: (v: string) => void; id: string }) {
+function Choices({ s, value, onChange, id, savedRev }: { s: RegisteredSetting; value: string; onChange: (v: string) => void; id: string; savedRev: number }) {
   const [loaded, setLoaded] = useState<SettingChoice[] | null>(s.dynamicOptions ? null : (s.options ?? []));
   const [error, setError] = useState('');
   const [rev, setRev] = useState(0);
@@ -56,7 +56,8 @@ function Choices({ s, value, onChange, id }: { s: RegisteredSetting; value: stri
     return () => {
       gone = true;
     };
-  }, [s.pluginId, s.key, s.dynamicOptions, rev]);
+    // Again when another setting was saved: the list may depend on it (a token).
+  }, [s.pluginId, s.key, s.dynamicOptions, rev, savedRev]);
   const choices = loaded ?? [];
   // A saved value the list no longer has still shows (not silently another one).
   const list = value && !choices.some((c) => c.value === value) ? [{ value, label: value }, ...choices] : choices;
@@ -171,6 +172,8 @@ export function PluginSettingsForm({ pluginId, stacked = false }: { pluginId: st
   const hasCheck = usePluginStore((s) => s.registeredChecks.includes(pluginId));
   const settings = useMemo(() => all.filter((s) => s.pluginId === pluginId), [all, pluginId]);
   const [values, setValues] = useState<Record<string, string> | null>(null);
+  // Bumped when a setting other than a list was saved: plugin-filled lists load again.
+  const [savedRev, setSavedRev] = useState(0);
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   useEffect(() => {
@@ -205,7 +208,10 @@ export function PluginSettingsForm({ pluginId, stacked = false }: { pluginId: st
     const write = () => {
       delete pending.current[s.key];
       return writeSetting(pluginId, s.key, value, s.type)
-        .then(() => useSetupState.getState().check(pluginId, usePluginStore.getState().registeredSettings))
+        .then(() => {
+          if (s.type !== 'select') setSavedRev((r) => r + 1);
+          return useSetupState.getState().check(pluginId, usePluginStore.getState().registeredSettings);
+        })
         .catch((err) => console.error('Failed to save plugin setting:', err));
     };
     pending.current[s.key] = write;
@@ -267,7 +273,7 @@ export function PluginSettingsForm({ pluginId, stacked = false }: { pluginId: st
                   {s.type === 'password' ? (
                     <SecretInput id={id} value={value} placeholder={s.placeholder} onChange={(v) => save(s, v)} />
                   ) : s.type === 'select' ? (
-                    <Choices s={s} id={id} value={value} onChange={(v) => save(s, v)} />
+                    <Choices s={s} id={id} value={value} onChange={(v) => save(s, v)} savedRev={savedRev} />
                   ) : s.type === 'textarea' ? (
                     <textarea
                       id={id}
