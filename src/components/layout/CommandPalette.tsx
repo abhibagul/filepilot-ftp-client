@@ -9,7 +9,7 @@ import { openChanged } from '../file-browser/ChangedDialog';
 import { fileListCommand } from '../../lib/fileActions';
 import { useUndoStore } from '../../lib/undo';
 import { startTour } from './Tour';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useFileSystemStore, toolInFront } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useModalStore } from '../../stores/modalStore';
 import * as api from '../../lib/tauri-api';
@@ -606,10 +606,24 @@ export function CommandPalette() {
       });
   })();
 
-  const allCommands = [...openTabCommands, ...staticCommands, ...workflowCommands, ...pluginCommands, ...profileCommands, ...activeConnCommands];
+  // A plugin page, workflow or guide in front: no commands for "this folder"
+  // or the panes (they would act on the hidden ones of that tab).
+  const noFiles = toolInFront();
+  const FOLDER_COMMANDS = new Set([
+    'create-dir', 'create-file', 'select-pattern', 'invert-selection', 'find-changed', 'toggle-hidden',
+    'refresh', 'compare-toggle', 'sync-browse-toggle', 'search-files', 'fetch-url', 'focus-local', 'focus-remote',
+  ]);
+  const allCommands = [
+    ...openTabCommands,
+    ...staticCommands.filter((c) => !(noFiles && FOLDER_COMMANDS.has(c.id))),
+    ...workflowCommands,
+    ...pluginCommands,
+    ...profileCommands,
+    ...(noFiles ? [] : activeConnCommands),
+  ];
 
   // Resolve files list
-  const activeEntries = activePane === 'local' ? localEntries : remoteEntries;
+  const activeEntries = noFiles ? [] : activePane === 'local' ? localEntries : remoteEntries;
   const filesList: PaletteItem[] = (activeEntries || [])
     .filter((e) => e && e.name !== '..' && e.name !== '.')
     .map((e) => ({

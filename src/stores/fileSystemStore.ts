@@ -218,6 +218,25 @@ const nextSeq = (key: string) => {
 /** Workflows, plugin pages, guides, editors: not a place with files. */
 export const isToolTab = (t: FileSystemTab | undefined) => !!t && (t.type ?? 'file-browser') !== 'file-browser';
 
+/** Is a tool tab (plugin page, workflow, guide…) in front, rather than files? */
+export const toolInFront = (s: Pick<FileSystemState, 'tabs' | 'activeTabId'> = useFileSystemStore.getState()) =>
+  isToolTab(s.tabs.find((t) => t.id === s.activeTabId));
+
+/**
+ * About to show a folder of this computer (`'local'`) or a server: with a
+ * tool tab in front, bring a files tab forward — one showing that server,
+ * else the first files tab, else a new one.
+ */
+export function frontAnyFileTab(connectionId: string): void {
+  const fs = useFileSystemStore.getState();
+  if (!toolInFront(fs)) return;
+  const files = fs.tabs.filter((t) => !isToolTab(t));
+  const showing = connectionId === 'local' ? files.find((t) => !t.leftConnectionId) : files.find((t) => t.connectionId === connectionId);
+  const target = showing ?? (connectionId === 'local' ? files[0] : undefined);
+  if (target) fs.setActiveTabId(target.id);
+  else fs.addTab();
+}
+
 /**
  * A connection is about to be shown: when a tool tab (plugin page, workflow,
  * guide…) is in front, bring a files tab forward instead — the one already

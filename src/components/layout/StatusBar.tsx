@@ -1,6 +1,6 @@
 import { useTransferStore } from '../../stores/transferStore';
 import { useConnectionStore } from '../../stores/connectionStore';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useFileSystemStore, toolInFront } from '../../stores/fileSystemStore';
 import { formatBytes, formatSpeed } from '../../lib/formatters';
 import type { RemoteEntry } from '../../types/file';
 import { ExternalEditsIndicator } from './ExternalEditsIndicator';
@@ -35,11 +35,15 @@ export function StatusBar() {
   const activeTransfers = Array.from(transfers.values());
   const totalSpeed = activeTransfers.reduce((sum, t) => sum + t.speed_bps, 0);
 
+  // A plugin page, workflow or guide in front shows no folder to count.
+  const noFiles = useFileSystemStore((s) => toolInFront(s));
   const showRemote = activePane === 'remote' && !!activeConnection;
   // The focused pane; the left one when the right pane is not connected.
-  const folderInfo = showRemote
-    ? describeFolder(remoteEntries, selectedRemote)
-    : describeFolder(localEntries, selectedLocal);
+  const folderInfo = noFiles
+    ? ''
+    : showRemote
+      ? describeFolder(remoteEntries, selectedRemote)
+      : describeFolder(localEntries, selectedLocal);
 
   return (
     <div className="flex items-center justify-between gap-4 px-3 h-6 bg-surface-1 border-t border-border text-[11px] text-text-muted select-none">

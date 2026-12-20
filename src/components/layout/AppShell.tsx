@@ -15,7 +15,7 @@ import { useSecurityStore } from '../../stores/securityStore';
 import { SettingsModal } from './SettingsModal';
 import { ShortcutsModal } from './ShortcutsModal';
 import { SearchModal } from '../file-browser/SearchModal';
-import { useFileSystemStore, isToolTab, type FileSystemTab } from '../../stores/fileSystemStore';
+import { useFileSystemStore, isToolTab, toolInFront, type FileSystemTab } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import type { ConnectionProfile } from '../../types/connection';
 import { toggleDevtools } from '../../lib/tauri-api';
@@ -274,9 +274,14 @@ export function AppShell() {
 
       // F5 and Ctrl+R would reload the whole app in the web view: they
       // refresh the file list instead (a file list handles them itself).
+      // A plugin page, workflow or guide in front: file shortcuts have no
+      // folder to act on (only the hidden one of that tab). They still keep
+      // the web view's own meaning (print, find, reload) away.
+      const noFiles = toolInFront();
+
       if (e.key === 'F5' || (isCtrl && key === 'r')) {
         e.preventDefault();
-        if (!e.defaultPrevented && !isTypingTarget(e.target)) refreshActive();
+        if (!noFiles && !isTypingTarget(e.target)) refreshActive();
         return;
       }
 
@@ -288,6 +293,7 @@ export function AppShell() {
         setCommandPaletteOpen(true);
       } else if (isCtrl && e.altKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
+        if (noFiles) return;
         if (activePane === 'local') {
           setShowLocalPreview(!showLocalPreview);
         } else {
@@ -295,10 +301,10 @@ export function AppShell() {
         }
       } else if (isCtrl && !e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
-        setFilePaletteOpen(true);
+        if (!noFiles) setFilePaletteOpen(true);
       } else if (isCtrl && key === 'n' && e.shiftKey) {
         e.preventDefault();
-        fileListCommand(activePane, 'new-folder');
+        if (!noFiles) fileListCommand(activePane, 'new-folder');
       } else if (isCtrl && key === 'n') {
         e.preventDefault();
         setEditingProfile(null);
@@ -308,7 +314,7 @@ export function AppShell() {
         setShowSettingsModal(true);
       } else if (isCtrl && key === 'f') {
         e.preventDefault();
-        setSearchOpen(true);
+        if (!noFiles) setSearchOpen(true);
       } else if (isCtrl && !e.shiftKey && !e.altKey && (e.key === '1' || e.key === '2')) {
         // Left / right file list (when the tab shows files).
         e.preventDefault();

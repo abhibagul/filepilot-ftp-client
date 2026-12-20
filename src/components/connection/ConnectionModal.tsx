@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { frontFileTab } from '../../stores/fileSystemStore';
 import { X, Loader2, AlertCircle, Server, Cloud, CheckCircle2, LogIn, KeyRound, Terminal, ShieldCheck, Globe, Lock, Star, ChevronDown, ChevronRight } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { parseServerUrl, type ServerUrl } from '../../lib/serverUrl';
@@ -582,6 +583,8 @@ export function ConnectionModal({ onClose, editProfile = null, fromUrl = null }:
       return;
     }
     const request = buildRequest();
+    // Never into a plugin page or other tool tab: a files tab comes forward.
+    frontFileTab();
     try {
       await connect(request);
     } catch {

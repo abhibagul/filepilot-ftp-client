@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useFileSystemStore, joinPath, getParentPath } from '../../stores/fileSystemStore';
+import { useFileSystemStore, joinPath, getParentPath, toolInFront } from '../../stores/fileSystemStore';
 import type { RemoteEntry } from '../../types/file';
 import { useConnectionStore } from '../../stores/connectionStore';
 import * as api from '../../lib/tauri-api';
@@ -49,6 +49,8 @@ export function TerminalPanel() {
 
   /** The active pane: the left one may be the local disk or a server. */
   const pane = (): PaneContext => {
+    // A plugin page, workflow or guide in front: its folder is not shown.
+    if (toolInFront()) throw new Error('open a files tab first: the console works in the folder it shows');
     if (activePane === 'local') {
       return {
         connId: leftConnectionId || 'local',
@@ -500,6 +502,7 @@ export function TerminalPanel() {
 
     // Autocomplete file/folder names in active directory
     const partial = tokens.slice(1).join(' ');
+    if (toolInFront()) return;
     const entries = pane().entries;
     
     const matches = entries

@@ -7,7 +7,7 @@ import { usePluginStore } from '../../stores/pluginStore';
 import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
 import { activeSelection, runCommandOnFiles } from '../../lib/pluginCommands';
 import { ContextMenu, type MenuItem } from './sidebar/ContextMenu';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useFileSystemStore, toolInFront } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useToastStore } from '../../stores/toastStore';
 import * as api from '../../lib/tauri-api';
@@ -39,6 +39,9 @@ export function Toolbar() {
   } = useFileSystemStore();
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
+  // A plugin page, workflow or guide in front: the file buttons have no
+  // folder to act on (it would be the hidden one of that tab).
+  const noFiles = useFileSystemStore((s) => toolInFront(s));
   const disconnect = useConnectionStore((s) => s.disconnect);
   const leftConnectionId = useFileSystemStore((s) => s.leftConnectionId);
   const { confirm, prompt } = useModalStore();
@@ -109,9 +112,10 @@ export function Toolbar() {
         icon={RefreshCw}
         label="Refresh"
         onClick={handleRefresh}
+        disabled={noFiles}
       />
-      <ToolbarButton icon={Search} label="Search Files" secondary onClick={() => setSearchOpen(true)} />
-      <ToolbarButton icon={Globe} label="Fetch URL" secondary onClick={handleFetchUrl} />
+      <ToolbarButton icon={Search} label="Search Files" secondary onClick={() => setSearchOpen(true)} disabled={noFiles} />
+      <ToolbarButton icon={Globe} label="Fetch URL" secondary onClick={handleFetchUrl} disabled={noFiles} />
 
       <ToolbarButton
         icon={Terminal}
@@ -135,12 +139,14 @@ export function Toolbar() {
         label="Compare Folders" secondary
         active={compareActive}
         onClick={toggleCompareActive}
+        disabled={noFiles}
       />
       <ToolbarButton
         icon={Link2}
         label="Synchronized Browsing" secondary
         active={synchronizedBrowsing}
         onClick={toggleSynchronizedBrowsing}
+        disabled={noFiles}
       />
 
       <div className="w-px h-4 bg-border mx-1" />
@@ -149,13 +155,13 @@ export function Toolbar() {
         icon={Upload}
         label="Upload"
         onClick={() => queueTransfer(true)}
-        disabled={!activeConnection || selectedLocalPaths.size === 0}
+        disabled={noFiles || !activeConnection || selectedLocalPaths.size === 0}
       />
       <ToolbarButton
         icon={Download}
         label="Download"
         onClick={() => queueTransfer(false)}
-        disabled={!activeConnection || selectedRemotePaths.size === 0}
+        disabled={noFiles || !activeConnection || selectedRemotePaths.size === 0}
       />
 
       <div className="w-px h-4 bg-border mx-1" />
@@ -164,22 +170,22 @@ export function Toolbar() {
         icon={FolderPlus}
         label="New Folder"
         onClick={handleNewFolder}
-        disabled={!activeConnection && activePane === 'remote'}
+        disabled={noFiles || (!activeConnection && activePane === 'remote')}
       />
       <ToolbarButton
         icon={Trash2}
         label="Delete"
         variant="danger"
         onClick={handleDelete}
-        disabled={activePane === 'local' ? selectedLocalPaths.size === 0 : selectedRemotePaths.size === 0}
+        disabled={noFiles || (activePane === 'local' ? selectedLocalPaths.size === 0 : selectedRemotePaths.size === 0)}
       />
 
-      <PluginCommandsMenu />
+      {!noFiles && <PluginCommandsMenu />}
 
       <div className="flex-1" />
 
-      {/* Connection indicator */}
-      {activeConnection && (
+      {/* Connection indicator: of the files tab in front. */}
+      {activeConnection && !noFiles && (
         <div
           className="flex items-center gap-2.5 px-3 py-1 rounded-full bg-surface-2 border border-brand-500 shadow-[0_0_8px_rgba(0,184,87,0.25)] animate-fade-in min-w-0 select-none"
           title={`${activeConnection.protocol}://${activeConnection.host}`}

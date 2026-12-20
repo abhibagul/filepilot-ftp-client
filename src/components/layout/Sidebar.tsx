@@ -21,7 +21,7 @@ import { useConnectionStore } from '../../stores/connectionStore';
 import { useWindowFrame } from './TitleBar';
 import { useThemeStore } from '../../stores/themeStore';
 import type { PinnedItem } from '../../stores/bookmarkStore';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { frontAnyFileTab, useFileSystemStore } from '../../stores/fileSystemStore';
 import { useSecurityStore } from '../../stores/securityStore';
 import type { ConnectionProfile } from '../../types/connection';
 import { exportEncryptedProfiles, importEncryptedProfiles } from '../../lib/tauri-api';
@@ -201,6 +201,8 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
 
   /** Show a folder of this computer in the left pane. */
   const openLocal = async (path: string) => {
+    // Never in a plugin page or other tool tab: a files tab comes forward.
+    frontAnyFileTab('local');
     const fs = useFileSystemStore.getState();
     setActivePane('local');
     if (fs.leftConnectionId) await fs.setLeftConnectionId(null);
@@ -216,8 +218,13 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
       return;
     }
     if (activeConnection && (activeConnection.connection_id === pin.connectionId || activeConnection.host === pin.host)) {
+      const conn = activeConnection.connection_id;
+      frontAnyFileTab(conn);
+      const fs = useFileSystemStore.getState();
+      // A new files tab: show the server in it.
+      if (fs.tabs.find((t) => t.id === fs.activeTabId)?.connectionId !== conn) fs.updateTabConnection(conn, activeConnection.host);
       setActivePane('remote');
-      navigateRemote(activeConnection.connection_id, pin.path);
+      navigateRemote(conn, pin.path);
       return;
     }
     const profile = profiles.find((p) => p.id === pin.connectionId) || profiles.find((p) => p.host === pin.host);

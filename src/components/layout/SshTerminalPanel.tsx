@@ -4,7 +4,7 @@ import { Terminal } from 'xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import { SearchAddon } from 'xterm-addon-search';
 import { useConnectionStore } from '../../stores/connectionStore';
-import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useFileSystemStore, toolInFront } from '../../stores/fileSystemStore';
 import { invoke } from '@tauri-apps/api/core';
 import { 
   Globe, 
@@ -796,7 +796,10 @@ export function SshTerminalPanel() {
       newDir = newDir.replace(/\/+/g, '/').replace(/(?!^\/)\/$/, '');
       updateTabDirectory(tab.id, newDir);
 
-      if (autoFollow && activeConnection) {
+      // Follow in the files tab in front, only when it shows this server.
+      const fs = useFileSystemStore.getState();
+      const front = fs.tabs.find((t) => t.id === fs.activeTabId);
+      if (autoFollow && activeConnection && !toolInFront(fs) && front?.connectionId === activeConnection.connection_id) {
         const sftpTarget = translateSshToSftp(newDir, tab.user, tab.homeDir, tab.sftpHomeDir);
         lastSyncPathRef.current = sftpTarget;
         useFileSystemStore.getState().navigateRemote(activeConnection.connection_id, sftpTarget).catch(() => {});
