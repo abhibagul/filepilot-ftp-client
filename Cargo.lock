@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "filepilot"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "filepilot-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1826,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "filepilot-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aes",
  "aes-gcm",
