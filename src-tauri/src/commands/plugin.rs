@@ -546,11 +546,30 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Download at most `limit` bytes from an https URL.
+/// Where catalogues and plugins may come from: https, and in development
+/// builds (npm run tauri dev) also this computer over http, to try a
+/// catalogue before publishing it. Released builds take https only.
+fn allowed_source(url: &reqwest::Url) -> bool {
+    match url.scheme() {
+        "https" => true,
+        "http" => cfg!(debug_assertions) && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        _ => false,
+    }
+}
+
+fn allowed_source_text(url: &str) -> bool {
+    reqwest::Url::parse(url).map(|u| allowed_source(&u)).unwrap_or(false)
+}
+
+/// Download at most `limit` bytes from an https URL (or this computer, in development builds).
 async fn download_limited(url: &str, limit: usize) -> Result<Vec<u8>, String> {
     let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid URL {}: {}", url, e))?;
-    if parsed.scheme() != "https" {
-        return Err("Only https:// downloads are allowed".to_string());
+    if !allowed_source(&parsed) {
+        return Err(if cfg!(debug_assertions) {
+            "Only https:// downloads are allowed (and http://localhost in development builds)".to_string()
+        } else {
+            "Only https:// downloads are allowed".to_string()
+        });
     }
     let mut response = http_client()?
         .get(parsed)
@@ -605,7 +624,7 @@ pub async fn fetch_plugin_registry(state: State<'_, AppState>) -> Result<Value, 
             let s = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("");
             !s("id").is_empty()
                 && !s("name").is_empty()
-                && s("download").starts_with("https://")
+                && allowed_source_text(s("download"))
                 && s("sha256").len() == 64
                 && s("sha256").chars().all(|c| c.is_ascii_hexdigit())
         })
@@ -855,6 +874,17 @@ pub async fn preview_catalog_plugin(url: String, sha256: String, plugin_id: Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugins_come_from_https_or_this_computer_while_developing() {
+        assert!(allowed_source_text("https://github.com/a/b/releases/download/x/p.zip"));
+        assert!(!allowed_source_text("http://example.com/p.zip"));
+        assert!(!allowed_source_text("file:///C:/p.zip"));
+        assert!(!allowed_source_text("http://localhost.example.com/p.zip"));
+        // Tests are development builds: this computer is allowed; released builds refuse it.
+        assert_eq!(allowed_source_text("http://localhost:8787/registry.json"), cfg!(debug_assertions));
+        assert_eq!(allowed_source_text("http://127.0.0.1:8787/p.zip"), cfg!(debug_assertions));
+    }
 
     #[test]
     fn plugin_icons_are_checked() {
