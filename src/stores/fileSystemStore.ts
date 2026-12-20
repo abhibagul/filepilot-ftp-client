@@ -104,7 +104,7 @@ interface FileSystemState {
   /** A new empty file at `path` (never over an existing one), then the place is refreshed. */
   createFileAt: (connectionId: string, path: string) => Promise<void>;
   /** Delete the selection, to the bin when it is on, unless `permanent`. */
-  deleteSelected: (connectionId: string, permanent?: boolean) => Promise<void>;
+  deleteSelected: (connectionId: string, permanent?: boolean, targets?: { path: string; isDir: boolean }[]) => Promise<void>;
   renameEntry: (connectionId: string, oldPath: string, newPath: string) => Promise<void>;
   toggleCompareActive: () => void;
   toggleSynchronizedBrowsing: () => void;
@@ -900,17 +900,21 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     await get().refreshPlace(connectionId);
   },
 
-  deleteSelected: async (connectionId, permanent = false) => {
-    const isLeft = connectionId === 'local' || connectionId === get().leftConnectionId;
-    const selectedPaths = isLeft ? get().selectedLocalPaths : get().selectedRemotePaths;
-    const entries = isLeft ? get().localEntries : get().remoteEntries;
+  deleteSelected: async (connectionId, permanent = false, chosen) => {
+    // What was asked about (`chosen`), else the selection of the pane showing it now.
+    let targets = chosen;
+    if (!targets) {
+      const isLeft = connectionId === 'local' || connectionId === get().leftConnectionId;
+      const selectedPaths = isLeft ? get().selectedLocalPaths : get().selectedRemotePaths;
+      const entries = isLeft ? get().localEntries : get().remoteEntries;
+      targets = Array.from(selectedPaths)
+        .map((path) => entries.find((e) => e.path === path))
+        .filter((e): e is NonNullable<typeof e> => !!e)
+        .map((e) => ({ path: e.path, isDir: e.entry_type === 'directory' }));
+    }
 
     // To the bin (or the Recycle Bin) when that is switched on; see lib/safeDelete.
     const { deleteSafely, announceDelete } = await import('../lib/safeDelete');
-    const targets = Array.from(selectedPaths)
-      .map((path) => entries.find((e) => e.path === path))
-      .filter((e): e is NonNullable<typeof e> => !!e)
-      .map((e) => ({ path: e.path, isDir: e.entry_type === 'directory' }));
     const result = await deleteSafely(connectionId, targets, permanent);
     const failures = result.failures;
     const refresh = () => get().refreshPlace(connectionId);

@@ -22,7 +22,20 @@ export function paneConnectionId(pane: Pane): string {
 const basename = (path: string) => path.split(/[/\\]/).pop() || path;
 
 /** Delete the selected items of a pane, after asking. */
+/** A delete is being asked about or done: the Delete key held down waits for it. */
+let deleting = false;
+
 export async function deleteSelection(pane: Pane): Promise<void> {
+  if (deleting) return;
+  deleting = true;
+  try {
+    await askAndDelete(pane);
+  } finally {
+    deleting = false;
+  }
+}
+
+async function askAndDelete(pane: Pane): Promise<void> {
   const fs = useFileSystemStore.getState();
   const paths = pane === 'local' ? fs.selectedLocalPaths : fs.selectedRemotePaths;
   const connId = paneConnectionId(pane);
@@ -30,7 +43,10 @@ export async function deleteSelection(pane: Pane): Promise<void> {
 
   const warning = productionWarning(connId);
   const entries = pane === 'local' ? fs.localEntries : fs.remoteEntries;
-  const targets = Array.from(paths).map((p) => ({ path: p, isDir: entries.find((e) => e.path === p)?.entry_type === 'directory' }));
+  const targets = Array.from(paths)
+    .filter((p) => p !== 'PARENT_DIR')
+    .map((p) => ({ path: p, isDir: entries.find((e) => e.path === p)?.entry_type === 'directory' }));
+  if (targets.length === 0) return;
   // What will happen: to the bin, to the Recycle Bin, or erased (Settings → Safety).
   const q = deleteQuestion(connId, targets, !!warning);
   // Folders or many items: say how much that is (counted on the server).
@@ -41,7 +57,8 @@ export async function deleteSelection(pane: Pane): Promise<void> {
     .confirmWithCheckbox(q.title, `${q.message}${scope ? `\n\n${scope}` : ''}${warning}`, { danger: q.danger, confirmLabel: q.confirmLabel, checkbox: q.permanent });
   if (!ok) return;
   try {
-    await fs.deleteSelected(connId, checked);
+    // Exactly what the question named, whatever is selected by now.
+    await fs.deleteSelected(connId, checked, targets);
   } catch (err) {
     useToastStore.getState().addToast(err instanceof Error ? err.message : 'Delete failed: ' + err, 'error', 10000);
   }
