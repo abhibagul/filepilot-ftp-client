@@ -38,6 +38,8 @@ vault.db-wal
 
 # Keys / Secrets
 *.pem
+# Throwaway keys the key-file tests read (see core/src/keyfile/testdata/README.md).
+!core/src/keyfile/testdata/*.pem
 *.key
 *.backup
 *.bak
