@@ -36,6 +36,7 @@ export function ToastContainer() {
       {toasts.map((toast) => (
         <div
           key={toast.id}
+          data-exit="toast"
           className={`flex items-start gap-3 p-3.5 bg-surface-2 rounded shadow-2xl text-left pointer-events-auto animate-slide-in-right ${getBorderColor(
             toast.type
           )}`}

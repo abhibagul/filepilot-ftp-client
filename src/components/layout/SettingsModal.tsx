@@ -495,10 +495,11 @@ export function SettingsModal({ onClose, initialTab }: SettingsModalProps) {
 
           {/* Body Content */}
           <div
+            key={activeTab}
             id="settings-panel"
             role="tabpanel"
             aria-labelledby={`settings-tab-${activeTab}`}
-            className="flex-1 overflow-y-auto px-6 py-5 space-y-4"
+            className="flex-1 overflow-y-auto px-6 py-5 space-y-4 animate-fade-in"
           >
             <div role="status" aria-live="polite" className="space-y-2 empty:hidden">
               {loading && (

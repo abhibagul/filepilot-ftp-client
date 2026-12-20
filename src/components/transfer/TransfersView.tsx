@@ -289,7 +289,10 @@ function Row({ item }: { item: TransferItem }) {
               </span>
             </div>
             <div className="h-1.5 rounded-full bg-surface-3 overflow-hidden">
-              <div className={`h-full rounded-full transition-[width] duration-300 ${t.status === 'paused' ? 'bg-text-muted' : 'bg-brand-500'}`} style={{ width: `${Math.max(2, percent)}%` }} />
+              <div
+                className={`h-full rounded-full transition-[width] duration-300 ${t.status === 'paused' ? 'bg-text-muted' : 'bg-brand-500'} ${t.status === 'inprogress' ? 'fp-progress-live' : ''}`}
+                style={{ width: `${Math.max(2, percent)}%` }}
+              />
             </div>
           </>
         )}

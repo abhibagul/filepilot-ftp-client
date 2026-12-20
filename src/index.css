@@ -487,9 +487,82 @@ body {
   animation: fp-fade var(--dur-2) ease-out both;
 }
 
+/* Side panels slide in where they open; tabs rise into the strip. (They
+   fold away again through lib/motion's data-exit.) The separate translate
+   property leaves the transform these use for dragging alone. */
+.fp-expand-x {
+  animation: fp-panel-in var(--dur-3) var(--ease-out) both;
+}
+.fp-panel-up {
+  animation: fp-panel-up var(--dur-3) var(--ease-out) both;
+}
+@keyframes fp-panel-up {
+  from { opacity: 0; translate: 0 10px; }
+}
+.fp-tab {
+  animation: fp-tab-in var(--dur-2) var(--ease-out) both;
+}
+@keyframes fp-panel-in {
+  from { opacity: 0; translate: -10px 0; }
+}
+@keyframes fp-tab-in {
+  from { opacity: 0; translate: 0 6px; }
+}
+
+/* A folder opened: its rows cascade in, the first ones a beat apart. */
+[data-entering] .fp-row {
+  animation: fp-row-in 260ms var(--ease-out) both;
+  animation-delay: calc(min(var(--i, 0), 16) * 14ms);
+}
+@keyframes fp-row-in {
+  from { opacity: 0; translate: 0 6px; }
+}
+
+/* Loading: rows of soft placeholders with a passing sheen. */
+.fp-skeleton {
+  background: linear-gradient(90deg, var(--color-surface-2) 0%, var(--color-surface-hover) 40%, var(--color-surface-2) 80%);
+  background-size: 250% 100%;
+  animation: fp-shimmer 1.4s ease-in-out infinite;
+  border-radius: 4px;
+}
+@keyframes fp-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -150% 0; }
+}
+
+/* A running progress bar carries a light that travels along it. */
+.fp-progress-live {
+  position: relative;
+  overflow: hidden;
+}
+.fp-progress-live::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  translate: -100% 0;
+  animation: fp-sheen 1.6s ease-in-out infinite;
+}
+@keyframes fp-sheen {
+  to { translate: 100% 0; }
+}
+
+/* Pressing a button gives a little. */
+:where(button, [role='button'], [role='tab']):not(:disabled):active {
+  scale: 0.97;
+}
+@media (prefers-reduced-motion: reduce) {
+  :where(button, [role='button'], [role='tab']):active {
+    scale: none;
+  }
+}
+:root.reduce-motion :where(button, [role='button'], [role='tab']):active {
+  scale: none;
+}
+
 /* Controls answer the pointer: colours ease instead of jumping. */
 :where(button, a, [role='tab'], [role='menuitem'], [role='option'], input, select, textarea) {
-  transition-property: color, background-color, border-color, box-shadow, opacity;
+  transition-property: color, background-color, border-color, box-shadow, opacity, scale;
   transition-duration: var(--dur-1);
   transition-timing-function: ease-out;
 }

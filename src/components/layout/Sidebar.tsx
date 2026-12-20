@@ -8,7 +8,6 @@ import {
   Moon,
   Sun,
   Keyboard,
-  ChevronDown,
   ChevronRight,
   Shield,
   CloudLightning,
@@ -385,10 +384,11 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
       {open && (
         <aside
           id="sidebar-panel"
+          data-exit="collapse-x"
           aria-label={current.label}
           data-region="Sidebar panel"
           style={{ width }}
-          className="relative flex flex-col shrink-0 bg-surface-1 border-r border-border min-h-0"
+          className="relative flex flex-col shrink-0 bg-surface-1 border-r border-border min-h-0 fp-expand-x"
         >
           {/* The resize handle on the right edge (arrow keys work too). */}
           <div
@@ -496,7 +496,7 @@ function VaultConnections({
                   <span className="font-bold text-[11px] uppercase tracking-wider truncate">{v.name}</span>
                   <span className="text-[11px] bg-brand-500/10 text-brand-500 px-1.5 py-0.5 rounded-full shrink-0 font-bold">{items.length}</span>
                 </div>
-                {isExpanded ? <ChevronDown size={11} className="shrink-0" /> : <ChevronRight size={11} className="shrink-0" />}
+                <ChevronRight size={11} className={`shrink-0 transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`} />
               </button>
               {isExpanded && (
                 <div className="pl-2.5 space-y-0.5">

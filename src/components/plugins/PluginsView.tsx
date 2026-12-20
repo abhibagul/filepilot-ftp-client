@@ -8,7 +8,6 @@ import {
   AlertTriangle,
   BadgeCheck,
   BookOpen,
-  ChevronDown,
   ChevronRight,
   CircleArrowUp,
   Code2,
@@ -104,7 +103,7 @@ function Group({ title, count, open, onToggle, children }: { title: string; coun
         aria-expanded={open}
         className="flex items-center gap-1 w-full px-1 py-1 text-[11px] font-bold uppercase tracking-wider text-text-secondary hover:text-text-primary bg-transparent border-none cursor-pointer"
       >
-        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        <ChevronRight size={12} className={`transition-transform duration-200 ${open ? 'rotate-90' : ''}`} />
         <span className="flex-1 text-left">{title}</span>
         <span className="text-[10px] font-semibold text-text-muted">{count}</span>
       </button>

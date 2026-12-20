@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { frontFileTab } from '../../stores/fileSystemStore';
-import { X, Loader2, AlertCircle, Server, Cloud, CheckCircle2, LogIn, KeyRound, Terminal, ShieldCheck, Globe, Lock, Star, ChevronDown, ChevronRight } from 'lucide-react';
+import { X, Loader2, AlertCircle, Server, Cloud, CheckCircle2, LogIn, KeyRound, Terminal, ShieldCheck, Globe, Lock, Star, ChevronRight } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { parseServerUrl, type ServerUrl } from '../../lib/serverUrl';
 import { Select, type SelectOption } from '../ui/Select';
@@ -1310,7 +1310,7 @@ export function ConnectionModal({ onClose, editProfile = null, fromUrl = null }:
                   aria-expanded={moreOpen}
                   className="w-full flex items-center gap-2 py-2 text-left bg-transparent border-none cursor-pointer group"
                 >
-                  {moreOpen ? <ChevronDown size={15} className="text-text-muted" /> : <ChevronRight size={15} className="text-text-muted" />}
+                  <ChevronRight size={15} className={`text-text-muted transition-transform duration-200 ${moreOpen ? 'rotate-90' : ''}`} />
                   <span className="text-sm font-bold text-text-primary group-hover:text-brand-500">More settings</span>
                   <span className="text-[11px] text-text-muted truncate">
                     {moreOpen ? '' : 'Favourite, group, colour, production, notes' + (isDrive ? '' : ', start folders, website')}

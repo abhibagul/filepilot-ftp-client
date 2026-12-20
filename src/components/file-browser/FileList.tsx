@@ -1,8 +1,8 @@
 import { useRef, useState, useEffect, useMemo } from 'react';
-import { settle } from '../../lib/motion';
+import { motionAllowed } from '../../lib/motion';
 import { useShallow } from 'zustand/react/shallow';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Loader2, FolderOpen, FolderPlus, FilePlus, RefreshCw, Info, Eye, ListChecks, ListX, ArrowLeftRight, SquareTerminal, History, ClipboardPaste } from 'lucide-react';
+import { FolderOpen, FolderPlus, FilePlus, RefreshCw, Info, Eye, ListChecks, ListX, ArrowLeftRight, SquareTerminal, History, ClipboardPaste } from 'lucide-react';
 import type { RemoteEntry } from '../../types/file';
 import { FileRow } from './FileRow';
 import { BatchRenameModal } from './BatchRenameModal';
@@ -91,8 +91,14 @@ export function FileList({
   /** After going up a folder: put the cursor on the folder we came from. */
   const cursorOnName = useRef<string | null>(null);
   const currentPath = pane === 'local' ? localPath : remotePath;
-  // A folder opened: its list fades in (not on a refresh of the same folder).
-  useEffect(() => settle(parentRef.current, 0.25, 140), [currentPath]);
+  // A folder opened: its rows cascade in (not on a refresh of the same folder).
+  useEffect(() => {
+    const el = parentRef.current;
+    if (!el || !motionAllowed()) return;
+    el.setAttribute('data-entering', '');
+    const t = window.setTimeout(() => el.removeAttribute('data-entering'), 800);
+    return () => window.clearTimeout(t);
+  }, [currentPath]);
   const paneLabel = pane === 'local' ? (leftConnectionId ? 'Left' : 'This computer') : 'Server';
 
   const handlePaneContextMenu = (e: React.MouseEvent) => {
@@ -768,12 +774,17 @@ export function FileList({
   }, [listShown]);
 
   if (loading) {
+    // Placeholder rows where the list will be: the page keeps its shape.
     return (
-      <div className="flex items-center justify-center h-full">
-        <div className="flex flex-col items-center gap-2 text-text-muted">
-          <Loader2 size={24} className="animate-spin text-brand-500" />
-          <span className="text-xs">Loading…</span>
-        </div>
+      <div role="status" aria-label="Loading the folder" className="h-full overflow-hidden px-3 pt-2">
+        {[62, 48, 71, 39, 55, 66, 44, 58, 35, 50].map((w, i) => (
+          <div key={i} className="flex items-center gap-3 h-8" style={{ opacity: 1 - i * 0.08 }}>
+            <span className="fp-skeleton w-4 h-4 shrink-0" />
+            <span className="fp-skeleton h-2.5" style={{ width: `${w}%` }} />
+            <span className="fp-skeleton h-2.5 w-12 ml-auto" />
+            <span className="fp-skeleton h-2.5 w-24" />
+          </div>
+        ))}
       </div>
     );
   }
@@ -868,8 +879,8 @@ export function FileList({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
       onContextMenu={handlePaneContextMenu}
-      className={`flex-1 overflow-auto transition-colors duration-150 relative ${
-        isDragOver ? 'bg-brand-500/10' : ''
+      className={`flex-1 overflow-auto transition-[background-color,box-shadow] duration-200 relative ${
+        isDragOver ? 'bg-brand-500/10 shadow-[inset_0_0_0_2px_var(--color-brand-500)]' : ''
       }`}
     >
       {/* Column headers */}
@@ -941,6 +952,7 @@ export function FileList({
           return (
             <div
               key={entry.path}
+              className="fp-row"
               style={{
                 position: 'absolute',
                 top: 0,
@@ -948,6 +960,7 @@ export function FileList({
                 width: '100%',
                 height: `${virtualRow.size}px`,
                 transform: `translateY(${virtualRow.start}px)`,
+                ['--i' as string]: virtualRow.index,
               }}
             >
               <FileRow

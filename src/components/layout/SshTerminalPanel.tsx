@@ -1959,6 +1959,7 @@ export function SshTerminalPanel() {
             e.preventDefault();
             handleApplySettings();
           }}
+          data-exit="collapse-y"
           className="bg-surface-1 border-b border-border px-3 py-2.5 shrink-0 flex items-end gap-3 flex-wrap animate-slide-down select-none"
         >
             <label className="flex flex-col gap-1">

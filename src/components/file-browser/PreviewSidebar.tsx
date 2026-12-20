@@ -121,7 +121,7 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
   };
 
   return (
-    <div className="w-64 border-l border-border bg-surface-1 flex flex-col h-full overflow-hidden select-text text-xs text-left">
+    <div data-exit="collapse-x" className="fp-expand-x w-64 border-l border-border bg-surface-1 flex flex-col h-full overflow-hidden select-text text-xs text-left">
       <div className="flex items-center justify-between h-9 px-3 border-b border-border shrink-0">
         <h2 className="m-0 text-[12px] font-semibold text-text-primary flex items-center gap-1.5">
           <Eye size={13} className="text-text-muted" aria-hidden />

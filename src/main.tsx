@@ -1,4 +1,5 @@
 import React from 'react';
+import { installExitAnimations } from './lib/motion';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import ReactDOM from 'react-dom/client';
 import './fonts';
@@ -13,6 +14,8 @@ import { installKeyboardNav } from './lib/keyboardNav';
 import { initA11yPrefs } from './lib/a11yPrefs';
 
 installErrorLogging();
+// Dialogs, menus and panels leave gently (not with Reduce motion).
+installExitAnimations();
 installNotifications();
 installFocusTrap();
 installKeyboardNav();

@@ -4,7 +4,6 @@ import {
   FolderOutput,
   Folder,
   FolderOpen,
-  ChevronDown,
   ChevronRight,
   Search,
   Star,
@@ -388,7 +387,7 @@ export function SavedConnections({ onConnect, onPinClick, onImportBackup, onExpo
           highlighted ? 'border-brand-500 bg-brand-500/10 text-brand-400' : 'border-transparent text-text-secondary hover:bg-surface-hover'
         }`}
       >
-        {isCollapsed ? <ChevronRight size={11} className="shrink-0" /> : <ChevronDown size={11} className="shrink-0" />}
+        <ChevronRight size={11} className={`shrink-0 transition-transform duration-200 ${isCollapsed ? '' : 'rotate-90'}`} />
         {opts.icon}
         <span className="truncate">{label}</span>
         <span className="ml-auto text-text-muted font-normal">{count}</span>

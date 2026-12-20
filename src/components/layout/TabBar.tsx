@@ -548,6 +548,7 @@ export const TabBar: React.FC = () => {
           return (
             <div
               key={tab.id}
+              data-exit="collapse-x"
               ref={(el) => {
                 tabRefs.current[index] = el;
               }}
@@ -578,7 +579,7 @@ export const TabBar: React.FC = () => {
                 zIndex: dragging ? 20 : isFront ? 10 : undefined,
                 ...(isFront && !dragging ? ({ '--tab-bg': page.bg, background: page.bg } as React.CSSProperties) : {}),
               }}
-              className={`@container group relative flex items-center h-[33px] shrink basis-[190px] ${isFront ? 'min-w-[140px]' : 'min-w-[46px]'} max-w-[220px] rounded-t-[10px] text-xs cursor-default ${
+              className={`fp-tab @container group relative flex items-center h-[33px] shrink basis-[190px] ${isFront ? 'min-w-[140px]' : 'min-w-[46px]'} max-w-[220px] rounded-t-[10px] text-xs cursor-default ${
                 isFront
                   ? `font-semibold text-text-primary ${page.apart ? 'border border-border' : ''}`
                   : 'text-text-secondary hover:bg-surface-1/45 hover:text-text-primary'

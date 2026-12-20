@@ -10,7 +10,6 @@ import { TERMINAL_HERE_EVENT } from '../../lib/terminalHere';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   ChevronUp,
-  ChevronDown,
   Maximize2,
   Minimize2,
   MoreHorizontal,
@@ -319,13 +318,13 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
           onClick={() => setExpanded(!expanded)}
           className="w-7 h-7 rounded-md flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-hover border-none bg-transparent cursor-pointer"
         >
-          {expanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+          <ChevronUp size={14} className={`transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`} />
         </button>
         </div>
       </div>
 
       {expanded && (
-        <div ref={bodyRef} className="flex-1 flex flex-col min-h-0 bg-surface-0/20">
+        <div ref={bodyRef} className="flex-1 flex flex-col min-h-0 bg-surface-0/20 fp-panel-up">
           {view === 'transfers' && <TransfersView />}
           {view === 'sync' && (
             <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">

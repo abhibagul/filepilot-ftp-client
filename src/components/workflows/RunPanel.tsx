@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, XCircle, AlertTriangle, Ban, Loader2, MinusCircle, ChevronDown, ChevronRight, Trash2 } from 'lucide-react';
+import { CheckCircle2, XCircle, AlertTriangle, Ban, Loader2, MinusCircle, ChevronRight, Trash2 } from 'lucide-react';
 import type { RunStatus, StepResult, StepStatus, WorkflowRun } from '../../lib/workflows/types';
 import { formatAgo, formatDuration } from '../../lib/schedule';
 import { getUnresolvedConflicts, type SyncConflictRecord } from '../../lib/tauri-api';
@@ -75,7 +75,7 @@ function ResultRow({ r, depth, name }: { r: StepResult; depth: number; name: str
             aria-label={open ? 'Hide details' : 'Show details'}
             className="w-4 h-4 mt-0.5 flex items-center justify-center text-text-muted border-none bg-transparent cursor-pointer p-0"
           >
-            {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            <ChevronRight size={12} className={`transition-transform duration-200 ${open ? 'rotate-90' : ''}`} />
           </button>
         ) : (
           <span className="w-4" aria-hidden />
