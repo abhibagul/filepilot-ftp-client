@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect, useMemo } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Loader2, FolderOpen, FolderPlus, FilePlus, RefreshCw, Info, Eye, ListChecks, ListX, ArrowLeftRight, SquareTerminal, History } from 'lucide-react';
+import { Loader2, FolderOpen, FolderPlus, FilePlus, RefreshCw, Info, Eye, ListChecks, ListX, ArrowLeftRight, SquareTerminal, History, ClipboardPaste } from 'lucide-react';
 import type { RemoteEntry } from '../../types/file';
 import { FileRow } from './FileRow';
 import { BatchRenameModal } from './BatchRenameModal';
@@ -20,6 +20,7 @@ import { patternMatcher } from '../../lib/pattern';
 import { openTerminalHere } from '../../lib/terminalHere';
 import { openChanged } from './ChangedDialog';
 import { prepareDragOut } from '../../lib/dragOut';
+import { copyFiles, pasteFiles } from '../../lib/fileClipboard';
 import { compareBy, type SortColumn } from './columns';
 import type { MenuItem } from '../layout/sidebar/ContextMenu';
 
@@ -590,6 +591,14 @@ export function FileList({
       } else if (key === 'n' && e.shiftKey) {
         void handleNewFolder();
         handled = true;
+      } else if ((key === 'c' || key === 'x') && !e.shiftKey) {
+        // Nothing selected: the item under the keyboard cursor.
+        if (selection().paths.size === 0 && current && current.path !== 'PARENT_DIR') selection().one(current.path, true);
+        void copyFiles(pane, key === 'x' ? 'cut' : 'copy');
+        handled = true;
+      } else if (key === 'v' && !e.shiftKey) {
+        void pasteFiles(pane);
+        handled = true;
       }
     }
 
@@ -630,6 +639,8 @@ export function FileList({
       y={paneMenuPos.y}
       onClose={() => setPaneMenuOpen(false)}
       items={[
+        { kind: 'item', label: 'Paste', icon: <ClipboardPaste size={13} />, hint: 'Ctrl+V: what you copied or cut, here or in Explorer', onSelect: () => void pasteFiles(pane) },
+        { kind: 'separator' },
         { kind: 'item', label: 'New Folder…', icon: <FolderPlus size={13} />, onSelect: handleNewFolder },
         { kind: 'item', label: 'New File…', icon: <FilePlus size={13} />, onSelect: handleNewFile },
         { kind: 'item', label: 'Refresh', icon: <RefreshCw size={13} />, onSelect: handleRefresh },

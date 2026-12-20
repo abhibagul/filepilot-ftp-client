@@ -22,6 +22,7 @@ import { watchRefusedUploads } from './lib/sudoUpload';
 import { SudoDialog } from './components/layout/SudoDialog';
 import { BinDialog } from './components/file-browser/BinDialog';
 import { ChangedDialog } from './components/file-browser/ChangedDialog';
+import { PasteConflictHost } from './components/file-browser/PasteConflictHost';
 import { useSafetyStore } from './lib/safety';
 import { installUndoKey } from './lib/undo';
 import { installHistoryKeys } from './lib/folderHistory';
@@ -221,6 +222,7 @@ export default function App() {
       <SudoDialog />
       <BinDialog />
       <ChangedDialog />
+      <PasteConflictHost />
       <ConnectionTestDialog />
       <SshKeySetupDialog />
       <PasswordPromptDialog />

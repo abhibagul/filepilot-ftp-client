@@ -1,6 +1,7 @@
 pub mod connection;
 pub mod file_ops;
 pub mod bin;
+pub mod clipboard;
 pub mod profiles;
 pub mod settings;
 pub mod transfer;

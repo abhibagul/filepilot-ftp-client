@@ -343,3 +343,89 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+// ── Copy within one place (paste) ─────────────────────────────────────────
+
+/// Is `to` the folder `from` or inside it (a folder copied into itself)?
+fn inside(from: &str, to: &str) -> bool {
+    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let (f, t) = (norm(from), norm(to));
+    t == f || t.starts_with(&format!("{}/", f))
+}
+
+/// Copy a file or folder on this computer, folders with all they hold.
+fn copy_local_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_local_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
+}
+
+/// Copy `from` to `to` where both are: this computer (no connection), or one
+/// server, by the server itself (cloud storage's own copy, or `cp -a` over
+/// SSH), so nothing passes through this computer. `false`: this server
+/// cannot, so the caller copies it as a transfer.
+#[tauri::command]
+pub async fn copy_within(state: State<'_, AppState>, connection_id: Option<String>, from: String, to: String) -> Result<bool, String> {
+    if inside(&from, &to) {
+        return Err("A folder cannot be copied into itself".into());
+    }
+    let Some(connection_id) = connection_id.filter(|c| c != "local") else {
+        let (f, t) = (std::path::PathBuf::from(&from), std::path::PathBuf::from(&to));
+        tokio::task::spawn_blocking(move || copy_local_tree(&f, &t))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("Could not copy: {}", e))?;
+        return Ok(true);
+    };
+    super::file_ops::check_write_freeze(&state, &connection_id).await?;
+    let conn = connection(&state, &connection_id).await?;
+    let provider = conn.provider.read().await;
+    match provider.copy(&from, &to).await {
+        Ok(()) => return Ok(true),
+        Err(filepilot_core::provider::ProviderError::Unsupported(_)) => {}
+        // Some stores copy files only: try the server's shell next.
+        Err(_) if provider.stat(&from).await.map(|e| e.entry_type == filepilot_core::provider::EntryType::Directory).unwrap_or(false) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let cmd = format!("cp -a -- {} {}", shell_quote(&from), shell_quote(&to));
+    match provider.exec(&cmd, None).await {
+        Ok(Some(out)) if out.exit_status == 0 => Ok(true),
+        Ok(Some(out)) => Err(format!("The server could not copy it: {}", out.stderr.trim())),
+        // No commands on this server (FTP, SFTP-only accounts).
+        Ok(None) | Err(_) => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_not_copied_into_itself() {
+        assert!(inside("/var/www/site", "/var/www/site"));
+        assert!(inside("/var/www/site", "/var/www/site/sub/site"));
+        assert!(!inside("/var/www/site", "/var/www/site - Copy"));
+        assert!(!inside("/var/www/site", "/var/www/sites"));
+        assert!(inside("C:\\Work\\A", "c:/work/a/b"));
+    }
+
+    #[test]
+    fn copies_a_folder_on_this_computer() {
+        let tmp = std::env::temp_dir().join(format!("fp-paste-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("src/inner")).unwrap();
+        std::fs::write(tmp.join("src/a.txt"), "a").unwrap();
+        std::fs::write(tmp.join("src/inner/b.txt"), "b").unwrap();
+        copy_local_tree(&tmp.join("src"), &tmp.join("src - Copy")).unwrap();
+        assert_eq!(std::fs::read_to_string(tmp.join("src - Copy/inner/b.txt")).unwrap(), "b");
+        assert_eq!(std::fs::read_to_string(tmp.join("src/a.txt")).unwrap(), "a");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

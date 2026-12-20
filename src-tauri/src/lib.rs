@@ -188,7 +188,7 @@ pub fn run() {
             commands::sudo::sudo_run,
             commands::sudo::sudo_temp_dir,
             commands::server::id_names,
-            commands::server::create_symlink,
+            commands::server::create_symlink, commands::server::copy_within, commands::clipboard::clipboard_files, commands::clipboard::clipboard_sequence,
             commands::server::find_changed,
             commands::server::pack_remote,
             commands::server::cleanup_pack,

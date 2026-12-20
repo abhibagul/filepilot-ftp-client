@@ -26,6 +26,8 @@ import {
   Pin,
   Copy,
   GitCompare,
+  Scissors,
+  ClipboardPaste,
 } from 'lucide-react';
 import type { RemoteEntry } from '../../types/file';
 import { formatBytes, formatDate, getFileExtension } from '../../lib/formatters';
@@ -42,6 +44,7 @@ import { createLink } from '../../lib/links';
 import { downloadPacked } from '../../lib/packedDownload';
 import { dragOutValue } from '../../lib/dragOut';
 import { openChanged } from './ChangedDialog';
+import { copyFiles, pasteFiles, useFileClipboard } from '../../lib/fileClipboard';
 import { DangerAction, IconAction, MenuRow, MenuSeparator, PrimaryAction, Submenu } from './FileMenu';
 import { cellText, DEFAULT_COLUMNS, type IdNames } from './columns';
 import type { ShownColumn } from '../../lib/viewPrefs';
@@ -139,6 +142,8 @@ export function FileRow({
   const isSftpSupported = isLocalFs || (pane === 'remote' && !!lastConnectRequest && lastConnectRequest.protocol.toLowerCase() === 'sftp');
   const connectionId = pane === 'local' ? (leftConnectionId || 'local') : activeConnection?.connection_id || '';
   const notify = useToastStore.getState().addToast;
+  // Cut and not pasted yet: shown faded, as in Explorer.
+  const isCut = useFileClipboard((s) => !!s.clip && s.clip.mode === 'cut' && s.clip.conn === connectionId && s.clip.items.some((i) => i.path === entry.path));
   const refreshPane = () => (pane === 'local' ? refreshLocal() : refreshRemote(connectionId));
 
   const pinItem = useBookmarkStore((s) => s.pinItem);
@@ -748,7 +753,7 @@ export function FileRow({
         onDoubleClick={handleDoubleClick}
         onContextMenu={handleContextMenu}
         // One height for every row (the list is virtual: a taller row would run into the next).
-        className={`draggable-row flex items-center gap-2 px-3 h-8 whitespace-nowrap cursor-pointer transition-all duration-75 group select-none
+        className={`draggable-row flex items-center gap-2 px-3 h-8 whitespace-nowrap cursor-pointer transition-all duration-75 group select-none ${isCut ? 'opacity-50' : ''}
                     ${isSelected
                       ? 'bg-brand-600/15 border-l-2 border-brand-500'
                       : compareClass
@@ -845,8 +850,9 @@ export function FileRow({
           )}
 
           <div className="flex gap-1 pt-0.5">
+            <IconAction icon={<Scissors size={14} />} label="Cut" name="Cut (Ctrl+X)" onSelect={() => { setMenuOpen(false); void copyFiles(pane, 'cut'); }} />
+            <IconAction icon={<Copy size={14} />} label="Copy" name="Copy (Ctrl+C)" onSelect={() => { setMenuOpen(false); void copyFiles(pane, 'copy'); }} />
             <IconAction icon={<Edit2 size={14} />} label="Rename" name="Rename…" onSelect={handleRename} />
-            <IconAction icon={<Copy size={14} />} label="Copy" name="Copy Absolute Path" onSelect={() => copyText(entry.path, 'Path copied to clipboard.')} />
             {isDir && (
               <IconAction
                 icon={<Pin size={14} className="rotate-45" />}
@@ -862,6 +868,17 @@ export function FileRow({
           {openGroup}
 
           <MenuSeparator />
+          {isDir && (
+            <MenuRow
+              icon={<ClipboardPaste size={12} />}
+              label="Paste into Folder"
+              hint="What you copied or cut, here or in Explorer"
+              onSelect={() => {
+                setMenuOpen(false);
+                void pasteFiles(pane, entry.path);
+              }}
+            />
+          )}
           <Submenu icon={<FilePlus size={12} />} label="New">
             <MenuRow icon={<FolderPlus size={12} />} label="Folder…" onSelect={handleNewFolder} />
             <MenuRow icon={<FilePlus size={12} />} label="File…" onSelect={handleNewFile} />
@@ -895,15 +912,11 @@ export function FileRow({
             <MenuRow icon={<FileArchive size={12} />} label="Compress to Archive…" disabled={!isSftpSupported} hint={sftpOnly} onSelect={handleCompress} />
           )}
 
-          {copyGroup.length > 0 && (
-            <>
-              <MenuSeparator />
-              <Submenu icon={<Copy size={12} />} label="Copy">
-                <MenuRow icon={<Copy size={12} />} label="Full Path" onSelect={() => copyText(entry.path, 'Path copied to clipboard.')} />
-                {copyGroup}
-              </Submenu>
-            </>
-          )}
+          <MenuSeparator />
+          <Submenu icon={<Link2 size={12} />} label="Copy Path or Link">
+            <MenuRow icon={<Copy size={12} />} label="Full Path" onSelect={() => copyText(entry.path, 'Path copied to clipboard.')} />
+            {copyGroup}
+          </Submenu>
 
           {extraCount > 0 && <MenuSeparator />}
           {extraCount > 2 ? (

@@ -69,6 +69,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['Space'], desc: 'Select or unselect (with ' + MOD + ': keep others selected)' },
       { keys: [MOD, 'A'], desc: 'Select all' },
       { keys: [MOD, 'Enter'], desc: 'Transfer the selection to the other side' },
+      { keys: [MOD, 'C'], alt: [MOD, 'X'], desc: 'Copy (cut) the selection, to paste in another folder, pane or server' },
+      { keys: [MOD, 'V'], desc: 'Paste here: what you copied or cut, in FilePilot or in Explorer' },
       { keys: ['F2'], desc: 'Rename' },
       { keys: ['Delete'], desc: 'Delete the selection (to the bin, when that is on)' },
       { keys: [MOD, 'Z'], desc: 'Undo the last rename or delete' },
