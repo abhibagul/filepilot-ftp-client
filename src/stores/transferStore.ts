@@ -30,6 +30,8 @@ export interface OfflineTransferItem {
   local_path: string;
   remote_path: string;
   connection_id: string;
+  /** The saved connection: a reconnect (a new connection id) still finds it. */
+  profile_id?: string | null;
   file_name: string;
   total_bytes?: number;
 }
@@ -399,6 +401,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
       local_path,
       remote_path,
       connection_id,
+      profile_id: useConnectionStore.getState().sessions[connection_id]?.profileId ?? null,
       file_name,
       total_bytes,
     };
@@ -415,26 +418,65 @@ export const useTransferStore = create<TransferState>((set, get) => ({
   },
 
   processOfflineQueue: async () => {
+    // One run at a time: two would start the same items twice.
+    if (offlineRunning) return;
     const { offlineQueue } = get();
     if (offlineQueue.length === 0) return;
-
-    // Run queued transfers sequentially. Only items that started are removed:
-    // failures stay queued for the next attempt, and items queued meanwhile
-    // are kept.
-    for (const item of offlineQueue) {
-      try {
-        if (item.is_upload) {
-          await api.uploadFile(item.connection_id, item.local_path, item.remote_path);
-        } else {
-          await api.downloadFile(item.connection_id, item.remote_path, item.local_path);
-        }
-        get().removeFromOfflineQueue(item.id);
-      } catch (err) {
-        console.error(`Failed to execute offline sync for ${item.file_name}:`, err);
-      }
+    offlineRunning = true;
+    try {
+      await runOfflineQueue(get, offlineQueue);
+    } finally {
+      offlineRunning = false;
     }
   },
 }));
+
+let offlineRunning = false;
+
+/** Start what was queued while offline (see processOfflineQueue). */
+async function runOfflineQueue(get: () => TransferState, offlineQueue: OfflineTransferItem[]): Promise<void> {
+  // Run queued transfers sequentially. Only items that started are removed:
+  // failures stay queued for the next attempt, and items queued meanwhile
+  // are kept.
+  const { sessions, profiles } = useConnectionStore.getState();
+  const waiting = new Map<string, number>();
+  const failed: string[] = [];
+  for (const item of offlineQueue) {
+    // The connection it was queued on, else one open to the same saved server.
+    const connId = sessions[item.connection_id]
+      ? item.connection_id
+      : Object.values(sessions).find((s) => item.profile_id && s.profileId === item.profile_id)?.info.connection_id;
+    if (!connId) {
+      const name = profiles.find((p) => p.id === item.profile_id)?.name ?? 'its server';
+      waiting.set(name, (waiting.get(name) ?? 0) + 1);
+      continue;
+    }
+    try {
+      if (item.is_upload) {
+        await api.uploadFile(connId, item.local_path, item.remote_path);
+      } else {
+        await api.downloadFile(connId, item.remote_path, item.local_path);
+      }
+      get().removeFromOfflineQueue(item.id);
+    } catch (err) {
+      failed.push(`${item.file_name}: ${err}`);
+    }
+  }
+  const toast = useToastStore.getState().addToast;
+  for (const [name, n] of waiting) {
+    toast(`${n} queued ${n === 1 ? 'transfer waits' : 'transfers wait'} until you connect to ${name}.`, 'info', 8000);
+  }
+  if (failed.length) toast(`${failed.length} queued ${failed.length === 1 ? 'transfer' : 'transfers'} could not start: ${failed[0]}`, 'error', 10000);
+}
+
+// Connected again to a server something was queued for: start it.
+useConnectionStore.subscribe((state, prev) => {
+  if (state.sessions === prev.sessions) return;
+  const s = useTransferStore.getState();
+  if (!s.isOnline || s.offlineQueue.length === 0) return;
+  const added = Object.values(state.sessions).filter((x) => !prev.sessions[x.info.connection_id]);
+  if (added.some((x) => s.offlineQueue.some((q) => q.profile_id && q.profile_id === x.profileId))) void s.processOfflineQueue();
+});
 
 let reportsListening = false;
 
