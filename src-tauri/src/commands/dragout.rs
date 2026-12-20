@@ -26,6 +26,11 @@ pub struct DragOut {
 /// The port of the address (starting it the first time).
 #[tauri::command]
 pub async fn drag_out_port(app: AppHandle, state: State<'_, DragOut>) -> Result<u16, String> {
+    // Only Windows (WebView2) turns a DownloadURL drag into a file; elsewhere
+    // the address is never started.
+    if !cfg!(windows) {
+        return Err("Dragging files out works on Windows only".into());
+    }
     state
         .port
         .get_or_try_init(|| async {
@@ -41,6 +46,9 @@ pub async fn drag_out_port(app: AppHandle, state: State<'_, DragOut>) -> Result<
 /// Allow `token` to fetch `path` on `connection_id` for the next ten minutes.
 #[tauri::command]
 pub fn drag_out_register(state: State<'_, DragOut>, token: String, connection_id: String, path: String) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("Dragging files out works on Windows only".into());
+    }
     if token.len() < 32 || !token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("Bad token".into());
     }
