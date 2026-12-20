@@ -858,7 +858,7 @@ export function FileRow({
             </div>
           )}
 
-          <div className="flex gap-0.5 pt-0.5">
+          <div className="flex gap-1 pt-0.5">
             <IconAction tone="violet" icon={<Edit2 size={14} />} label="Rename" name="Rename…" onSelect={handleRename} />
             <IconAction tone="teal" icon={<Copy size={14} />} label="Copy" name="Copy Absolute Path" onSelect={() => copyText(entry.path, 'Path copied to clipboard.')} />
             {isDir && (

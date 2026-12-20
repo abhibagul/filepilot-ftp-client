@@ -119,8 +119,11 @@ export function IconAction({
       aria-label={name}
       title={name}
       onClick={onSelect}
-      className={`group flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-[52px] rounded-[8px] border-none bg-transparent cursor-pointer transition-colors ${
-        tone === 'red' ? 'hover:bg-red-500/10 focus-visible:bg-red-500/10' : 'hover:bg-surface-hover focus-visible:bg-surface-hover'
+      // A bordered button, so it doesn't look like a loose icon.
+      className={`group flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-[54px] rounded-[8px] border cursor-pointer transition-colors shadow-[0_1px_1px_rgba(0,30,43,0.04)] ${
+        tone === 'red'
+          ? 'border-red-500/30 bg-red-500/[0.04] hover:bg-red-500/10 hover:border-red-500/50 focus-visible:bg-red-500/10'
+          : 'border-border bg-surface-2/60 hover:bg-surface-hover hover:border-border-hover focus-visible:bg-surface-hover'
       }`}
     >
       <Chip tone={tone} size="tile">
