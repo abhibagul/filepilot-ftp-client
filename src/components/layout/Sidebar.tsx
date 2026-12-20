@@ -39,7 +39,7 @@ import { WorkflowsPanel, newWorkflow } from '../workflows/WorkflowsPanel';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { PluginsView, PluginsViewActions } from '../plugins/PluginsView';
 import { PluginPanelView } from '../plugins/PluginPanelView';
-import { PanelIcon } from '../plugins/PluginParts';
+import { PanelIcon, safeIcon } from '../plugins/PluginParts';
 import { usePluginCatalogStore, updatable } from '../../stores/pluginCatalogStore';
 import { ExternalLink } from 'lucide-react';
 
@@ -344,7 +344,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
               key={id}
               label={p.title}
               hint={section === id && open ? `${pluginName(p.pluginId)} · click to hide` : `From ${pluginName(p.pluginId)}`}
-              icon={<PanelIcon name={p.icon} />}
+              icon={<PluginPanelMark pluginId={p.pluginId} icon={p.icon} />}
               active={open && section === id}
               onClick={() => setSection(id)}
               ariaControls="sidebar-panel"
@@ -517,4 +517,11 @@ function VaultConnections({
       </div>
     </div>
   );
+}
+
+/** A plugin panel's button: the plugin's own picture when it has one, else the panel's icon. */
+function PluginPanelMark({ pluginId, icon }: { pluginId: string; icon?: string }) {
+  const picture = usePluginStore((s) => safeIcon(s.plugins.find((p) => p.manifest.id === pluginId)?.icon));
+  if (!picture) return <PanelIcon name={icon} />;
+  return <img src={picture} alt="" aria-hidden draggable={false} className="w-[20px] h-[20px] rounded-[5px] object-contain" />;
 }

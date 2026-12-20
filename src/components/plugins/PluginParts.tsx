@@ -22,6 +22,7 @@ const PERMISSION_ICON: Record<Permission, typeof Globe> = {
   'files:read': FileText,
   'files:write': FileOutput,
   ssh: SquareTerminal,
+  uploads: Upload,
 };
 
 /** Icons plugins may name (manifest "icon", panels, steps). Others show a default icon. */

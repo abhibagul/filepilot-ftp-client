@@ -6,7 +6,7 @@
 
 // ── Permissions ───────────────────────────────────────────────────────────
 
-export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh'] as const;
+export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh', 'uploads'] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 /** In plain words, as shown before installing. */
@@ -15,6 +15,7 @@ export const PERMISSION_TEXT: Record<Permission, { title: string; detail: string
   'files:read': { title: 'Read the files you run it on', detail: 'Only the files you select or a workflow step gives it, never others.' },
   'files:write': { title: 'Save files next to them', detail: 'It can create or replace files in the folders of those files.' },
   ssh: { title: 'Run commands on the server you run it on', detail: 'Over SSH, on that server only. FilePilot asks you once per server.' },
+  uploads: { title: 'Know which files you upload', detail: 'After uploads it learns the files’ paths, their server and web addresses (never their contents), e.g. to clear a cache.' },
 };
 
 export function declaredPermissions(manifest: { permissions?: unknown }): Permission[] {

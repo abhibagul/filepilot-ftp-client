@@ -107,6 +107,8 @@ interface PluginState {
   registeredSettings: RegisteredSetting[];
   /** Plugins that offer a Test for their settings (registerCheck). */
   registeredChecks: string[];
+  /** Plugins told about uploads (onUpload, with the "uploads" permission). */
+  uploadListeners: string[];
   /** Why an enabled plugin is not running, by plugin id. */
   loadErrors: Record<string, string>;
   /** Bumped when a plugin asks for a panel to be drawn again ("pluginId:panelId"). */
@@ -205,6 +207,13 @@ export async function pluginSettingChoices(pluginId: string, key: string): Promi
   const rt = runtimes.get(pluginId);
   if (!rt) throw new Error('The plugin is not running');
   return cleanChoices(await rt.request('setting_options', { key }));
+}
+
+/** Tell a plugin which files were uploaded (onUpload); what it reports back. */
+export async function sendUploads(pluginId: string, files: unknown[]): Promise<unknown> {
+  const rt = runtimes.get(pluginId);
+  if (!rt) return undefined;
+  return rt.request('uploads_done', { files });
 }
 
 /** Run a plugin's Test of its settings. A failure is a result, not an error. */
@@ -343,6 +352,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     registeredPanels: [],
     registeredSettings: [],
     registeredChecks: [],
+    uploadListeners: [],
     loadErrors: {},
     panelRevisions: {},
     registeredCommands: [],
@@ -386,6 +396,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
           registeredPanels: [],
           registeredSettings: [],
           registeredChecks: [],
+          uploadListeners: [],
           registeredProtocols: {},
           registeredCommands: [],
           registeredPreviews: [],
@@ -461,6 +472,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
                 if (st) addSetting(st);
                 else appendLog(manifest.id, 'error', `Ignored setting "${String(raw.key ?? '')}": a key is letters, digits, ".", "_" and "-"`);
               },
+              onRegisterUploads: () =>
+                set((s) => ({ uploadListeners: s.uploadListeners.includes(manifest.id) ? s.uploadListeners : [...s.uploadListeners, manifest.id] })),
               onRegisterCheck: () =>
                 set((s) => ({ registeredChecks: s.registeredChecks.includes(manifest.id) ? s.registeredChecks : [...s.registeredChecks, manifest.id] })),
               onRefreshPanel: (id) =>

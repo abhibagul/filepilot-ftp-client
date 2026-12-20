@@ -71,6 +71,16 @@ interface StepContext extends PluginContext {
   testRun: boolean;
 }
 
+/** A file or folder just uploaded (onUpload). */
+interface UploadedFile {
+  name: string;
+  path: string;
+  isDir: boolean;
+  /** Its web address, from its connection's website; null when it has none. */
+  url: string | null;
+  connection: { id: string | null; name: string; website: PluginWebsite | null };
+}
+
 /** A connection's website: its address and the server folder it is served from. */
 interface PluginWebsite {
   url: string;
@@ -244,6 +254,12 @@ declare const FilePilotAPI: {
   registerStep(id: string, run: (params: StepParams, ctx: StepContext) => Promise<Outcome> | Outcome): void;
   /** A command listed in "contributes.commands" (right-click menu of files, command palette, toolbar). */
   registerCommand(id: string, run: (ctx: CommandContext) => Promise<Outcome> | Outcome): void;
+  /**
+   * Hear about files after they are uploaded (needs "uploads"): a few seconds
+   * after uploads stop, one call with them all. A folder upload is one item
+   * (isDir). Return a sentence to show it, or nothing to stay quiet.
+   */
+  onUpload(handler: (files: UploadedFile[]) => Promise<Outcome> | Outcome): void;
   /** A file preview listed in "contributes.previews": return HTML (no scripts). */
   registerPreview(id: string, render: (file: PreviewFile) => Promise<string> | string): void;
   /** A connection type (manifest "protocol"). */

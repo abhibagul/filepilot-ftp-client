@@ -69,6 +69,14 @@ describe('plugin worker', () => {
     expect((await ask(2, 'check_run', {})).value).toEqual({ ok: false, message: 'Token refused', details: ['401'] });
   });
 
+  it('hears about uploads only with the permission', async () => {
+    const code = `FilePilotAPI.onUpload(async (files) => 'Got ' + files.length);`;
+    const { messages, ctx } = runWorker(code, ['uploads']);
+    expect(messages.some((m) => m.type === 'registerUploads')).toBe(true);
+    await (ctx.onmessage as (e: unknown) => Promise<void>)({ data: { type: 'request', id: 7, method: 'uploads_done', params: { files: [{ path: '/a' }, { path: '/b' }] } } });
+    expect(messages.find((m) => m.type === 'response' && m.id === 7).value).toEqual({ message: 'Got 2' });
+  });
+
   it('does not use eval for plugin code', () => {
     const src = buildWorkerSource('/* plugin */', []);
     expect(src).not.toMatch(/new Function|\beval\(/);

@@ -32,12 +32,13 @@
       "type": "array",
       "uniqueItems": true,
       "items": {
-        "enum": ["network", "files:read", "files:write", "ssh"],
+        "enum": ["network", "files:read", "files:write", "ssh", "uploads"],
         "enumDescriptions": [
           "Web requests with FilePilotAPI.http (internet addresses only)",
           "Read the files a step or command is given",
           "Save files next to the files it is given",
-          "Run commands over SSH on the server it is given (the user allows it once per server)"
+          "Run commands over SSH on the server it is given (the user allows it once per server)",
+          "Learn which files are uploaded (FilePilotAPI.onUpload): their paths, server and web addresses"
         ]
       }
     },

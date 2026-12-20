@@ -36,6 +36,8 @@ export interface PluginHostEvents {
   onRegisterSetting(setting: Record<string, unknown>): void;
   /** The plugin offers a Test for its settings (registerCheck). */
   onRegisterCheck(): void;
+  /** The plugin wants to hear about uploads (onUpload; needs "uploads"). */
+  onRegisterUploads(): void;
   onRefreshPanel(id: string): void;
   /** A step, command or preview of the manifest got its code. */
   onRegisterContribution(kind: 'step' | 'command' | 'preview', id: string): void;
@@ -90,6 +92,7 @@ const __commands = new Map();
 const __previews = new Map();
 const __settingOptions = new Map();
 let __check = null;
+let __onUpload = null;
 const __choices = (list) => (Array.isArray(list) ? list.map((o) => (o !== null && typeof o === 'object' ? { value: __text(o.value), label: __text(o.label === undefined ? o.value : o.label) } : { value: __text(o), label: __text(o) })) : undefined);
 
 // What a step or command may use while it runs; FilePilot checks every call
@@ -145,6 +148,12 @@ const FilePilotAPI = Object.freeze({
       options: typeof options.options === 'function' ? undefined : __choices(options.options),
       dynamicOptions: typeof options.options === 'function',
     } });
+  },
+  /** Hear about files after they are uploaded (needs "uploads"): handler(files), a few seconds after uploads end. */
+  onUpload(handler) {
+    if (typeof handler !== 'function') throw new Error('onUpload needs a function');
+    __onUpload = handler;
+    __post({ type: 'registerUploads' });
   },
   registerCheck(handler) {
     if (typeof handler !== 'function') throw new Error('registerCheck needs a function');
@@ -234,6 +243,10 @@ async function __handle(method, p) {
     case 'setting_options': {
       const fn = __settingOptions.get(p.key);
       return fn ? (__choices(await fn()) || []) : [];
+    }
+    case 'uploads_done': {
+      if (!__onUpload) return {};
+      return __result(await __onUpload(p.files || []));
     }
     case 'check_run': {
       if (!__check) throw new Error('This plugin has no test');
@@ -412,6 +425,10 @@ export function startPlugin(
           return;
         case 'registerCheck':
           events.onRegisterCheck();
+          return;
+        case 'registerUploads':
+          if (declaredPermissions(manifest).includes('uploads')) events.onRegisterUploads();
+          else events.onLog('error', 'Ignored onUpload: the manifest does not ask for "uploads"');
           return;
         case 'registerContribution': {
           const kind = m.kind as 'step' | 'command' | 'preview';

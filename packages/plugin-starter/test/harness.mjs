@@ -49,7 +49,7 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
   const manifest = JSON.parse(await readFile(new URL('manifest.json', folder), 'utf8'));
   const code = await readFile(new URL(manifest.entry || 'index.js', folder), 'utf8');
   const permissions = new Set(manifest.permissions || []);
-  const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), settings: new Map(), protocol: null, check: null };
+  const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), settings: new Map(), protocol: null, check: null, onUpload: null };
   // Settings listed in manifest.json come first; the code may add more.
   for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
   const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [] };
@@ -65,6 +65,11 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     registerPanel: (id, options) => registered.panels.set(id, options),
     registerProtocol: (scheme, handler) => (registered.protocol = { scheme, handler }),
     registerSetting: (key, options) => registered.settings.set(key, options),
+    onUpload: (fn) => {
+      need('uploads', 'hear about uploads');
+      if (typeof fn !== 'function') throw new Error('onUpload needs a function');
+      registered.onUpload = fn;
+    },
     registerCheck: (fn) => {
       if (typeof fn !== 'function') throw new Error('registerCheck needs a function');
       registered.check = fn;
@@ -253,6 +258,17 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
       const { ctx, log, progress, asked } = context(places, { files: list, server, connection: conn }, server, { command: true, answers, stopAfter, connection: conn, website });
       const r = await registered.commands.get(id)(ctx);
       return { message: message(r), outcome: outcome(r), log, progress, asked };
+    },
+
+    /**
+     * Files were uploaded: what the plugin's onUpload gets ({ path, isDir, url,
+     * connection }), and what it reports ({ message, outcome }).
+     */
+    async upload(files) {
+      if (!registered.onUpload) throw new Error('The plugin has no onUpload');
+      const list = files.map((f) => ({ name: f.path.split('/').filter(Boolean).pop(), isDir: false, url: null, connection: null, ...f }));
+      const r = await registered.onUpload(JSON.parse(JSON.stringify(list)));
+      return { message: message(r), outcome: outcome(r) };
     },
 
     /** Press Test settings: { ok, message, details } (a thrown error is a failed test). */

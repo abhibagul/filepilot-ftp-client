@@ -14,6 +14,7 @@ import {
   ScanEye,
   ShieldCheck,
   SquareTerminal,
+  Upload,
   Workflow,
   type LucideIcon,
 } from 'lucide-react';
@@ -233,12 +234,13 @@ export function FeatureGroups({
   );
 }
 
-const PERMISSION_ICON: Record<Permission, LucideIcon> = { network: Globe, 'files:read': FileText, 'files:write': FileOutput, ssh: SquareTerminal };
+const PERMISSION_ICON: Record<Permission, LucideIcon> = { network: Globe, 'files:read': FileText, 'files:write': FileOutput, ssh: SquareTerminal, uploads: Upload };
 const PERMISSION_MORE: Record<Permission, string> = {
   network: 'Internet addresses only, never this computer or your local network.',
   'files:read': 'Only the files you run it on, or that a workflow step gives it.',
   'files:write': 'Only next to those files. Production servers need your consent.',
   ssh: 'Only on the server it is given; FilePilot asks you once per server.',
+  uploads: 'Paths, server and web addresses of what you upload, after it is uploaded; never the files themselves.',
 };
 
 /** What it may do, then what it never can. `bare`: for the page's rail. */

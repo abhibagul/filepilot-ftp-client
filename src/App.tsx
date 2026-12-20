@@ -2,6 +2,7 @@ import { installQuitGuard } from './lib/quitGuard';
 import { installBackground } from './lib/background';
 import { installTaskbarProgress } from './lib/taskbarProgress';
 import { startPluginUpdates } from './stores/pluginCatalogStore';
+import { installPluginUploads } from './lib/pluginUploads';
 import { WINDOW_SHOWN_EVENT } from './components/ui/BrandMark';
 import { useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
@@ -82,6 +83,8 @@ export default function App() {
   useEffect(() => installTaskbarProgress(), []);
   // Plugin updates: looked for soon after start and every few hours.
   useEffect(() => startPluginUpdates(), []);
+  // Plugins with the "uploads" permission hear about finished uploads.
+  useEffect(() => installPluginUploads(), []);
   // The first-run tour, once.
   useEffect(() => startTourOnce(), []);
 
