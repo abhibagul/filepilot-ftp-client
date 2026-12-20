@@ -42,7 +42,7 @@ import { createLink } from '../../lib/links';
 import { downloadPacked } from '../../lib/packedDownload';
 import { dragOutValue } from '../../lib/dragOut';
 import { openChanged } from './ChangedDialog';
-import { IconAction, MenuRow, MenuSeparator, PrimaryAction, Submenu } from './FileMenu';
+import { DangerAction, IconAction, MenuRow, MenuSeparator, PrimaryAction, Submenu } from './FileMenu';
 import { cellText, DEFAULT_COLUMNS, type IdNames } from './columns';
 import type { ShownColumn } from '../../lib/viewPrefs';
 import { ChangePermissionsModal } from './ChangePermissionsModal';
@@ -870,7 +870,6 @@ export function FileRow({
               />
             )}
             <IconAction icon={<Info size={14} />} label="Info" name="Properties" onSelect={handleProperties} />
-            <IconAction icon={<Trash2 size={14} />} label="Delete" name="Delete" danger onSelect={handleDelete} />
           </div>
 
           {openGroup.length > 0 && <MenuSeparator />}
@@ -928,6 +927,14 @@ export function FileRow({
           ) : (
             extraRows
           )}
+
+          <MenuSeparator />
+          <DangerAction
+            icon={<Trash2 size={13} />}
+            label={selectedHere.has(entry.path) && selectedHere.size > 1 ? `Delete ${selectedHere.size} Items…` : 'Delete…'}
+            hint="Asks first, and says whether it goes to the bin or is erased"
+            onSelect={handleDelete}
+          />
         </div>,
         document.body
       )}
