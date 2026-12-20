@@ -42,6 +42,9 @@ const SERVERS = {
     profile: { name: 'E2E SFTP', protocol: 'sftp', host: '127.0.0.1', port: 2222, username: 'tester', options: { host_key_policy: 'accept_any' } },
     password: 'password',
     base: `/upload/e2e-${RUN}`,
+    // atmoz/sftp: the login folder belongs to root, only upload/ is writable,
+    // so there is no room for a bin (it says so instead).
+    noBin: true,
   },
   ftp: {
     profile: { name: 'E2E FTP', protocol: 'ftp', host: '127.0.0.1', port: 2121, username: 'tester', options: {} },
@@ -230,7 +233,14 @@ async function serverTests(key) {
   await test(`${label}: delete moves to the bin, and it comes back`, async () => {
     await run(workflow(`${label} bin setup`, [step('write-text', { file: at(id, `${base}/binned.txt`), text: 'keep me' })]));
     const del = await app('bin', id, 'delete', [`${base}/binned.txt`]);
-    assert(del.binned.length === 1 && del.erased === 0, `Not moved to the bin: ${JSON.stringify(del)}`);
+    if (s.noBin) {
+      // No bin possible: the file must be left exactly where it was.
+      assert(del[0] && !del[0].item && del[0].error, `Expected the bin to be refused: ${JSON.stringify(del)}`);
+      assert(await exists(id, `${base}/binned.txt`), 'binned.txt is gone although it could not go to the bin');
+      console.log(`    (no bin on this server: ${del[0].error})`);
+      return;
+    }
+    assert(del[0]?.item && !del[0].error, `Not moved to the bin: ${JSON.stringify(del)}`);
     assert(!(await exists(id, `${base}/binned.txt`)), 'binned.txt is still in its folder');
     const listing = await app('bin', id, 'list');
     const it = listing.items.find((i) => i.name === 'binned.txt');
@@ -242,7 +252,7 @@ async function serverTests(key) {
     // Gone from the bin, which can be emptied.
     const after = await app('bin', id, 'list');
     assert(!after.items.some((i) => i.id === it.id), 'Still in the bin after restoring');
-    await app('bin', id, 'delete', [`${base}/binned.txt`]);
+    assert((await app('bin', id, 'delete', [`${base}/binned.txt`]))[0]?.item, 'Not moved to the bin the second time');
     await app('bin', id, 'erase', []);
     assert((await app('bin', id, 'list')).items.length === 0, 'The bin is not empty after emptying it');
   });

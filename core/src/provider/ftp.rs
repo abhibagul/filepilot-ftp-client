@@ -301,6 +301,10 @@ pub struct FtpProvider {
     pool_disabled: Arc<std::sync::atomic::AtomicBool>,
     /// Set once MLSD failed: list with LIST from then on.
     no_mlsd: Arc<std::sync::atomic::AtomicBool>,
+    /// The folder the server put us in at login. FTP's working directory
+    /// moves with every listing, so "." is resolved from here, not from it
+    /// (the bin once landed in whatever folder was listed last).
+    home: Option<String>,
 }
 
 impl FtpProvider {
@@ -313,6 +317,7 @@ impl FtpProvider {
             pool: Arc::new(std::sync::Mutex::new(Vec::new())),
             pool_disabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             no_mlsd: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            home: None,
         }
     }
 
@@ -665,6 +670,7 @@ impl TransferProvider for FtpProvider {
         let active_stream = open_session_patiently(&cfg).await?;
 
         let stream_arc = Arc::new(Mutex::new(active_stream));
+        self.home = stream_arc.lock().await.pwd().await.ok();
         self.stream = Some(stream_arc.clone());
         self.tunnel_shutdown = tunnel_shutdown;
         self.session_cfg = Some(cfg);
@@ -729,6 +735,7 @@ impl TransferProvider for FtpProvider {
             let _ = shutdown.send(());
         }
         self.session_cfg = None;
+        self.home = None;
         info!("FTP/FTPS connection closed");
         Ok(())
     }
@@ -750,8 +757,15 @@ impl TransferProvider for FtpProvider {
         if path.starts_with('/') {
             return Ok(path.to_string());
         }
+        // "." is the login folder, and other relative paths start there.
+        if (path.is_empty() || path == ".") && self.home.is_some() {
+            return Ok(self.home.clone().unwrap_or_default());
+        }
         let stream_arc = self.stream()?;
         let mut ftp = stream_arc.lock().await;
+        if let Some(home) = &self.home {
+            ftp.cwd(home).await.map_err(|e| ProviderError::Protocol(format!("cwd: {}", e)))?;
+        }
         if !path.is_empty() && path != "." {
             ftp.cwd(path).await.map_err(|e| ProviderError::Protocol(format!("cwd: {}", e)))?;
         }
