@@ -148,6 +148,11 @@ if (typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
         if (String(args?.path ?? '').endsWith('.svg')) {
           return btoa('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><rect x="40" y="30" width="110" height="90" rx="14" fill="#0b2a36"/><path d="M70 95 140 55 112 112 100 92z" fill="#22c55e"/><text x="40" y="165" font-family="sans-serif" font-size="34" font-weight="700" fill="#0b2a36">File<tspan fill="#22c55e">Pilot</tspan></text></svg>');
         }
+        if (/\.png$/i.test(String(args?.path ?? ''))) {
+          // A PNG's header (2400 × 1350): enough for plugins that read an image's size.
+          const head = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x09, 0x60, 0, 0, 0x05, 0x46, 8, 6, 0, 0, 0];
+          return btoa(String.fromCharCode(...head));
+        }
         return btoa(String(args?.path ?? '').endsWith('.csv') ? 'name,size,changed\nindex.html,1204,today\nlogo.png,5521,yesterday' : 'Hello from FilePilot.\nA second line here.');
       }
       if (cmd === 'load_plugin_script') {

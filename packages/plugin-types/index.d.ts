@@ -45,22 +45,37 @@ interface PluginContext {
 interface AskField {
   key: string;
   label: string;
-  type?: 'text' | 'textarea' | 'number' | 'select' | 'toggle';
+  /** "range": a slider (min, max, step). */
+  type?: 'text' | 'textarea' | 'number' | 'select' | 'toggle' | 'range';
   default?: string | number | boolean;
-  /** For "select". */
-  options?: Array<{ value: string; label: string } | string>;
+  /** For "select"; `hint` is a second line, e.g. "1600 px". */
+  options?: Array<{ value: string; label: string; hint?: string } | string>;
+  /** For "select": a list (default), tiles with their hints ("cards") or a row of buttons ("buttons"). */
+  style?: 'list' | 'cards' | 'buttons';
   help?: string;
   placeholder?: string;
-  /** For "number". */
+  /** For "number" and "range". */
   min?: number;
   max?: number;
+  /** For "range" (default 1). */
+  step?: number;
+  /** After a number, e.g. "px". */
+  unit?: string;
   required?: boolean;
+  /** Half the width, beside another half one (e.g. width and height). */
+  half?: boolean;
+  /** Shown only while another field has one of these values, e.g. { key: 'size', is: ['custom'] }. */
+  showIf?: { key: string; is: Array<string | number | boolean> };
+  /** Under "More options", closed at first: for what is rarely changed. */
+  more?: boolean;
 }
 
 interface AskForm {
   title: string;
   /** A sentence or two above the fields. */
   message?: string;
+  /** Short facts under the title, e.g. ['photo.jpg', '4032 × 3024 px', '3.1 MB']. */
+  facts?: string[];
   /** The button's words, e.g. "Resize". Default "Continue". */
   submit?: string;
   fields: AskField[];

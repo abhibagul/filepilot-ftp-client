@@ -57,11 +57,12 @@ import { guardProduction } from '../../lib/productionGuard';
 import { useExternalEditStore } from '../../stores/externalEditStore';
 import { webUrlFor } from '../../lib/connectionMeta';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { Workflow as WorkflowIcon, Puzzle, SquareTerminal, History, PackageOpen } from 'lucide-react';
+import { Workflow as WorkflowIcon, SquareTerminal, History, PackageOpen } from 'lucide-react';
 import { useWorkflowStore } from '../../stores/workflowStore';
-import { usePluginStore } from '../../stores/pluginStore';
+import { usePluginStore, type RegisteredCommand } from '../../stores/pluginStore';
 import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
 import { runCommandOnFiles } from '../../lib/pluginCommands';
+import { CommandIcon, PluginMenuIcon, groupByPlugin } from '../plugins/PluginActions';
 import { runOnFiles } from '../workflows/WorkflowEditorTabPane';
 import type { Workflow } from '../../lib/workflows/types';
 
@@ -192,6 +193,28 @@ export function FileRow({
   const menuPluginCommands = menuOpen
     ? pluginCommands.filter((c) => commandPlaces(c).includes('file-menu') && commandApplies(c, selectedFiles()))
     : [];
+  /** Plugin commands by plugin: one row each, with the plugin's own icon (several commands: its submenu). */
+  const runPlugin = (cmd: RegisteredCommand) => {
+    setMenuOpen(false);
+    void runCommandOnFiles(cmd.pluginId, cmd.id, cmd.title, selectedFiles(), isLocalFs ? null : connectionId);
+  };
+  const pluginRows = groupByPlugin(menuPluginCommands).map((g) =>
+    g.commands.length === 1 ? (
+      <MenuRow
+        key={`p:${g.pluginId}`}
+        icon={<PluginMenuIcon pluginId={g.pluginId} />}
+        label={g.commands[0].title}
+        hint={`From the plugin ${g.pluginName}`}
+        onSelect={() => runPlugin(g.commands[0])}
+      />
+    ) : (
+      <Submenu key={`p:${g.pluginId}`} icon={<PluginMenuIcon pluginId={g.pluginId} />} label={g.pluginName} hint={`What the plugin ${g.pluginName} can do here`}>
+        {g.commands.map((cmd) => (
+          <MenuRow key={cmd.id} icon={<CommandIcon cmd={cmd} />} label={cmd.title} hint={`From the plugin ${g.pluginName}`} onSelect={() => runPlugin(cmd)} />
+        ))}
+      </Submenu>
+    ),
+  );
   const fileMenuWorkflows = menuOpen
     ? allWorkflows.filter((w) => w.enabled && w.trigger.type === 'manual' && w.trigger.inFileMenu)
     : NO_WORKFLOWS;
@@ -663,20 +686,8 @@ export function FileRow({
     ),
   ].filter(Boolean);
 
-  /** Plugin commands and workflows that apply here. */
+  /** Workflows that run on the chosen files. */
   const extraRows = [
-    ...menuPluginCommands.map((cmd) => (
-      <MenuRow
-        key={`p:${cmd.pluginId}/${cmd.id}`}
-        icon={<Puzzle size={12} />}
-        label={cmd.title}
-        hint={`From the plugin ${cmd.pluginName}`}
-        onSelect={() => {
-          setMenuOpen(false);
-          void runCommandOnFiles(cmd.pluginId, cmd.id, cmd.title, selectedFiles(), isLocalFs ? null : connectionId);
-        }}
-      />
-    )),
     ...fileMenuWorkflows.map((wf) => (
       <MenuRow
         key={`w:${wf.id}`}
@@ -867,6 +878,9 @@ export function FileRow({
           {openGroup.length > 0 && <MenuSeparator />}
           {openGroup}
 
+          {pluginRows.length > 0 && <MenuSeparator />}
+          {pluginRows}
+
           <MenuSeparator />
           {isDir && (
             <MenuRow
@@ -920,7 +934,7 @@ export function FileRow({
 
           {extraCount > 0 && <MenuSeparator />}
           {extraCount > 2 ? (
-            <Submenu icon={<Puzzle size={12} />} label="Plugins & Workflows">
+            <Submenu icon={<WorkflowIcon size={12} />} label="Workflows">
               {extraRows}
             </Submenu>
           ) : (

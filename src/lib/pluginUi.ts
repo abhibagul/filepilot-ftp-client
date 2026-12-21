@@ -11,24 +11,43 @@ import { cleanChoices, type SettingChoice } from './pluginSettings';
 
 // ── Asking before a command runs ──────────────────────────────────────────
 
-export type AskFieldType = 'text' | 'textarea' | 'number' | 'select' | 'toggle';
+export type AskFieldType = 'text' | 'textarea' | 'number' | 'select' | 'toggle' | 'range';
+
+/** A choice of a "select" field; `hint` is a second line (e.g. "1600 px"). */
+export interface AskChoice extends SettingChoice {
+  hint?: string;
+}
 
 export interface AskField {
   key: string;
   label: string;
   type: AskFieldType;
   default?: string | number | boolean;
-  options?: SettingChoice[];
+  options?: AskChoice[];
   help?: string;
   placeholder?: string;
   min?: number;
   max?: number;
+  /** For "range" (default 1). */
+  step?: number;
+  /** After a number, e.g. "px" or "%". */
+  unit?: string;
   required?: boolean;
+  /** How a "select" looks: a list (default), tiles with hints, or a row of buttons. */
+  style?: 'list' | 'cards' | 'buttons';
+  /** Half the width, beside another half one. */
+  half?: boolean;
+  /** Shown only while another field has one of these values. */
+  showIf?: { key: string; is: Array<string | number | boolean> };
+  /** Under "More options", closed at first. */
+  more?: boolean;
 }
 
 export interface AskForm {
   title: string;
   message?: string;
+  /** Short facts under the title, e.g. the file's name, pixels and size. */
+  facts?: string[];
   /** The button's words ("Resize"). */
   submit: string;
   fields: AskField[];
@@ -40,6 +59,16 @@ export type AskValues = Record<string, string | number | boolean>;
 
 const str = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+const TYPES: AskFieldType[] = ['text', 'textarea', 'number', 'select', 'toggle', 'range'];
+const STYLES = ['list', 'cards', 'buttons'] as const;
+
+function cleanShowIf(raw: unknown): AskField['showIf'] {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const key = str(r.key, 64);
+  const list = (Array.isArray(r.is) ? r.is : [r.is]).filter((v) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean').slice(0, 20) as Array<string | number | boolean>;
+  return key && list.length ? { key, is: list } : undefined;
+}
 
 /** The form a plugin asked for, checked: at most 20 fields of the known kinds. */
 export function cleanAskForm(raw: unknown): AskForm {
@@ -50,29 +79,55 @@ export function cleanAskForm(raw: unknown): AskForm {
     const x = f as Record<string, unknown>;
     const key = str(x.key, 64);
     if (!key || !/^[A-Za-z0-9._-]+$/.test(key) || fields.some((y) => y.key === key)) continue;
-    const type: AskFieldType = (['text', 'textarea', 'number', 'select', 'toggle'] as const).includes(x.type as AskFieldType) ? (x.type as AskFieldType) : 'text';
+    const type: AskFieldType = TYPES.includes(x.type as AskFieldType) ? (x.type as AskFieldType) : 'text';
     const d = x.default;
+    const hints = new Map(
+      (Array.isArray(x.options) ? x.options : [])
+        .filter((o) => o && typeof o === 'object' && typeof (o as any).hint === 'string')
+        .map((o) => [String((o as any).value ?? ''), String((o as any).hint).slice(0, 60)] as const),
+    );
+    const style = STYLES.includes(x.style as (typeof STYLES)[number]) ? (x.style as AskField['style']) : undefined;
+    const min = num(x.min);
+    const max = num(x.max);
     fields.push({
       key,
       label: str(x.label, 120) ?? key,
       type,
       default: typeof d === 'string' || typeof d === 'number' || typeof d === 'boolean' ? d : undefined,
-      options: type === 'select' ? cleanChoices(x.options) : undefined,
+      options: type === 'select' ? cleanChoices(x.options).map((o) => (hints.get(o.value) ? { ...o, hint: hints.get(o.value) } : o)) : undefined,
       help: str(x.help, 300),
       placeholder: str(x.placeholder, 200),
-      min: num(x.min),
-      max: num(x.max),
+      // A slider needs both ends.
+      min: type === 'range' ? (min ?? 0) : min,
+      max: type === 'range' ? (max ?? 100) : max,
+      step: type === 'range' ? (num(x.step) && num(x.step)! > 0 ? num(x.step) : 1) : undefined,
+      unit: type === 'number' || type === 'range' ? str(x.unit, 8) : undefined,
       required: x.required === true || undefined,
+      style: type === 'select' && style !== 'list' ? style : undefined,
+      half: x.half === true || undefined,
+      showIf: cleanShowIf(x.showIf),
+      more: x.more === true || undefined,
     });
   }
   const remember = str(r.remember, 64);
+  const facts = Array.isArray(r.facts) ? r.facts.map((v) => str(typeof v === 'number' ? String(v) : v, 80)).filter((v): v is string => !!v).slice(0, 6) : [];
   return {
     title: str(r.title, 120) ?? 'Before it starts',
     message: str(r.message, 600),
+    facts: facts.length ? facts : undefined,
     submit: str(r.submit, 40) ?? 'Continue',
     fields,
     remember: remember && /^[A-Za-z0-9._-]+$/.test(remember) ? remember : undefined,
   };
+}
+
+/** Whether a field shows with these values (its showIf, if any, holds). */
+export function fieldShown(form: AskForm, f: AskField, values: AskValues): boolean {
+  if (!f.showIf) return true;
+  const other = form.fields.find((x) => x.key === f.showIf!.key);
+  if (!other || !fieldShown(form, other, values)) return !other;
+  const v = values[other.key];
+  return f.showIf.is.some((x) => x === v || String(x) === String(v));
 }
 
 /** The values to start with: remembered ones (when still valid), else the defaults. */
@@ -82,11 +137,11 @@ export function startValues(form: AskForm, remembered: AskValues | null): AskVal
     const r = remembered?.[f.key];
     const okRemembered =
       r !== undefined &&
-      (f.type === 'toggle' ? typeof r === 'boolean' : f.type === 'number' ? typeof r === 'number' : typeof r === 'string') &&
+      (f.type === 'toggle' ? typeof r === 'boolean' : f.type === 'number' || f.type === 'range' ? typeof r === 'number' : typeof r === 'string') &&
       (f.type !== 'select' || (f.options ?? []).some((o) => o.value === r));
     if (okRemembered) out[f.key] = r!;
-    else if (f.default !== undefined) out[f.key] = f.type === 'number' ? Number(f.default) : f.type === 'toggle' ? !!f.default : String(f.default);
-    else out[f.key] = f.type === 'toggle' ? false : f.type === 'number' ? '' : f.type === 'select' ? (f.options?.[0]?.value ?? '') : '';
+    else if (f.default !== undefined) out[f.key] = f.type === 'number' || f.type === 'range' ? Number(f.default) : f.type === 'toggle' ? !!f.default : String(f.default);
+    else out[f.key] = f.type === 'toggle' ? false : f.type === 'range' ? (f.min ?? 0) : f.type === 'number' ? '' : f.type === 'select' ? (f.options?.[0]?.value ?? '') : '';
   }
   return out;
 }
@@ -95,8 +150,10 @@ export function startValues(form: AskForm, remembered: AskValues | null): AskVal
 export function askProblems(form: AskForm, values: AskValues): Record<string, string> {
   const problems: Record<string, string> = {};
   for (const f of form.fields) {
+    // A hidden field is not filled in: nothing to say about it.
+    if (!fieldShown(form, f, values)) continue;
     const v = values[f.key];
-    if (f.type === 'number') {
+    if (f.type === 'number' || f.type === 'range') {
       if (v === '' || v === undefined) {
         if (f.required) problems[f.key] = 'Needed';
         continue;
@@ -117,7 +174,7 @@ export function finalValues(form: AskForm, values: AskValues): AskValues {
   const out: AskValues = {};
   for (const f of form.fields) {
     const v = values[f.key];
-    out[f.key] = f.type === 'number' ? (v === '' || v === undefined ? '' : Number(v)) : f.type === 'toggle' ? !!v : String(v ?? '');
+    out[f.key] = f.type === 'number' || f.type === 'range' ? (v === '' || v === undefined ? '' : Number(v)) : f.type === 'toggle' ? !!v : String(v ?? '');
   }
   return out;
 }

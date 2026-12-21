@@ -5,7 +5,8 @@ import {
   Terminal, RefreshCw, Upload, Download, Puzzle
 } from 'lucide-react';
 import { usePluginStore } from '../../stores/pluginStore';
-import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
+import { commandPlaces } from '../../lib/pluginContributions';
+import { CommandIcon, PluginMenuIcon, commandsFor, groupByPlugin } from '../plugins/PluginActions';
 import { activeSelection, runCommandOnFiles } from '../../lib/pluginCommands';
 import { ContextMenu, type MenuItem } from './sidebar/ContextMenu';
 import { useFileSystemStore, toolInFront } from '../../stores/fileSystemStore';
@@ -198,54 +199,75 @@ export function Toolbar() {
   );
 }
 
-/** Plugin commands offered on the toolbar ("where": ["toolbar"]), for the selected files. */
+/**
+ * What plugins can do with the selected files: the button shows the plugin
+ * (its icon and name) when one fits the selection, e.g. "Image tools" while
+ * pictures are selected; its menu lists the commands, by plugin.
+ */
 function PluginCommandsMenu() {
   const all = usePluginStore((s) => s.registeredCommands);
-  const commands = all.filter((c) => commandPlaces(c).includes('toolbar'));
+  // Drawn again when the selection or the pane in front changes.
+  useFileSystemStore((s) => (s.activePane === 'local' ? s.selectedLocalPaths : s.selectedRemotePaths));
+  useFileSystemStore((s) => s.activePane);
   const anchor = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   // The menu closes on any click outside it, the button's too: that click
   // must not open it again.
   const closedAt = useRef(0);
-  if (commands.length === 0) return null;
+  const offered = all.filter((c) => commandPlaces(c).includes('toolbar') || commandPlaces(c).includes('file-menu'));
+  if (offered.length === 0) return null;
+  const { files, connectionId } = activeSelection();
+  const fitting = groupByPlugin(commandsFor(all, files));
+  const one = fitting.length === 1 ? fitting[0] : null;
   const close = () => {
     closedAt.current = Date.now();
     setOpen(null);
   };
 
   const show = () => {
-    const { files, connectionId } = activeSelection();
-    const plugins = [...new Set(commands.map((c) => c.pluginName))];
     const items: MenuItem[] = [];
-    for (const plugin of plugins) {
-      if (plugins.length > 1) items.push({ kind: 'header', label: plugin });
-      for (const c of commands.filter((x) => x.pluginName === plugin)) {
-        const applies = commandApplies(c, files);
-        items.push({
-          kind: 'item',
-          label: c.title,
-          disabled: !applies,
-          hint: applies
-            ? `${c.pluginName}: ${files.length} selected`
-            : files.length === 0
-              ? 'Select files first'
-              : `Not for these files${c.files ? ` (only ${c.files}${c.folders ? ' and folders' : ''})` : ''}`,
-          onSelect: () => void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId),
-        });
+    if (fitting.length) {
+      for (const g of fitting) {
+        if (fitting.length > 1) items.push({ kind: 'header', label: g.pluginName });
+        for (const c of g.commands) {
+          items.push({
+            kind: 'item',
+            label: c.title,
+            icon: <CommandIcon cmd={c} />,
+            hint: `${g.pluginName}: ${files.length === 1 ? files[0].name : `${files.length} selected`}`,
+            onSelect: () => void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId),
+          });
+        }
+      }
+    } else {
+      // Nothing fits: what there is, and what it needs.
+      items.push({ kind: 'header', label: files.length ? 'Nothing here for these files' : 'Select files to use these' });
+      for (const g of groupByPlugin(offered)) {
+        for (const c of g.commands) {
+          items.push({
+            kind: 'item',
+            label: `${g.pluginName}: ${c.title}`,
+            icon: <PluginMenuIcon pluginId={g.pluginId} />,
+            disabled: true,
+            hint: c.files ? `For ${c.files}${c.folders ? ' and folders' : ''}` : c.folders ? 'For files and folders' : 'For any file',
+            onSelect: () => {},
+          });
+        }
       }
     }
     const r = anchor.current?.getBoundingClientRect();
     setOpen({ x: r?.left ?? 0, y: (r?.bottom ?? 0) + 4, items });
   };
+  const Mark = one ? ({ size = 13 }: { size?: number }) => <PluginMenuIcon pluginId={one.pluginId} size={size + 2} /> : Puzzle;
 
   return (
     <>
       <div className="w-px h-4 bg-border mx-1" />
       <span ref={anchor} className="inline-flex shrink-0">
         <ToolbarButton
-          icon={Puzzle}
-          label="Plugins"
-          secondary
+          icon={Mark}
+          label={one ? one.pluginName : 'Plugins'}
+          secondary={!one}
           menu
           expanded={!!open}
           onClick={() => (open ? close() : Date.now() - closedAt.current > 300 && show())}

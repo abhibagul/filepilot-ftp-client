@@ -77,6 +77,8 @@ export interface PluginCommand {
   files?: string;
   /** Also for folders. */
   folders?: boolean;
+  /** Its icon among the plugin's other commands (a name of the icons plugins may use). */
+  icon?: string;
 }
 
 export interface PluginPreview {

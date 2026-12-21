@@ -163,7 +163,8 @@
           "items": { "enum": ["file-menu", "palette", "toolbar"] }
         },
         "files": { "description": "Only for files like these, e.g. \"*.jpg, *.png\" (default: any file).", "type": "string" },
-        "folders": { "description": "Also for folders.", "type": "boolean" }
+        "folders": { "description": "Also for folders.", "type": "boolean" },
+        "icon": { "description": "Its icon beside its title in menus with the plugin's other commands: a lucide icon name the plugin guide lists, e.g. \"Image\". Alone, a command shows the plugin's own icon.", "type": "string" }
       }
     },
     "preview": {

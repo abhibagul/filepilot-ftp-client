@@ -5,9 +5,9 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { CircleAlert, CircleCheck, ExternalLink, Square, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronRight, CircleAlert, CircleCheck, ExternalLink, Square, TriangleAlert, X } from 'lucide-react';
 import { usePluginStore } from '../../stores/pluginStore';
-import { askProblems, finalValues, usePluginUi, type AskField, type AskValues, type PluginRun, type ResultStatus } from '../../lib/pluginUi';
+import { askProblems, fieldShown, finalValues, usePluginUi, type AskField, type AskValues, type PluginRun, type ResultStatus } from '../../lib/pluginUi';
 import { Switch } from '../layout/settings/PreferencesCards';
 import { PluginTile, pluginIconName } from './PluginParts';
 
@@ -41,36 +41,103 @@ function useEscape(onEscape: () => void, on: boolean) {
 
 // ── The question before a command runs ───────────────────────────────────
 
-function AskInput({ f, value, onChange, problem }: { f: AskField; value: AskValues[string]; onChange: (v: AskValues[string]) => void; problem?: string }) {
+type Change = (v: AskValues[string]) => void;
+
+/** A "select" as tiles, each with its hint under the label. */
+function ChoiceCards({ f, value, onChange }: { f: AskField; value: AskValues[string]; onChange: Change }) {
+  const options = f.options ?? [];
+  return (
+    <div role="radiogroup" aria-label={f.label} className="grid gap-1.5 grid-cols-[repeat(auto-fill,minmax(118px,1fr))]">
+      {options.map((o) => {
+        const on = String(value) === o.value;
+        return (
+          <button
+            key={o.value}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            onClick={() => onChange(o.value)}
+            className={`relative text-left px-2.5 py-2 rounded-lg border cursor-pointer transition-colors min-w-0 ${
+              on ? 'border-brand-500 bg-brand-500/10' : 'border-border bg-surface-2 hover:bg-surface-hover hover:border-border-hover'
+            }`}
+          >
+            <span className={`block text-[12px] font-semibold leading-tight pr-4 ${on ? 'text-text-primary' : 'text-text-secondary'}`}>{o.label}</span>
+            {o.hint && <span className="block mt-0.5 text-[11px] text-text-muted truncate">{o.hint}</span>}
+            {on && <Check size={12} className="absolute top-2 right-2 text-brand-400" aria-hidden />}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A "select" as a row of buttons, one pressed. */
+function ChoiceButtons({ f, value, onChange }: { f: AskField; value: AskValues[string]; onChange: Change }) {
+  return (
+    <div role="radiogroup" aria-label={f.label} className="flex p-0.5 rounded-lg bg-surface-2 border border-border">
+      {(f.options ?? []).map((o) => {
+        const on = String(value) === o.value;
+        return (
+          <button
+            key={o.value}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            title={o.hint}
+            onClick={() => onChange(o.value)}
+            className={`flex-1 min-w-0 h-7 px-2 rounded-md text-[12px] font-semibold truncate cursor-pointer border-none transition-colors ${
+              on ? 'bg-surface-1 text-text-primary shadow-sm ring-1 ring-brand-500/60' : 'bg-transparent text-text-muted hover:text-text-primary'
+            }`}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function AskInput({ f, value, onChange, problem }: { f: AskField; value: AskValues[string]; onChange: Change; problem?: string }) {
   const id = `ask-${f.key}`;
   if (f.type === 'toggle') {
     return (
       <div className="space-y-1">
-        <div className="flex items-center justify-between gap-3 px-3 h-9 rounded-lg bg-surface-2 border border-border">
+        <div className="flex items-center justify-between gap-3 px-3 min-h-9 py-1.5 rounded-lg bg-surface-2 border border-border">
           <span className="text-[12px] font-semibold text-text-primary">{f.label}</span>
           <Switch checked={!!value} onChange={(on) => onChange(on)} label={f.label} />
         </div>
-        {f.help && <p className="m-0 text-[11px] text-text-muted">{f.help}</p>}
+        {f.help && <p className="m-0 text-[11px] leading-snug text-text-muted">{f.help}</p>}
       </div>
     );
   }
-  return (
-    <div className="space-y-1 min-w-0">
-      <label htmlFor={id} className="flex items-center justify-between gap-2 text-[12px] font-semibold text-text-secondary">
-        <span>{f.label}</span>
-        {problem && <span className="text-[11px] font-semibold text-accent-red">{problem}</span>}
-      </label>
-      {f.type === 'select' ? (
-        <select id={id} value={String(value ?? '')} onChange={(e) => onChange(e.target.value)} className={`${inputCls} cursor-pointer`}>
-          {(f.options ?? []).map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      ) : f.type === 'textarea' ? (
-        <textarea id={id} value={String(value ?? '')} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} rows={4} className={`${inputCls} h-auto py-2 resize-y`} />
-      ) : (
+  const control =
+    f.type === 'select' && f.style === 'cards' ? (
+      <ChoiceCards f={f} value={value} onChange={onChange} />
+    ) : f.type === 'select' && f.style === 'buttons' ? (
+      <ChoiceButtons f={f} value={value} onChange={onChange} />
+    ) : f.type === 'select' ? (
+      <select id={id} value={String(value ?? '')} onChange={(e) => onChange(e.target.value)} className={`${inputCls} cursor-pointer`}>
+        {(f.options ?? []).map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.hint ? `${o.label} (${o.hint})` : o.label}
+          </option>
+        ))}
+      </select>
+    ) : f.type === 'range' ? (
+      <input
+        id={id}
+        type="range"
+        value={Number(value ?? f.min ?? 0)}
+        min={f.min}
+        max={f.max}
+        step={f.step}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full h-5 accent-[var(--color-brand-500)] cursor-pointer"
+      />
+    ) : f.type === 'textarea' ? (
+      <textarea id={id} value={String(value ?? '')} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} rows={4} className={`${inputCls} h-auto py-2 resize-y`} />
+    ) : (
+      <div className="relative">
         <input
           id={id}
           type={f.type === 'number' ? 'number' : 'text'}
@@ -79,10 +146,28 @@ function AskInput({ f, value, onChange, problem }: { f: AskField; value: AskValu
           max={f.max}
           placeholder={f.placeholder}
           onChange={(e) => onChange(e.target.value)}
-          className={`${inputCls} ${problem ? '!border-accent-red' : ''}`}
+          className={`${inputCls} ${f.unit ? 'pr-9' : ''} ${problem ? '!border-accent-red' : ''}`}
         />
-      )}
-      {f.help && <p className="m-0 text-[11px] text-text-muted">{f.help}</p>}
+        {f.unit && <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-text-muted pointer-events-none">{f.unit}</span>}
+      </div>
+    );
+  return (
+    <div className="space-y-1.5 min-w-0">
+      <label htmlFor={id} className="flex items-center justify-between gap-2 text-[12px] font-semibold text-text-secondary">
+        <span>{f.label}</span>
+        {problem ? (
+          <span className="text-[11px] font-semibold text-accent-red">{problem}</span>
+        ) : (
+          f.type === 'range' && (
+            <span className="text-[12px] font-bold text-text-primary tabular-nums">
+              {String(value ?? '')}
+              {f.unit ?? ''}
+            </span>
+          )
+        )}
+      </label>
+      {control}
+      {f.help && <p className="m-0 text-[11px] leading-snug text-text-muted">{f.help}</p>}
     </div>
   );
 }
@@ -91,28 +176,46 @@ function AskDialog() {
   const ask = usePluginUi((s) => s.ask);
   const [values, setValues] = useState<AskValues>({});
   const [tried, setTried] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   useEffect(() => {
     if (ask) {
       setValues(ask.values);
       setTried(false);
+      setMoreOpen(false);
     }
   }, [ask]);
   useEscape(() => ask?.resolve(null), !!ask);
   if (!ask) return null;
   const { form } = ask;
   const problems = askProblems(form, values);
+  const shown = form.fields.filter((f) => fieldShown(form, f, values));
+  const main = shown.filter((f) => !f.more);
+  const more = shown.filter((f) => f.more);
   const submit = () => {
     setTried(true);
-    if (Object.keys(problems).length) return;
+    if (Object.keys(problems).length) {
+      if (more.some((f) => problems[f.key])) setMoreOpen(true);
+      return;
+    }
     ask.resolve(finalValues(form, values));
   };
-  // Short fields side by side; long ones and switches across.
-  const half = (f: AskField) => f.type === 'number' || (f.type === 'select' && form.fields.length > 2);
+  // A form that says how to lay itself out gets that; an older one: short fields side by side.
+  const laidOut = form.fields.some((f) => f.half || f.style || f.more || f.showIf);
+  const half = (f: AskField) => (laidOut ? !!f.half : f.type === 'number' || (f.type === 'select' && form.fields.length > 2));
+  const grid = (fields: AskField[]) => (
+    <div className="grid grid-cols-2 gap-x-3 gap-y-4">
+      {fields.map((f) => (
+        <div key={f.key} className={half(f) ? '' : 'col-span-2'}>
+          <AskInput f={f} value={values[f.key]} onChange={(v) => setValues((x) => ({ ...x, [f.key]: v }))} problem={tried ? problems[f.key] : undefined} />
+        </div>
+      ))}
+    </div>
+  );
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="plugin-ask-title" className="fixed inset-0 z-[100] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-fade-in" onClick={() => ask.resolve(null)} />
       <form
-        className="relative w-full max-w-md bg-surface-1 border border-border rounded-[14px] shadow-2xl text-left animate-scale-in"
+        className="relative w-full max-w-[480px] bg-surface-1 border border-border rounded-[14px] shadow-2xl text-left animate-scale-in"
         onSubmit={(e) => {
           e.preventDefault();
           submit();
@@ -121,21 +224,42 @@ function AskDialog() {
         <div className="flex items-start gap-3 p-5 pb-4">
           <PluginMark pluginId={ask.pluginId} size={36} />
           <div className="min-w-0 flex-1">
-            <h2 id="plugin-ask-title" className="m-0 text-sm font-bold text-text-primary">
+            <h2 id="plugin-ask-title" className="m-0 text-sm font-bold text-text-primary break-words line-clamp-2">
               {form.title}
             </h2>
             <p className="m-0 mt-0.5 text-[11px] text-text-muted">{ask.pluginName}</p>
           </div>
+          <button type="button" onClick={() => ask.resolve(null)} aria-label="Cancel" className="p-1 -mt-0.5 rounded-md text-text-muted hover:text-text-primary hover:bg-surface-hover bg-transparent border-none cursor-pointer">
+            <X size={15} />
+          </button>
         </div>
-        <div className="px-5 pb-5 space-y-3.5 max-h-[60vh] overflow-y-auto">
-          {form.message && <p className="m-0 text-xs leading-relaxed text-text-secondary whitespace-pre-line">{form.message}</p>}
-          <div className="grid grid-cols-2 gap-x-3 gap-y-3.5">
-            {form.fields.map((f) => (
-              <div key={f.key} className={half(f) ? '' : 'col-span-2'}>
-                <AskInput f={f} value={values[f.key]} onChange={(v) => setValues((x) => ({ ...x, [f.key]: v }))} problem={tried ? problems[f.key] : undefined} />
-              </div>
+        {form.facts && (
+          <div className="mx-5 mb-4 flex flex-wrap gap-1.5">
+            {form.facts.map((t, i) => (
+              <span key={i} title={t} className={`max-w-full truncate px-2 h-6 inline-flex items-center rounded-md bg-surface-2 border border-border text-[11px] ${i === 0 ? 'font-semibold text-text-primary' : 'text-text-secondary'}`}>
+                {t}
+              </span>
             ))}
           </div>
+        )}
+        <div className="px-5 pb-5 space-y-4 max-h-[62vh] overflow-y-auto">
+          {form.message && <p className="m-0 text-xs leading-relaxed text-text-secondary whitespace-pre-line">{form.message}</p>}
+          {grid(main)}
+          {more.length > 0 && (
+            <div className="rounded-lg border border-border">
+              <button
+                type="button"
+                aria-expanded={moreOpen}
+                onClick={() => setMoreOpen((o) => !o)}
+                className="w-full flex items-center gap-1.5 h-9 px-3 bg-transparent border-none cursor-pointer text-[12px] font-semibold text-text-secondary hover:text-text-primary"
+              >
+                <ChevronRight size={13} className={`transition-transform ${moreOpen ? 'rotate-90' : ''}`} aria-hidden />
+                More options
+                {!moreOpen && <span className="ml-auto text-[11px] font-normal text-text-muted truncate">{more.map((f) => f.label).join(' · ')}</span>}
+              </button>
+              {moreOpen && <div className="px-3 pb-3 pt-1">{grid(more)}</div>}
+            </div>
+          )}
         </div>
         <div className="flex justify-end gap-2 px-5 py-3.5 border-t border-border bg-surface-2/60 rounded-b-[14px]">
           <button type="button" className={btn} onClick={() => ask.resolve(null)}>

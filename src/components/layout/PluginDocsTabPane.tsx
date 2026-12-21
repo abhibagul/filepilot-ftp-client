@@ -282,7 +282,9 @@ export function PluginDocsTabPane() {
               A command acts on files the user chose: in the right-click menu (<code className={c}>"file-menu"</code>, the default),
               the command palette (<code className={c}>"palette"</code>) and/or the Plugins menu of the toolbar (
               <code className={c}>"toolbar"</code>), as listed in <code className={c}>where</code>. <code className={c}>files</code> limits it to names like{' '}
-              <code className={c}>*.jpg, *.png</code>; <code className={c}>folders: true</code> also offers it for folders.
+              <code className={c}>*.jpg, *.png</code>; <code className={c}>folders: true</code> also offers it for folders. A plugin's commands show with its own icon: alone as one
+              row of the right-click menu, several in a submenu named after the plugin, where <code className={c}>icon</code> (a name from
+              the list below) marks each one. When the selection fits, the toolbar's plugin button and the preview sidebar offer them too.
             </P>
             <Code copy>{`FilePilotAPI.registerCommand('word-count', async (ctx) => {
   // ctx.files: [{ name, path, isDir, size }]; ctx.server: its server's name or null
@@ -301,7 +303,11 @@ export function PluginDocsTabPane() {
             <h3 className="m-0 text-sm font-bold text-text-primary">Asking first, progress and the result</h3>
             <P>
               <code className={c}>ctx.ask(form)</code> asks before going on, in a FilePilot dialog with your fields (text, textarea,
-              number, select, toggle); <code className={c}>remember</code> starts with the last answer. It gives the values, or{' '}
+              number, select, toggle, range). A select can be tiles with a hint each (<code className={c}>style: 'cards'</code>) or a
+              row of buttons (<code className={c}>'buttons'</code>); <code className={c}>half</code> puts two fields side by side,{' '}
+              <code className={c}>showIf</code> shows a field only for some answers of another, <code className={c}>more</code> tucks it
+              under More options, and <code className={c}>facts</code> says what was chosen under the title.{' '}
+              <code className={c}>remember</code> starts with the last answer. It gives the values, or{' '}
               <code className={c}>null</code> when the person cancels: then return without a result and FilePilot says nothing.{' '}
               <code className={c}>ctx.progress(done, total, text)</code> shows a card with a bar and Stop; it gives{' '}
               <code className={c}>false</code> once Stop is pressed (and file and SSH calls fail from then on). Return a title, figures,
@@ -310,9 +316,17 @@ export function PluginDocsTabPane() {
             <Code copy>{`FilePilotAPI.registerCommand('resize', async (ctx) => {
   const answer = await ctx.ask({
     title: 'Resize pictures', submit: 'Resize', remember: 'resize',
+    facts: [ctx.files.length + ' pictures'],          // short facts under the title
     fields: [
-      { key: 'width', label: 'Width (px)', type: 'number', default: 1600, min: 16, required: true },
-      { key: 'format', label: 'Save as', type: 'select', options: ['webp', 'jpeg'], default: 'webp' },
+      { key: 'size', label: 'Size', type: 'select', style: 'cards', default: 'web', options: [
+        { value: 'web', label: 'Web pages', hint: '1600 px' },
+        { value: 'custom', label: 'Custom', hint: 'Your width' },
+      ] },
+      { key: 'width', label: 'Width', type: 'number', unit: 'px', half: true, default: 1200,
+        showIf: { key: 'size', is: ['custom'] } },     // only while "Custom" is chosen
+      { key: 'format', label: 'Save as', type: 'select', style: 'buttons', options: ['webp', 'jpeg'], default: 'webp' },
+      { key: 'quality', label: 'Quality', type: 'range', min: 30, max: 100, default: 82 },
+      { key: 'suffix', label: 'Add to the name', default: '-small', more: true },   // under More options
     ],
   });
   if (!answer) return;                              // cancelled

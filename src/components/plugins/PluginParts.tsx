@@ -10,7 +10,7 @@ import {
   CircleCheck, CircleX, CircleAlert, TriangleAlert, Info, RefreshCw, Play, Pause, Download, ExternalLink, Clock,
   HardDrive, Plus, Minus, X, Check, ChevronRight, ChevronLeft, Eye, EyeOff, Pencil, Sparkles, Gauge, Flame, Images, Scissors,
   Inbox, Hash, CloudOff, Plug, Unplug, Megaphone, Palette, Layers, ListChecks, Settings2, ShieldAlert, Key,
-  LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban,
+  LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban, Scaling, Ruler, Shrink, FileImage,
   type LucideIcon,
 } from 'lucide-react';
 import { type PluginManifest } from '../../stores/pluginStore';
@@ -36,7 +36,7 @@ const PANEL_ICONS: Record<string, LucideIcon> = {
   CircleCheck, CircleX, CircleAlert, TriangleAlert, Info, RefreshCw, Play, Pause, Download, ExternalLink, Clock,
   HardDrive, Plus, Minus, X, Check, ChevronRight, ChevronLeft, Eye, EyeOff, Pencil, Sparkles, Gauge, Flame, Images, Scissors,
   Inbox, Hash, CloudOff, Plug, Unplug, Megaphone, Palette, Layers, ListChecks, Settings2, ShieldAlert, Key,
-  LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban,
+  LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban, Scaling, Ruler, Shrink, FileImage,
 };
 export const PANEL_ICON_NAMES = Object.keys(PANEL_ICONS);
 

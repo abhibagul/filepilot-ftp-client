@@ -7,6 +7,7 @@ import { formatBytes } from '../../lib/formatters';
 import { kindLabel, octalOf } from './propertiesView';
 import { usePluginStore } from '../../stores/pluginStore';
 import { PluginPreviewBox } from '../plugins/PluginPreviewBox';
+import { PluginActionButtons } from '../plugins/PluginActions';
 
 interface PreviewSidebarProps {
   entry: RemoteEntry | null;
@@ -199,6 +200,12 @@ export function PreviewSidebar({ entry, connectionId, onClose }: PreviewSidebarP
           <h3 className="m-0 text-[12.5px] font-semibold text-text-primary break-all leading-snug">{entry.name}</h3>
           <p className="m-0 mt-0.5 text-[11.5px] text-text-secondary">{facts}</p>
         </div>
+
+        {/* What plugins can do with it */}
+        <PluginActionButtons
+          files={[{ name: entry.name, path: entry.path, isDir: entry.entry_type === 'directory', size: entry.size ?? 0 }]}
+          connectionId={connectionId === 'local' ? null : connectionId}
+        />
 
         <dl className="m-0 text-[11.5px]">
           {entry.modified && (
