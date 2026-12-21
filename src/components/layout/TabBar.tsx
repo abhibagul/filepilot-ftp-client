@@ -35,7 +35,6 @@ import {
   XSquare,
   Workflow,
   ArrowRightToLine,
-  Puzzle,
   RotateCcw,
 } from 'lucide-react';
 import { useFileSystemStore, type FileSystemTab } from '../../stores/fileSystemStore';
@@ -50,6 +49,7 @@ import { canDropOnPlace, dropOnPlace } from '../../lib/placesDrop';
 import { ContextMenu, type MenuItem } from './sidebar/ContextMenu';
 import { tabActions } from './tabMenu';
 import { CARD_WIDTH, PlaceCard, ToolCard } from './TabCard';
+import { TabPluginIcon } from '../plugins/PluginActions';
 
 const GAP = 2;
 /** Pointer movement before a press becomes a drag. */
@@ -356,17 +356,18 @@ export const TabBar: React.FC = () => {
     });
   };
 
-  const iconOf = (tab: FileSystemTab, size = 13) => {
+  const iconOf = (tab: FileSystemTab, size = 13, card = false) => {
     const props = { size, className: 'shrink-0' };
     switch (tab.type) {
       case 'macro-editor':
         return <FileCode {...props} />;
       case 'macro-docs':
         return <HelpCircle {...props} />;
+      // A plugin's own picture (larger on its hover card, where it has room).
       case 'plugin-panel':
-        return <LayoutPanelLeft {...props} />;
+        return <TabPluginIcon pluginId={tab.pluginId} size={size} pictureSize={card ? 26 : size + 1} fallback={LayoutPanelLeft} />;
       case 'plugin-details':
-        return <Puzzle {...props} />;
+        return <TabPluginIcon pluginId={tab.pluginId} size={size} pictureSize={card ? 26 : size + 1} />;
       case 'plugin-docs':
         return <BookOpen {...props} />;
       case 'ssh-macro-editor':
@@ -498,7 +499,7 @@ export const TabBar: React.FC = () => {
   const toolCard = (tab: FileSystemTab, at: { left: number; top: number }) => (
     <ToolCard
       tab={tab}
-      icon={iconOf(tab, 17)}
+      icon={iconOf(tab, 17, true)}
       front={tab.id === front}
       running={tab.type === 'workflow-editor' && !!tab.workflowId && !!live[tab.workflowId]}
       left={at.left}

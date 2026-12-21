@@ -4,6 +4,7 @@
  */
 import { Puzzle } from 'lucide-react';
 import { usePluginStore, type RegisteredCommand } from '../../stores/pluginStore';
+import { usePluginCatalogStore } from '../../stores/pluginCatalogStore';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
 import { placeOf, runCommandOnFiles, type PaneSide } from '../../lib/pluginCommands';
@@ -18,6 +19,21 @@ export function PluginMenuIcon({ pluginId, size = 14 }: { pluginId: string; size
     return <img src={picture} alt="" aria-hidden draggable={false} className="shrink-0 rounded-[3px] object-contain" style={{ width: size, height: size }} />;
   }
   return <PanelIcon name={pluginIconName(plugin?.manifest)} size={size - 2} fallback={Puzzle} />;
+}
+
+/**
+ * A plugin's picture on its tabs and their hover cards: its own icon
+ * (installed, else from the catalogue), else `fallback`. `pictureSize`: a
+ * picture may be drawn larger than the line icon it replaces.
+ */
+export function TabPluginIcon({ pluginId, size = 13, pictureSize = size + 1, fallback: Fallback = Puzzle }: { pluginId?: string; size?: number; pictureSize?: number; fallback?: React.ComponentType<{ size?: number; className?: string }> }) {
+  const installed = usePluginStore((s) => s.plugins.find((p) => p.manifest.id === pluginId)?.icon);
+  const listed = usePluginCatalogStore((s) => s.catalog?.find((c) => c.id === pluginId)?.icon);
+  const picture = safeIcon(installed) ?? safeIcon(listed);
+  if (picture) {
+    return <img src={picture} alt="" aria-hidden draggable={false} className="shrink-0 rounded-[3px] object-contain" style={{ width: pictureSize, height: pictureSize }} />;
+  }
+  return <Fallback size={size} className="shrink-0" />;
 }
 
 /** A command's own icon (manifest "icon"), else its plugin's. */
