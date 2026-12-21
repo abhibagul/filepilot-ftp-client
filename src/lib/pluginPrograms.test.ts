@@ -25,7 +25,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 vi.mock('../stores/transferStore', () => ({ waitForTransfer: vi.fn(), useTransferStore: { getState: () => ({ reports: {} }) } }));
 vi.mock('./notifications', () => ({ notifyDesktop: vi.fn() }));
 
-import { connectionDetails, launchArgs, programConsent, runsAnything } from './pluginPrograms';
+import { connectionDetails, launchArgs, launchConnection, programConsent, runsAnything } from './pluginPrograms';
 import { connectBridge, handleContextCall, runPluginCommandOutcome } from './pluginBridge';
 import { commandApplies, commandOn, readGrant, type PluginCommand } from './pluginContributions';
 import { useConnectionStore } from '../stores/connectionStore';
@@ -72,12 +72,21 @@ describe('the words a program gets', () => {
   it('turns passwords, keys and texts into files FilePilot makes', () => {
     useConnectionStore.setState({ sessions: { c1: session({ private_key: 'PuTTY-User-Key-File-3: ssh-ed25519\n…', private_key_passphrase: 'x' }, 'pw') } as never });
     const { args, shown } = launchArgs(['-ssh', 22, { password: true }, { key: 'openssh' }, { file: 'cd /var/www', name: 'cd.sh' }], 'c1');
+    // Only markers: the backend looks the password and key up (a saved one is a keychain reference).
     expect(args).toEqual([
       { kind: 'text', value: '-ssh' },
       { kind: 'text', value: '22' },
-      { kind: 'secretFile', value: 'pw' },
-      { kind: 'keyFile', text: 'PuTTY-User-Key-File-3: ssh-ed25519\n…', path: undefined, passphrase: 'x', format: 'openssh' },
+      { kind: 'password' },
+      { kind: 'key', format: 'openssh' },
       { kind: 'tempFile', text: 'cd /var/www', name: 'cd.sh', executable: false },
+    ]);
+    expect(JSON.stringify(args)).not.toContain('pw');
+    expect(launchConnection('c1')).toEqual({ password: 'pw', profileId: 'p1', options: { private_key: 'PuTTY-User-Key-File-3: ssh-ed25519\n…', private_key_passphrase: 'x' } });
+    // A key kept in the keychain counts too.
+    useConnectionStore.setState({ sessions: { c1: session({ secret_options: 'private_key,private_key_passphrase' }, 'cred-1') } as never });
+    expect(launchArgs([{ key: 'ppk' }, { file: 'ssh -i "{{keyFile}}"', key: 'openssh' }], 'c1').args).toEqual([
+      { kind: 'key', format: 'ppk' },
+      { kind: 'tempFile', text: 'ssh -i "{{keyFile}}"', name: undefined, executable: false, keyFormat: 'openssh' },
     ]);
     // What the person sees never holds the password.
     expect(shown.join(' ')).not.toContain('pw');
@@ -168,8 +177,10 @@ describe('a command that opens a program', () => {
       { kind: 'text', value: '-ssh' },
       { kind: 'text', value: 'deploy@shop.example.com' },
       { kind: 'text', value: '-pwfile' },
-      { kind: 'secretFile', value: 'pw' },
+      { kind: 'password' },
     ]);
+    // The connection as the app holds it: the backend resolves its password.
+    expect((launched[0].options as { connection: unknown }).connection).toEqual({ password: 'pw', profileId: 'p1', options: {} });
     expect(seen.connection.details.host).toBe('shop.example.com');
     expect(seen.otherPane).toEqual({ path: 'C:/work', server: null, connection: null });
     expect(['windows', 'mac', 'linux']).toContain(seen.platform);

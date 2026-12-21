@@ -16,7 +16,7 @@ import { useModalStore } from '../stores/modalStore';
 import { isProduction, webUrlFor } from './connectionMeta';
 import { describeChanges } from './changedFiles';
 import { askPerson, cleanOutcome, endRun, reportProgress, runStopped, startRun, type PluginOutcome } from './pluginUi';
-import { connectionDetails, launchArgs, platformName, programConsent } from './pluginPrograms';
+import { connectionDetails, launchArgs, launchConnection, platformName, programConsent } from './pluginPrograms';
 
 export interface PluginInfo {
   id: string;
@@ -184,7 +184,10 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       }
       await programConsent(pluginId, name, program, shown, inv.interactive);
       inv.log(`Opening ${program.name}`);
+      // Only when it hands over a password or key: the backend finds them from this.
+      const secret = args.some((x) => x.kind === 'password' || x.kind === 'key' || (x.kind === 'tempFile' && x.keyFormat));
       const out = await api.launchProgram(program.path, args, {
+        connection: secret ? launchConnection(connection) : null,
         cwd,
         wait: o.wait === true,
         timeoutSecs: Number(o.timeout) || undefined,

@@ -736,9 +736,19 @@ export interface FoundProgram {
 /** One word of a command line, or a file FilePilot makes for it (programs.rs). */
 export type LaunchArg =
   | { kind: 'text'; value: string }
-  | { kind: 'tempFile'; text: string; name?: string; executable?: boolean; key?: { text?: string; path?: string; passphrase?: string; format: 'ppk' | 'openssh' } }
-  | { kind: 'secretFile'; value: string }
-  | { kind: 'keyFile'; text?: string; path?: string; passphrase?: string; format: 'ppk' | 'openssh' };
+  | { kind: 'tempFile'; text: string; name?: string; executable?: boolean; keyFormat?: 'ppk' | 'openssh' }
+  /** The connection's password, in a file (the backend reads it from the keychain). */
+  | { kind: 'password' }
+  /** The connection's private key as this kind of file. */
+  | { kind: 'key'; format: 'ppk' | 'openssh' };
+
+/** The connection a program is opened for, as the app holds it (its secrets are looked up by the backend). */
+export interface LaunchConnection {
+  /** The typed password, or the keychain reference of a saved one. */
+  password?: string;
+  profileId?: string | null;
+  options?: Record<string, string>;
+}
 
 export interface LaunchOutput {
   code: number | null;
@@ -758,9 +768,9 @@ export async function programInfo(program: string): Promise<FoundProgram | null>
 export async function launchProgram(
   program: string,
   args: LaunchArg[],
-  options: { cwd?: string; wait?: boolean; timeoutSecs?: number; keepFilesSecs?: number } = {},
+  options: { cwd?: string; wait?: boolean; timeoutSecs?: number; keepFilesSecs?: number; connection?: LaunchConnection | null } = {},
 ): Promise<LaunchOutput | null> {
-  return invoke('launch_program', { program, args, cwd: options.cwd ?? null, wait: options.wait ?? false, timeoutSecs: options.timeoutSecs ?? null, keepFilesSecs: options.keepFilesSecs ?? null });
+  return invoke('launch_program', { program, args, connection: options.connection ?? null, cwd: options.cwd ?? null, wait: options.wait ?? false, timeoutSecs: options.timeoutSecs ?? null, keepFilesSecs: options.keepFilesSecs ?? null });
 }
 
 /** A server's file downloaded to a temporary folder (kept until FilePilot closes): its local path. */

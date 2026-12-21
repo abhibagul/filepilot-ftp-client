@@ -5,7 +5,7 @@
  * program (programs.rs); passwords and keys never reach the plugin.
  */
 import * as api from './tauri-api';
-import type { LaunchArg, FoundProgram } from './tauri-api';
+import type { LaunchArg, LaunchConnection, FoundProgram } from './tauri-api';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useModalStore } from '../stores/modalStore';
 
@@ -39,12 +39,24 @@ function sessionOf(connectionId: string) {
   return useConnectionStore.getState().sessions[connectionId];
 }
 
-/** The private key a connection signs in with: its text or its file. */
-function keyOf(options: Record<string, string> | undefined): { text?: string; path?: string; passphrase?: string } | null {
+/**
+ * The private key a connection signs in with, as far as the page knows it:
+ * its text, its file, or kept in the keychain (named in secret_options: only
+ * the backend reads it).
+ */
+function keyOf(options: Record<string, string> | undefined): { text?: string; path?: string; inKeychain: boolean } | null {
   const text = options?.private_key?.trim();
   const path = options?.private_key_path?.trim();
-  if (!text && !path) return null;
-  return { text: text || undefined, path: text ? undefined : path, passphrase: options?.private_key_passphrase || undefined };
+  const inKeychain = (options?.secret_options ?? '').split(',').map((s) => s.trim()).includes('private_key');
+  if (!text && !path && !inKeychain) return null;
+  return { text: text || undefined, path: text ? undefined : path, inKeychain: !text && !path && inKeychain };
+}
+
+/** What the backend needs to find the connection's password and key (never the secrets themselves). */
+export function launchConnection(connectionId: string | undefined): LaunchConnection | null {
+  const session = connectionId ? sessionOf(connectionId) : undefined;
+  if (!session) return null;
+  return { password: session.request.password, profileId: session.profileId ?? null, options: session.request.options ?? {} };
 }
 
 export async function connectionDetails(connectionId: string): Promise<ConnectionDetails | null> {
@@ -69,7 +81,7 @@ export async function connectionDetails(connectionId: string): Promise<Connectio
     port,
     user: req.username || null,
     auth: key ? 'key' : req.password ? 'password' : 'none',
-    keyFormat: key ? ((key.text ?? '').startsWith('PuTTY-User-Key-File-') || /\.ppk$/i.test(key.path ?? '') ? 'ppk' : 'openssh') : null,
+    keyFormat: !key || key.inKeychain ? null : (key.text ?? '').startsWith('PuTTY-User-Key-File-') || /\.ppk$/i.test(key.path ?? '') ? 'ppk' : 'openssh',
     hasPassword: !!req.password,
     hostKey,
     jump: jumpHost ? { host: jumpHost, port: Number(options.jump_port) || 22, user: options.jump_username || null } : null,
@@ -93,26 +105,25 @@ export function launchArgs(raw: unknown, connectionId: string | undefined): { ar
     }
     const o = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
     if (o.password === true) {
-      const password = session?.request.password;
-      if (!password) throw new Error('This connection has no password FilePilot could hand over');
-      args.push({ kind: 'secretFile', value: password });
+      // A typed password or the keychain reference of a saved one: the backend looks it up.
+      if (!session?.request.password) throw new Error('This connection has no password FilePilot could hand over');
+      args.push({ kind: 'password' });
       shown.push('(a file with the password)');
     } else if (typeof o.file === 'string') {
       const name = typeof o.name === 'string' ? o.name : undefined;
       if (o.file.length > 256 * 1024) throw new Error('launch: a file is limited to 256 KB');
       // {{keyFile}} in the text: the path of the connection's key, made for this start.
-      let key: (LaunchArg & { kind: 'tempFile' })['key'];
+      let keyFormat: 'ppk' | 'openssh' | undefined;
       if (o.file.includes('{{keyFile}}')) {
-        const source = keyOf(session?.request.options);
-        if (!source) throw new Error('This connection signs in without a private key');
-        key = { ...source, format: o.key === 'ppk' ? 'ppk' : 'openssh' };
+        if (!keyOf(session?.request.options)) throw new Error('This connection signs in without a private key');
+        keyFormat = o.key === 'ppk' ? 'ppk' : 'openssh';
       }
-      args.push({ kind: 'tempFile', text: o.file, name, executable: o.executable === true, ...(key ? { key } : {}) });
+      args.push({ kind: 'tempFile', text: o.file, name, executable: o.executable === true, ...(keyFormat ? { keyFormat } : {}) });
       shown.push(`(a file${name ? ` ${name}` : ''}: ${o.file.replace(/\s+/g, ' ').slice(0, 80)}${o.file.length > 80 ? '…' : ''})`);
     } else if (o.key === 'ppk' || o.key === 'openssh') {
       const key = keyOf(session?.request.options);
       if (!key) throw new Error('This connection signs in without a private key');
-      args.push({ kind: 'keyFile', ...key, format: o.key });
+      args.push({ kind: 'key', format: o.key });
       shown.push(key.path && !key.text ? key.path : `(the private key, as ${o.key === 'ppk' ? 'a .ppk file' : 'an OpenSSH file'})`);
     } else {
       throw new Error('launch: each argument is text, { password: true }, { key: "ppk" | "openssh" } or { file: text, name?, executable?, key? }');
