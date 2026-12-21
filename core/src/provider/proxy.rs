@@ -63,7 +63,8 @@ impl ProxyConfig {
 pub fn http_client(proxy: Option<&str>, connect: std::time::Duration, total: std::time::Duration) -> reqwest::Client {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    static CLIENTS: OnceLock<Mutex<HashMap<(Option<String>, u64, u64), reqwest::Client>>> = OnceLock::new();
+    type Key = (Option<String>, u64, u64);
+    static CLIENTS: OnceLock<Mutex<HashMap<Key, reqwest::Client>>> = OnceLock::new();
     let key = (proxy.map(str::to_string), connect.as_secs(), total.as_secs());
     let mut map = CLIENTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     if let Some(c) = map.get(&key) {
@@ -92,6 +93,11 @@ pub async fn start_proxy_tunnel(
     target_host: String,
     target_port: u16,
 ) -> Result<(SocketAddr, tokio::sync::oneshot::Sender<()>), std::io::Error> {
+    // The first connection through the proxy is made now: when the proxy
+    // cannot reach the server, its reason is the error (not a connection
+    // the client sees closed). The first client gets it.
+    let first = connect_via_proxy(&proxy, &target_host, target_port).await?;
+
     // Bind to local ephemeral port
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let local_addr = listener.local_addr()?;
@@ -100,7 +106,7 @@ pub async fn start_proxy_tunnel(
 
     tokio::spawn(async move {
         tokio::select! {
-            res = accept_and_tunnel(listener, proxy, target_host, target_port) => {
+            res = accept_and_tunnel(listener, proxy, target_host, target_port, Some(first)) => {
                 if let Err(e) = res {
                     error!("Proxy tunnel error: {}", e);
                 }
@@ -119,6 +125,7 @@ async fn accept_and_tunnel(
     proxy: ProxyConfig,
     target_host: String,
     target_port: u16,
+    mut ready: Option<TcpStream>,
 ) -> Result<(), std::io::Error> {
     // Serve every connection the provider opens (a reconnect after a dropped
     // session opens a new one) until the tunnel is shut down.
@@ -126,8 +133,9 @@ async fn accept_and_tunnel(
         let (client_socket, _) = listener.accept().await?;
         let proxy = proxy.clone();
         let target_host = target_host.clone();
+        let made = ready.take();
         tokio::spawn(async move {
-            if let Err(e) = tunnel_one(client_socket, &proxy, &target_host, target_port).await {
+            if let Err(e) = tunnel_one(client_socket, &proxy, &target_host, target_port, made).await {
                 error!("Proxy tunnel connection failed: {}", e);
             }
         });
@@ -139,15 +147,44 @@ async fn tunnel_one(
     proxy: &ProxyConfig,
     target_host: &str,
     target_port: u16,
+    made: Option<TcpStream>,
 ) -> Result<(), std::io::Error> {
-    let mut proxy_socket = connect_via_proxy(proxy, target_host, target_port).await?;
+    let mut proxy_socket = match made {
+        Some(s) => s,
+        None => connect_via_proxy(proxy, target_host, target_port).await?,
+    };
     let _ = copy_bidirectional(&mut client_socket, &mut proxy_socket).await;
     Ok(())
 }
 
+/// What a SOCKS5 proxy's reply code means (Tor answers with these too).
+fn socks_reason(code: u8) -> &'static str {
+    match code {
+        0x01 => "the proxy could not open it (for Tor: no exit reached the server, or the server refused Tor; a new address may help)",
+        0x02 => "the proxy's rules do not allow it (no Tor exit allows that port?)",
+        0x03 => "the network is unreachable",
+        0x04 => "the server could not be reached (for Tor: the name was not found or the server did not answer)",
+        0x05 => "the server refused the connection (it may block Tor addresses)",
+        0x06 => "it took too long (for Tor: still starting? try again in a moment)",
+        0x07 => "the proxy does not support this",
+        0x08 => "the proxy does not support this kind of address",
+        _ => "the proxy refused it",
+    }
+}
+
 /// Open a TCP connection to `host:port` through the proxy.
 pub async fn connect_via_proxy(proxy: &ProxyConfig, host: &str, port: u16) -> Result<TcpStream, std::io::Error> {
-    let mut socket = TcpStream::connect((proxy.proxy_host.as_str(), proxy.proxy_port)).await?;
+    let mut socket = TcpStream::connect((proxy.proxy_host.as_str(), proxy.proxy_port)).await.map_err(|e| {
+        let refused = e.kind() == std::io::ErrorKind::ConnectionRefused;
+        std::io::Error::new(
+            e.kind(),
+            if refused {
+                format!("nothing answers at {}:{} (is Tor, or the proxy, running?)", proxy.proxy_host, proxy.proxy_port)
+            } else {
+                format!("could not reach the proxy at {}:{}: {}", proxy.proxy_host, proxy.proxy_port, e)
+            },
+        )
+    })?;
     match proxy.proxy_type {
         ProxyType::Socks5 => perform_socks5_handshake(&mut socket, host, port, proxy.username.as_deref(), proxy.password.as_deref()).await?,
         ProxyType::Http => perform_http_handshake(&mut socket, host, port).await?,
@@ -215,7 +252,7 @@ async fn perform_socks5_handshake(
     if reply_header[0] != 0x05 || reply_header[1] != 0x00 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Other,
-            format!("SOCKS5 connection failed with code {}", reply_header[1]),
+            format!("could not connect to {}:{}: {} (SOCKS5 code {})", host, port, socks_reason(reply_header[1]), reply_header[1]),
         ));
     }
 
@@ -347,10 +384,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tunnel_says_why_the_proxy_could_not_reach_the_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut g = [0u8; 3];
+            s.read_exact(&mut g).await.unwrap();
+            s.write_all(&[5, 0]).await.unwrap();
+            let mut req = [0u8; 5];
+            s.read_exact(&mut req).await.unwrap();
+            let mut rest = vec![0u8; req[4] as usize + 2];
+            s.read_exact(&mut rest).await.unwrap();
+            // "Connection refused", as Tor says when the server refuses Tor.
+            s.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+        });
+        let proxy = ProxyConfig { proxy_type: ProxyType::Socks5, proxy_host: "127.0.0.1".into(), proxy_port: port, username: None, password: None };
+        let err = start_proxy_tunnel(proxy, "86.38.243.53".into(), 65002).await.unwrap_err().to_string();
+        assert!(err.contains("could not connect to 86.38.243.53:65002") && err.contains("may block Tor"), "{}", err);
+    }
+
+    #[tokio::test]
     async fn a_proxy_that_is_not_running_fails_instead_of_going_direct() {
         let free = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
         let proxy = ProxyConfig { proxy_type: ProxyType::Socks5, proxy_host: "127.0.0.1".into(), proxy_port: free, username: None, password: None };
-        assert!(connect_via_proxy(&proxy, "example.com", 22).await.is_err());
+        let err = connect_via_proxy(&proxy, "example.com", 22).await.unwrap_err().to_string();
+        assert!(err.contains("nothing answers") || err.contains("could not reach the proxy"), "{}", err);
         let client = http_client(Some(&proxy.url()), std::time::Duration::from_secs(2), std::time::Duration::from_secs(4));
         assert!(client.get("http://example.com/").send().await.is_err());
     }

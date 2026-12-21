@@ -283,7 +283,7 @@ impl TransferProvider for SftpProvider {
             let (hop_host, hop_port) = jump_hop.clone().unwrap_or((host.clone(), port));
             let (local_addr, shutdown_tx) = super::proxy::start_proxy_tunnel(p_config, hop_host.clone(), hop_port)
                 .await
-                .map_err(|e| ProviderError::ConnectionFailed(format!("Start proxy tunnel: {}", e)))?;
+                .map_err(|e| ProviderError::ConnectionFailed(e.to_string()))?;
             info!("Proxy tunnel started. Forwarding local {} -> remote {}:{}", local_addr, hop_host, hop_port);
             if jump_hop.is_some() {
                 jump_via = Some((local_addr.ip().to_string(), local_addr.port()));

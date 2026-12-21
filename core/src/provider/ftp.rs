@@ -669,7 +669,7 @@ impl TransferProvider for FtpProvider {
             data_proxy = Some((p_config.clone(), host.clone()));
             let (local_addr, shutdown_tx) = super::proxy::start_proxy_tunnel(p_config, host.clone(), port)
                 .await
-                .map_err(|e| ProviderError::ConnectionFailed(format!("Start proxy tunnel: {}", e)))?;
+                .map_err(|e| ProviderError::ConnectionFailed(e.to_string()))?;
             info!("Proxy tunnel started. Forwarding local {} -> remote {}:{}", local_addr, host, port);
             target_host = local_addr.ip().to_string();
             target_port = local_addr.port();

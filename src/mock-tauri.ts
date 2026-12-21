@@ -277,10 +277,24 @@ FilePilotAPI.registerPanel("vault-stats", {
           },
         ];
       }
-      if (cmd === 'connect_to_server') {
+      // Routes (Tor): kept here; connections follow them as the backend does.
+      const routes = ((window as any).__mockRoutes ??= []) as any[];
+      const routeOf = (profileId?: string) => routes.find((r) => r.all || (profileId && r.profiles.includes(profileId)));
+      if (cmd === 'connect_to_server' || cmd === 'reconnect_connection') {
         const r = args?.request ?? {};
-        return { connection_id: `mock-${r.profile_id ?? r.host}`, host: r.host ?? 'mock.example.com', protocol: r.protocol ?? 'sftp', connected: true };
+        return { connection_id: args?.connectionId ?? `mock-${r.profile_id ?? r.host}`, host: r.host ?? 'mock.example.com', protocol: r.protocol ?? 'sftp', connected: true, route: routeOf(r.profile_id)?.label ?? null };
       }
+      if (cmd === 'set_plugin_route') {
+        const kept = routes.filter((r) => r.owner !== args.pluginId);
+        if (args.route) kept.push({ owner: args.pluginId, label: args.route.label, host: args.route.host, port: args.route.port, all: !!args.route.all, profiles: args.route.profiles ?? [] });
+        (window as any).__mockRoutes = kept;
+        return null;
+      }
+      if (cmd === 'list_routes') return routes;
+      if (cmd === 'probe_local_socks') return args?.port === 9150;
+      if (cmd === 'plugin_data_folder') return `C:\\Users\\me\\AppData\\Roaming\\FilePilot\\plugin-data\\${args?.pluginId}`;
+      if (cmd === 'background_program_status') return null;
+      if (cmd === 'stop_background_program') return false;
       if (cmd === 'list_directory') {
         // A realistic site: long names, dotfiles, owners and permissions (for
         // screenshots that show overflow and truncation).
