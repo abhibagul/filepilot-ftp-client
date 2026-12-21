@@ -79,6 +79,12 @@ export interface PluginCommand {
   folders?: boolean;
   /** Its icon among the plugin's other commands (a name of the icons plugins may use). */
   icon?: string;
+  /**
+   * It also works on the folder around what you choose (e.g. a site's folder
+   * when you right-click its wp-config.php): read, and with "files:write"
+   * change, files there too. Said when installing.
+   */
+  parentFolder?: boolean;
 }
 
 export interface PluginPreview {
@@ -151,7 +157,11 @@ export function contributionAbilities(m: ContributingManifest): string[] {
   for (const s of c.steps ?? []) out.push(`Add the workflow step “${s.title}”`);
   for (const cmd of c.commands ?? []) {
     const places = commandPlaces(cmd).map((p) => PLACE_TEXT[p] ?? p);
-    out.push(`Add “${cmd.title}” to ${places.length > 1 ? `${places.slice(0, -1).join(', ')} and ${places[places.length - 1]}` : places[0]}`);
+    out.push(
+      `Add “${cmd.title}” to ${places.length > 1 ? `${places.slice(0, -1).join(', ')} and ${places[places.length - 1]}` : places[0]}${
+        cmd.parentFolder ? ' (it works on the folder around what you choose)' : ''
+      }`,
+    );
   }
   for (const p of c.previews ?? []) out.push(`Show previews of ${p.extensions.map((e) => `.${e}`).join(', ')} files`);
   return out;
@@ -204,6 +214,23 @@ const within = (folder: string, path: string) => {
 
 /** No "..": a plugin can't climb out of what it was given. */
 const safe = (path: string) => !path.split(/[/\\]/).includes('..');
+
+/**
+ * What a command run may touch: the files and folders it was given and, for
+ * a command with "parentFolder", the folder each of them is in.
+ */
+export function commandGrants(cmd: Pick<PluginCommand, 'parentFolder'> | undefined, files: { path: string; isDir: boolean }[], connectionId: string): Grant[] {
+  const places: Grant[] = files.map((f) => ({ connectionId, path: f.path, kind: f.isDir ? 'folder' : 'file' }));
+  if (cmd?.parentFolder) {
+    for (const f of files) {
+      const parent = parentOf(f.path);
+      // Never the top of a drive or server: that is everything.
+      if (!parent || parent === '/' || /^[A-Za-z]:[\\/]?$/.test(parent) || parent === f.path) continue;
+      if (!places.some((p) => p.kind === 'folder' && norm(p.path) === norm(parent))) places.push({ connectionId, path: parent, kind: 'folder' });
+    }
+  }
+  return places;
+}
 
 /** The grant a read of `path` falls under, or null. */
 export function readGrant(g: Grants, path: string): Grant | null {

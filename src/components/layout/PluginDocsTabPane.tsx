@@ -282,7 +282,9 @@ export function PluginDocsTabPane() {
               A command acts on files the user chose: in the right-click menu (<code className={c}>"file-menu"</code>, the default),
               the command palette (<code className={c}>"palette"</code>) and/or the Plugins menu of the toolbar (
               <code className={c}>"toolbar"</code>), as listed in <code className={c}>where</code>. <code className={c}>files</code> limits it to names like{' '}
-              <code className={c}>*.jpg, *.png</code>; <code className={c}>folders: true</code> also offers it for folders. A plugin's commands show with its own icon: alone as one
+              <code className={c}>*.jpg, *.png</code>; <code className={c}>folders: true</code> also offers it for folders, and <code className={c}>parentFolder: true</code> lets it work
+              on the folder around what was chosen too (a site's folder when its <code className={c}>wp-config.php</code> is right-clicked;
+              said when installing). A plugin's commands show with its own icon: alone as one
               row of the right-click menu, several in a submenu named after the plugin, where <code className={c}>icon</code> (a name from
               the list below) marks each one. When the selection fits, the toolbar's plugin button and the preview sidebar offer them too.
             </P>

@@ -278,6 +278,13 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
         .map((f) => (typeof f === 'string' ? { path: f, isDir: false } : f))
         .map((f) => ({ name: f.path.split('/').pop(), ...f, url: urlOf(f.path) }));
       const places = list.map((f) => ({ path: f.path, kind: f.isDir ? 'folder' : 'file' }));
+      // "parentFolder": the folder around each of them too (never a drive's or server's top).
+      if ((c.commands || []).find((x) => x.id === id)?.parentFolder) {
+        for (const f of list) {
+          const parent = parentOf(f.path);
+          if (parent !== '/' && !/^[A-Za-z]:$/.test(parent) && !places.some((p) => p.kind === 'folder' && norm(p.path) === parent)) places.push({ path: parent, kind: 'folder' });
+        }
+      }
       // `website`: what the person enters when the plugin asks for the connection's website (null: cancels).
       const { ctx, log, progress, asked } = context(places, { files: list, server, connection: conn }, server, { command: true, answers, stopAfter, connection: conn, website });
       const r = await registered.commands.get(id)(ctx);

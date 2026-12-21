@@ -8,7 +8,7 @@ import { invoke } from '@tauri-apps/api/core';
 import * as api from './tauri-api';
 import { resolveConnection } from './macroSandbox';
 import { registerStep, unregisterSteps, placeText, StopRun, type FieldSpec, type StepGroup, type StepDef } from './workflows/catalog';
-import { readGrant, writeGrant, declaredPermissions, type Grants, type Permission, type PluginStep, type PluginStepField } from './pluginContributions';
+import { commandGrants, readGrant, writeGrant, declaredPermissions, type Grants, type Permission, type PluginCommand, type PluginStep, type PluginStepField } from './pluginContributions';
 import type { PluginRuntime } from './pluginHost';
 import type { Location } from './workflows/types';
 import { useConnectionStore } from '../stores/connectionStore';
@@ -21,6 +21,7 @@ export interface PluginInfo {
   id: string;
   name: string;
   permissions?: string[];
+  contributes?: { commands?: PluginCommand[] };
 }
 
 /** Running plugins and their manifests (set by the plugin store). */
@@ -375,8 +376,9 @@ export async function runPluginCommandOutcome(
   const found = lookup(pluginId);
   if (!found) throw new Error('The plugin is not running');
   const conn = connectionId ?? 'local';
+  const cmd = found.manifest.contributes?.commands?.find((c) => c.id === commandId);
   const grants: Grants = {
-    places: files.map((f) => ({ connectionId: conn, path: f.path, kind: f.isDir ? 'folder' : 'file' })),
+    places: commandGrants(cmd, files, conn),
     sshServer: conn === 'local' ? undefined : conn,
   };
   // Changing a production server: say so first, as for your own changes.

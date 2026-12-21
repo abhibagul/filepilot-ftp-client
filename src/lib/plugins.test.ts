@@ -27,7 +27,7 @@ vi.mock('../stores/transferStore', () => ({ waitForTransfer: vi.fn(), useTransfe
 vi.mock('./notifications', () => ({ notifyDesktop: vi.fn() }));
 
 import { buildWorkerSource, describeAbilities } from './pluginHost';
-import { checkContributions, commandApplies, contributionAbilities, readGrant, writeGrant, type ContributingManifest } from './pluginContributions';
+import { checkContributions, commandApplies, commandGrants, contributionAbilities, readGrant, writeGrant, type ContributingManifest } from './pluginContributions';
 import { connectBridge, handleContextCall, pluginStepDef, runPluginCommand } from './pluginBridge';
 import { runWorkflow } from './workflows/engine';
 import { registerStep, unregisterSteps } from './workflows/catalog';
@@ -121,6 +121,21 @@ describe('what a run may touch', () => {
     expect(writeGrant(grants, '/var/www/uploads/thumbs/a.png')?.connectionId).toBe('c1');
     expect(writeGrant(grants, 'C:\\Windows\\evil.dll')).toBeNull();
     expect(writeGrant(grants, '/var/www/index.php')).toBeNull();
+  });
+  it('gives a "parentFolder" command the folder around what was chosen, never a top', () => {
+    const files = [
+      { path: '/var/www/site/wp-config.php', isDir: false },
+      { path: '/var/www/site/wp-content', isDir: true },
+      { path: '/top.txt', isDir: false },
+    ];
+    expect(commandGrants(undefined, files, 'c1').map((g) => `${g.kind}:${g.path}`)).toEqual(['file:/var/www/site/wp-config.php', 'folder:/var/www/site/wp-content', 'file:/top.txt']);
+    const g = { places: commandGrants({ parentFolder: true }, files, 'c1') };
+    expect(g.places.filter((p) => p.kind === 'folder').map((p) => p.path)).toEqual(['/var/www/site/wp-content', '/var/www/site']);
+    expect(readGrant(g, '/var/www/site/wp-includes/version.php')).not.toBeNull();
+    expect(writeGrant(g, '/var/www/site/.maintenance')).not.toBeNull();
+    expect(readGrant(g, '/var/www/other/wp-config.php')).toBeNull();
+    expect(commandGrants({ parentFolder: true }, [{ path: 'C:\\notes.txt', isDir: false }], 'local')).toHaveLength(1);
+    expect(contributionAbilities({ contributes: { commands: [{ id: 'x', title: 'Check', parentFolder: true }] } } as ContributingManifest)[0]).toMatch(/folder around/);
   });
 });
 

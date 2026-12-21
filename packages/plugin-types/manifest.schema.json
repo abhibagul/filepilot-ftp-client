@@ -164,6 +164,7 @@
         },
         "files": { "description": "Only for files like these, e.g. \"*.jpg, *.png\" (default: any file).", "type": "string" },
         "folders": { "description": "Also for folders.", "type": "boolean" },
+        "parentFolder": { "description": "It also works on the folder around what is chosen (e.g. a site's folder when its wp-config.php is right-clicked): read, and with files:write change, files there too. Said when installing.", "type": "boolean" },
         "icon": { "description": "Its icon beside its title in menus with the plugin's other commands: a lucide icon name the plugin guide lists, e.g. \"Image\". Alone, a command shows the plugin's own icon.", "type": "string" }
       }
     },
