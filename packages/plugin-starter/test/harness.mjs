@@ -41,9 +41,17 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  *   http?: (url: string, options: object) => Promise<object> | object,
  *   ssh?: (command: string) => Promise<string> | string,
  *   globals?: Record<string, unknown>,
+ *   programs?: string[],
+ *   platform?: 'windows' | 'mac' | 'linux',
+ *   launch?: (program: string, args: unknown[], options: object) => Promise<object> | object,
+ *   allowPrograms?: boolean,
  * }} [options]
+ *
+ * `programs`: the programs "on this computer" (full paths) that
+ * ctx.findProgram finds; `launch` answers ctx.launch(…, { wait: true });
+ * `allowPrograms: false`: the person does not allow opening them.
  */
-export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {} } = {}) {
+export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {}, programs = [], platform = 'windows', launch, allowPrograms = true } = {}) {
   // `dir`: another plugin folder (a URL or a path), e.g. a test fixture.
   const base = dir ? (dir instanceof URL ? dir : pathToFileURL(String(dir))) : root;
   const folder = base.href.endsWith('/') ? base : new URL(`${base.href}/`);
@@ -53,12 +61,19 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
   const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), settings: new Map(), protocol: null, check: null, onUpload: null };
   // Settings listed in manifest.json come first; the code may add more.
   for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
-  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [] };
+  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [] };
   const store = new Map(Object.entries(files).map(([p, d]) => [norm(p), typeof d === 'string' ? new TextEncoder().encode(d) : d]));
   const need = (p, what) => {
     if (!permissions.has(p)) throw new Error(`${manifest.name} has no permission to ${what} (it needs "${p}" in manifest.json)`);
   };
 
+  const programName = (p) => String(p).replace(/\\/g, '/').split('/').pop().replace(/\.(exe|cmd|bat|com|app)$/i, '');
+  /** A program "on this computer": by its path, or by its name as on PATH. */
+  const findOne = (c) => {
+    const want = String(c);
+    if (/[\\/]/.test(want)) return programs.find((p) => norm(p).toLowerCase() === norm(want).toLowerCase()) ?? null;
+    return programs.find((p) => programName(p).toLowerCase() === programName(want).toLowerCase()) ?? null;
+  };
   const FilePilotAPI = Object.freeze({
     registerStep: (id, fn) => registered.steps.set(id, fn),
     registerCommand: (id, fn) => registered.commands.set(id, fn),
@@ -92,6 +107,15 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
       if (!/^[A-Za-z0-9._-]{1,64}$/.test(String(name))) throw new Error(`Invalid secret name '${name}'`);
       if (value) record.secrets[name] = String(value);
       else delete record.secrets[name];
+    },
+    platform,
+    findProgram: async (candidates) => {
+      need('programs', 'open programs');
+      for (const c of Array.isArray(candidates) ? candidates : [candidates]) {
+        const found = findOne(c);
+        if (found) return { path: found, name: programName(found) };
+      }
+      return null;
     },
     notify: async (title, body) => void record.notifications.push({ title, body }),
     log: (level, message) => void record.logs.push(`${level}: ${message}`),
@@ -135,6 +159,9 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
    * `run.answers`: what the person answers ctx.ask (null: cancels);
    * `run.stopAfter`: Stop is pressed after that many progress reports.
    */
+  const sideOf = (o) => (o && o.pane === 'other' ? 'other' : 'this');
+  const onSide = (p, side) => (p.side ?? 'this') === side;
+
   const context = (places, extra, sshServer = null, run = {}) => {
     const log = [];
     const progress = [];
@@ -177,21 +204,22 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
               throw new Error(`${manifest.name} can only ask questions in a command you started (workflow steps have fields instead)`);
             },
           }),
-      readFile: async (path) => {
+      platform,
+      readFile: async (path, options) => {
         notStopped();
         need('files:read', 'read files');
-        if (!places.some((p) => (p.kind === 'file' ? norm(p.path) === norm(path) : within(p.path, path)))) {
+        if (!places.some((p) => onSide(p, sideOf(options)) && (p.kind === 'file' ? norm(p.path) === norm(path) : within(p.path, path)))) {
           throw new Error(`${manifest.name} may only read the files it was given, not ${path}`);
         }
         const bytes = store.get(norm(path));
         if (!bytes) throw new Error(`No such file: ${path}`);
         return bytes;
       },
-      readText: async (path) => new TextDecoder().decode(await ctx.readFile(path)),
-      list: async (path) => {
+      readText: async (path, options) => new TextDecoder().decode(await ctx.readFile(path, options)),
+      list: async (path, options) => {
         notStopped();
         need('files:read', 'read files');
-        if (!places.some((p) => p.kind === 'folder' && within(p.path, path))) {
+        if (!places.some((p) => onSide(p, sideOf(options)) && p.kind === 'folder' && within(p.path, path))) {
           throw new Error(`${manifest.name} may only list the folders it was given, not ${path}`);
         }
         // The files of the test, and the folders their paths go through.
@@ -205,15 +233,63 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
         }
         return [...out.values()];
       },
-      writeFile: async (path, data) => {
+      writeFile: async (path, data, options) => {
         notStopped();
         need('files:write', 'save files');
-        if (!places.some((p) => (p.kind === 'folder' ? within(p.path, path) : norm(parentOf(p.path)) === norm(parentOf(path))))) {
+        if (!places.some((p) => onSide(p, sideOf(options)) && (p.kind === 'folder' ? within(p.path, path) : norm(parentOf(p.path)) === norm(parentOf(path))))) {
           throw new Error(`${manifest.name} may only save files next to the files it was given, not ${path}`);
         }
         const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
         store.set(norm(path), bytes);
         record.written[norm(path)] = bytes;
+      },
+      localCopy: async (path, options) => {
+        notStopped();
+        need('files:read', 'read files');
+        const grant = places.find((p) => onSide(p, sideOf(options)) && (p.kind === 'file' ? norm(p.path) === norm(path) : within(p.path, path)));
+        if (!grant) throw new Error(`${manifest.name} may only use the files it was given, not ${path}`);
+        if (!store.has(norm(path))) throw new Error(`No such file: ${path}`);
+        // A server's file is downloaded first: a path on "this computer".
+        const server = sideOf(options) === 'other' ? run.otherServer : run.server;
+        return server ? `/tmp/filepilot-launch/copies${norm(path)}` : path;
+      },
+      findProgram: async (candidates) => {
+        need('programs', 'open programs');
+        for (const c of Array.isArray(candidates) ? candidates : [candidates]) {
+          const found = findOne(c);
+          if (found) return { path: found, name: programName(found) };
+        }
+        return null;
+      },
+      launch: async (program, args = [], options = {}) => {
+        notStopped();
+        need('programs', 'open programs');
+        const found = findOne(program);
+        if (!found) throw new Error(`${program || 'That program'} is not on this computer`);
+        if (!Array.isArray(args)) throw new Error('launch(program, args): args is a list');
+        const details = run.connection && run.connection.details;
+        // What FilePilot makes of each argument: text as it is, files it writes.
+        const words = args.map((a) => {
+          if (typeof a === 'string' || typeof a === 'number') return String(a);
+          if (a && a.password === true) {
+            if (!details || !details.hasPassword) throw new Error('This connection has no password FilePilot could hand over');
+            return '<password file>';
+          }
+          if (a && typeof a.file === 'string') {
+            if (a.file.includes('{{keyFile}}') && (!details || details.auth !== 'key')) throw new Error('This connection signs in without a private key');
+            return `<file${a.name ? ` ${a.name}` : ''}: ${a.file.replace(/\{\{keyFile\}\}/g, `<key file: ${a.key === 'ppk' ? 'ppk' : 'openssh'}>`)}>`;
+          }
+          if (a && (a.key === 'ppk' || a.key === 'openssh')) {
+            if (!details || details.auth !== 'key') throw new Error('This connection signs in without a private key');
+            return `<key file: ${a.key}>`;
+          }
+          throw new Error('launch: each argument is text, { password: true }, { key: "ppk" | "openssh" } or { file: text, name?, executable?, key? }');
+        });
+        if (!allowPrograms) throw new Error(`You did not allow ${manifest.name} to open ${programName(found)}`);
+        record.launches.push({ program: found, args: words, options: JSON.parse(JSON.stringify(options || {})) });
+        if (!options || options.wait !== true) return null;
+        const r = launch ? await launch(found, words, options) : {};
+        return { code: 0, stdout: '', stderr: '', ...r };
       },
       ssh: async (command) => {
         notStopped();
@@ -251,7 +327,7 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
         }
         if (f.type === 'connection' && v) sshServer ??= v;
       }
-      const { ctx, log, progress } = context(places, { testRun, changed: permissions.has('uploads') ? changed : [] }, sshServer);
+      const { ctx, log, progress } = context(places, { testRun, changed: permissions.has('uploads') ? changed : [] }, sshServer, { connection: null });
       const r = await registered.steps.get(id)(params, ctx);
       return { message: message(r), outcome: outcome(r), log, progress };
     },
@@ -259,11 +335,27 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     /**
      * Run a command on files (paths, or { path, isDir }). `answers`: what the
      * person answers its question (null: cancels); `stopAfter`: press Stop
-     * after that many progress reports. { message, outcome, log, progress, asked }.
+     * after that many progress reports; `details`: the connection's
+     * address (plugins with "programs"), e.g. { protocol: 'sftp', host,
+     * port: 22, user, auth: 'password', hasPassword: true }; `otherPane`:
+     * { path, server } for commands with "otherPane".
+     * { message, outcome, log, progress, asked }.
      */
-    async runCommand(id, files, { server = null, connection, answers, stopAfter, website } = {}) {
+    async runCommand(id, files, { server = null, connection, answers, stopAfter, website, details, otherPane } = {}) {
       // The connection's website gives each file its web address, as in FilePilot.
-      const conn = connection === undefined ? (server ? { id: `profile-${server}`, name: server, website: null } : null) : connection;
+      const conn = connection === undefined ? (server ? { id: `profile-${server}`, name: server, website: null, production: false } : null) : connection;
+      if (conn && permissions.has('programs')) {
+        conn.details = details
+          ? { protocol: 'sftp', host: 'example.com', port: 22, user: null, auth: 'password', keyFormat: null, hasPassword: false, hostKey: null, jump: null, folder: null, ...details }
+          : (conn.details ?? null);
+      }
+      const def = (c.commands || []).find((x) => x.id === id);
+      if (def?.count && files.length !== def.count) throw new Error(`FilePilot offers “${id}” only when ${def.count} are chosen ("count"), not ${files.length}`);
+      // "on": where FilePilot offers it.
+      const place = server ? (conn?.details?.protocol ?? null) : 'local';
+      if (def?.on?.length && place && !def.on.some((o) => o.toLowerCase() === place)) {
+        throw new Error(`FilePilot does not offer “${id}” on ${place === 'local' ? 'this computer' : `${place} connections`} ("on": ${JSON.stringify(def.on)})`);
+      }
       const urlOf = (path) => {
         const w = conn && conn.website;
         if (!w) return null;
@@ -285,8 +377,19 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
           if (parent !== '/' && !/^[A-Za-z]:$/.test(parent) && !places.some((p) => p.kind === 'folder' && norm(p.path) === parent)) places.push({ path: parent, kind: 'folder' });
         }
       }
+      // "otherPane": the folder open in the other pane, read with { pane: 'other' }.
+      const other = def?.otherPane && otherPane ? { path: otherPane.path, server: otherPane.server ?? null, connection: otherPane.server ? { id: `profile-${otherPane.server}`, name: otherPane.server, website: null, production: false } : null } : null;
+      if (other) places.push({ path: other.path, kind: 'folder', side: 'other' });
       // `website`: what the person enters when the plugin asks for the connection's website (null: cancels).
-      const { ctx, log, progress, asked } = context(places, { files: list, server, connection: conn }, server, { command: true, answers, stopAfter, connection: conn, website });
+      const { ctx, log, progress, asked } = context(places, { files: list, server, connection: conn, otherPane: other }, server, {
+        command: true,
+        answers,
+        stopAfter,
+        connection: conn,
+        website,
+        server,
+        otherServer: other?.server ?? null,
+      });
       const r = await registered.commands.get(id)(ctx);
       return { message: message(r), outcome: outcome(r), log, progress, asked };
     },

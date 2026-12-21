@@ -69,6 +69,37 @@ pub fn public_key_line(text: &str, passphrase: Option<&str>) -> Result<String, S
     key.public_key().to_openssh().map_err(|e| e.to_string())
 }
 
+/// The kind of key file a text is, as other programs read them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyFormat {
+    /// PuTTY's .ppk.
+    Ppk,
+    /// OpenSSH or PEM: what `ssh` (and so VS Code) reads.
+    OpenSsh,
+}
+
+/// What kind of key file `text` is (None: not a key file).
+pub fn key_format(text: &str) -> Option<KeyFormat> {
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if text.starts_with("PuTTY-User-Key-File-") {
+        Some(KeyFormat::Ppk)
+    } else if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY") {
+        Some(KeyFormat::OpenSsh)
+    } else {
+        None
+    }
+}
+
+/// The key in OpenSSH's format, without a passphrase (for `ssh -i`).
+pub fn to_openssh(key: &PrivateKey) -> Result<String, String> {
+    key.to_openssh(ssh_key::LineEnding::LF).map(|s| s.to_string()).map_err(|e| format!("Could not write the key: {}", e))
+}
+
+/// The key as a PuTTY .ppk file (version 3), without a passphrase (for `putty -i`).
+pub fn to_ppk(key: &PrivateKey) -> Result<String, String> {
+    ppk::encode(key)
+}
+
 mod ppk {
     use super::*;
     use aes::cipher::{BlockDecryptMut, KeyIvInit};
@@ -157,6 +188,60 @@ mod ppk {
     fn ssh_string(out: &mut Vec<u8>, data: &[u8]) {
         out.extend_from_slice(&(data.len() as u32).to_be_bytes());
         out.extend_from_slice(data);
+    }
+
+    fn lines64(data: &[u8]) -> Vec<String> {
+        use base64::Engine;
+        let text = base64::engine::general_purpose::STANDARD.encode(data);
+        text.as_bytes().chunks(64).map(|c| String::from_utf8_lossy(c).to_string()).collect()
+    }
+
+    /// Version 3, "Encryption: none": its MAC key is empty.
+    pub(super) fn encode(key: &PrivateKey) -> Result<String, String> {
+        use ssh_encoding::Encode;
+        let bad = |e: ssh_encoding::Error| format!("Could not write the key: {}", e);
+        let algorithm = key.algorithm().as_str().to_string();
+        let public = key.public_key().to_bytes().map_err(|e| format!("Could not write the key: {}", e))?;
+        let mut private: Vec<u8> = Vec::new();
+        match key.key_data() {
+            KeypairData::Rsa(k) => {
+                k.private.d.encode(&mut private).map_err(bad)?;
+                k.private.p.encode(&mut private).map_err(bad)?;
+                k.private.q.encode(&mut private).map_err(bad)?;
+                k.private.iqmp.encode(&mut private).map_err(bad)?;
+            }
+            KeypairData::Ed25519(k) => {
+                k.private.to_bytes().as_slice().encode(&mut private).map_err(bad)?;
+            }
+            KeypairData::Ecdsa(k) => {
+                let d = Mpint::from_positive_bytes(k.private_key_bytes()).map_err(|e| format!("Could not write the key: {}", e))?;
+                d.encode(&mut private).map_err(bad)?;
+            }
+            _ => return Err(format!("This kind of key ({}) cannot be saved for PuTTY: use RSA, Ed25519 or ECDSA", algorithm)),
+        }
+        let comment = key.comment().replace(['\r', '\n'], " ");
+        let mut data = Vec::new();
+        ssh_string(&mut data, algorithm.as_bytes());
+        ssh_string(&mut data, b"none");
+        ssh_string(&mut data, comment.as_bytes());
+        ssh_string(&mut data, &public);
+        ssh_string(&mut data, &private);
+        let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&[]).map_err(|e| e.to_string())?;
+        m.update(&data);
+        let mac = hex::encode(m.finalize().into_bytes());
+        let (pubs, privs) = (lines64(&public), lines64(&private));
+        let mut out = format!("PuTTY-User-Key-File-3: {}\nEncryption: none\nComment: {}\nPublic-Lines: {}\n", algorithm, comment, pubs.len());
+        for l in pubs {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        out.push_str(&format!("Private-Lines: {}\n", privs.len()));
+        for l in privs {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        out.push_str(&format!("Private-MAC: {}\n", mac));
+        Ok(out)
     }
 
     pub(super) fn decode(text: &str, passphrase: Option<&str>) -> Result<PrivateKey, String> {

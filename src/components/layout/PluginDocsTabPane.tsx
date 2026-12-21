@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy } from 'lucide-react';
+import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow } from 'lucide-react';
 import { PERMISSIONS, PERMISSION_TEXT } from '../../lib/pluginContributions';
 import { PLUGIN_TYPES, starterFiles } from '../../lib/pluginStarter';
 import { PANEL_ICON_NAMES } from '../plugins/PluginParts';
@@ -28,6 +28,7 @@ const PARTS = [
       { id: 'protocols', label: 'Connection types', icon: Server },
       { id: 'panels', label: 'Panels', icon: LayoutPanelLeft },
       { id: 'web', label: 'Calling the internet', icon: Globe },
+      { id: 'programs', label: 'Opening programs', icon: AppWindow },
       { id: 'settings', label: 'Settings', icon: KeyRound },
       { id: 'debug', label: 'Testing and debugging', icon: Bug },
       { id: 'publish', label: 'Publishing', icon: Send },
@@ -288,6 +289,17 @@ export function PluginDocsTabPane() {
               row of the right-click menu, several in a submenu named after the plugin, where <code className={c}>icon</code> (a name from
               the list below) marks each one. When the selection fits, the toolbar's plugin button and the preview sidebar offer them too.
             </P>
+            <P>
+              <code className={c}>count</code> offers it only when that many are chosen (<code className={c}>2</code> for “Compare these
+              two”). <code className={c}>on</code> limits where it is offered: <code className={c}>["sftp"]</code> for SSH servers only,{' '}
+              <code className={c}>["local"]</code> for this computer, or other connection types (<code className={c}>"ftp"</code>,{' '}
+              <code className={c}>"s3"</code>…). <code className={c}>here: true</code> also offers it for the folder you are in: in the menu of
+              the empty space of a file list, and in the toolbar when nothing is selected (it gets that folder as its one file).{' '}
+              <code className={c}>otherPane: true</code> also gives it the folder open in the other pane, as{' '}
+              <code className={c}>ctx.otherPane</code> (<code className={c}>{'{ path, server, connection }'}</code>); read there with{' '}
+              <code className={c}>{"ctx.list(ctx.otherPane.path, { pane: 'other' })"}</code>, e.g. to compare a file with the one of the
+              same name.
+            </P>
             <Code copy>{`FilePilotAPI.registerCommand('word-count', async (ctx) => {
   // ctx.files: [{ name, path, isDir, size }]; ctx.server: its server's name or null
   let words = 0;
@@ -481,6 +493,44 @@ const res = await FilePilotAPI.http('https://api.example.com/purge', {
 if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
           </Section>
 
+          <Section id="programs" title="Opening programs">
+            <P>
+              With the <code className={c}>programs</code> permission a plugin opens programs on this computer: an SSH client, a terminal,
+              an editor, a compare tool. FilePilot starts them itself, never through a shell, and asks the person the first time a plugin
+              opens each program (they see the command line, and can take it back on the plugin's Permissions page). In a workflow,
+              only programs already allowed open.
+            </P>
+            <Table
+              head={['Call', 'What it does']}
+              rows={[
+                ["ctx.findProgram(['putty', '%ProgramFiles%\\PuTTY\\putty.exe'])", 'The first that is on this computer, as { path, name }, else null. Names are looked for on PATH; paths may use %VAR%, $VAR and ~.'],
+                ['ctx.launch(program, args, options)', 'Starts it. Text arguments as they are, and files FilePilot makes (below). With { wait: true } it gets no window and resolves to { code, stdout, stderr } when it ends.'],
+                ['{ password: true }', 'The connection’s password in a file only you can read (for PuTTY’s -pwfile). The plugin never sees it.'],
+                ["{ key: 'ppk' } / { key: 'openssh' }", 'The connection’s private key as that kind of file: its own file when it already is, else a converted copy without its passphrase.'],
+                ["{ file: 'cd /var/www', name: 'cd.sh' }", 'A file with this text (executable: true for a script a terminal runs; {{keyFile}} in it becomes the key’s path). All these files are deleted after keepFiles seconds (default 60).'],
+                ['ctx.localCopy(path)', 'A file it was given as a file on this computer (a server’s file is downloaded), e.g. for a compare tool.'],
+                ['ctx.connection.details', '{ protocol, host, port, user, auth, keyFormat, hasPassword, hostKey, jump, folder } of the connection the command runs on: its address, never its password.'],
+                ['ctx.platform', '"windows", "mac" or "linux".'],
+              ]}
+            />
+            <Code copy>{`FilePilotAPI.registerCommand('open', async (ctx) => {
+  const d = ctx.connection.details;              // { host, port, user, auth, hostKey… }
+  const putty = await ctx.findProgram([await FilePilotAPI.getSetting('putty') || 'putty',
+    '%ProgramFiles%\\PuTTY\\putty.exe']);
+  if (!putty) return { status: 'error', message: 'PuTTY is not installed' };
+  const folder = ctx.files[0].path;
+  await ctx.launch(putty.path, [
+    '-ssh', d.user + '@' + d.host, '-P', String(d.port),
+    ...(d.auth === 'key' ? ['-i', { key: 'ppk' }] : ['-pwfile', { password: true }]),
+    '-t', '-m', { file: "cd '" + folder + "' && exec $SHELL -l", name: 'cd.sh' },
+  ]);
+});`}</Code>
+            <P>
+              A setting of type <code className={c}>program</code> gives the person a path field with Browse, for when{' '}
+              <code className={c}>findProgram</code> finds nothing.
+            </P>
+          </Section>
+
           <Section id="settings" title="Settings">
             <P>
               <code className={c}>registerSetting(key, options)</code> adds a field to the plugin’s Settings (its page in the Plugins
@@ -491,7 +541,7 @@ if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
             <Table
               head={['Option', 'Meaning']}
               rows={[
-                ['label, type, default', 'Types: text, password, number, boolean, select, textarea.'],
+                ['label, type, default', 'Types: text, password, number, boolean, select, textarea, program (a program’s path, with Browse).'],
                 ['help, placeholder', 'A sentence under the field; an example inside it.'],
                 ['link: { label, url }', 'A link after the hint, e.g. where a token is made (https only).'],
                 ['required: true', 'Until it is filled in, the plugin’s page and its row say “Finish setting up”.'],

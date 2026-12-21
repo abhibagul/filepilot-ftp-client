@@ -6,6 +6,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { invoke } from '@tauri-apps/api/core';
 import { CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff, FlaskConical, Loader2, RefreshCw } from 'lucide-react';
 import { pluginSettingChoices, runPluginCheck, usePluginStore } from '../../stores/pluginStore';
 import { settingValue, useSetupState, writeSetting, type CheckResult, type RegisteredSetting, type SettingChoice } from '../../lib/pluginSettings';
@@ -274,6 +275,28 @@ export function PluginSettingsForm({ pluginId, stacked = false }: { pluginId: st
                     <SecretInput id={id} value={value} placeholder={s.placeholder} onChange={(v) => save(s, v)} />
                   ) : s.type === 'select' ? (
                     <Choices s={s} id={id} value={value} onChange={(v) => save(s, v)} savedRev={savedRev} />
+                  ) : s.type === 'program' ? (
+                    <div className="flex gap-1.5">
+                      <input
+                        id={id}
+                        type="text"
+                        value={value}
+                        placeholder={s.placeholder ?? 'Found by itself'}
+                        spellCheck={false}
+                        onChange={(e) => save(s, e.target.value)}
+                        className={`${inputCls} font-mono text-[11.5px]`}
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const picked = await invoke<string | null>('pick_file', { title: `Choose ${s.label}`, directory: null }).catch(() => null);
+                          if (picked) save(s, picked);
+                        }}
+                        className="shrink-0 h-8 px-3 rounded-md border border-border bg-surface-1 hover:bg-surface-hover text-xs font-semibold text-text-primary cursor-pointer"
+                      >
+                        Browse…
+                      </button>
+                    </div>
                   ) : s.type === 'textarea' ? (
                     <textarea
                       id={id}

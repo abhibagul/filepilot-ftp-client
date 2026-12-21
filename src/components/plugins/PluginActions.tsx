@@ -4,8 +4,9 @@
  */
 import { Puzzle } from 'lucide-react';
 import { usePluginStore, type RegisteredCommand } from '../../stores/pluginStore';
+import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
-import { runCommandOnFiles } from '../../lib/pluginCommands';
+import { placeOf, runCommandOnFiles, type PaneSide } from '../../lib/pluginCommands';
 import type { CommandFile } from '../../lib/pluginBridge';
 import { PANEL_ICON_NAMES, PanelIcon, pluginIconName, safeIcon } from './PluginParts';
 
@@ -49,14 +50,14 @@ export function groupByPlugin(commands: RegisteredCommand[]): PluginGroup[] {
 }
 
 /** The commands offered where files are (right-click menu or toolbar) that fit these files. */
-export function commandsFor(all: RegisteredCommand[], files: { name: string; isDir: boolean }[]): RegisteredCommand[] {
-  return all.filter((c) => (commandPlaces(c).includes('file-menu') || commandPlaces(c).includes('toolbar')) && commandApplies(c, files));
+export function commandsFor(all: RegisteredCommand[], files: { name: string; isDir: boolean }[], place?: string | null): RegisteredCommand[] {
+  return all.filter((c) => (commandPlaces(c).includes('file-menu') || commandPlaces(c).includes('toolbar')) && commandApplies(c, files, place));
 }
 
 /** Buttons for what plugins can do with these files (the preview sidebar). */
-export function PluginActionButtons({ files, connectionId }: { files: CommandFile[]; connectionId: string | null }) {
+export function PluginActionButtons({ files, connectionId, pane }: { files: CommandFile[]; connectionId: string | null; pane?: PaneSide }) {
   const all = usePluginStore((s) => s.registeredCommands);
-  const groups = groupByPlugin(commandsFor(all, files));
+  const groups = groupByPlugin(commandsFor(all, files, placeOf(connectionId)));
   if (!groups.length) return null;
   return (
     <section aria-label="Plugin actions" className="space-y-2">
@@ -72,7 +73,7 @@ export function PluginActionButtons({ files, connectionId }: { files: CommandFil
                 key={c.id}
                 type="button"
                 title={`${c.title} (${g.pluginName})`}
-                onClick={() => void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId)}
+                onClick={() => void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId, pane ?? useFileSystemStore.getState().activePane)}
                 className="inline-flex items-center gap-1.5 h-7 px-2 rounded-[7px] border border-border bg-surface-1 hover:bg-surface-hover hover:border-border-hover text-[11.5px] font-semibold text-text-secondary hover:text-text-primary cursor-pointer max-w-full"
               >
                 <span className="shrink-0 inline-flex text-text-muted">

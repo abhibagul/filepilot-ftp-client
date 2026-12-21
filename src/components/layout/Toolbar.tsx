@@ -7,7 +7,8 @@ import {
 import { usePluginStore } from '../../stores/pluginStore';
 import { commandPlaces } from '../../lib/pluginContributions';
 import { CommandIcon, PluginMenuIcon, commandsFor, groupByPlugin } from '../plugins/PluginActions';
-import { activeSelection, runCommandOnFiles } from '../../lib/pluginCommands';
+import { activeSelection, hereFolder, placeOf, runCommandOnFiles } from '../../lib/pluginCommands';
+import { commandOn } from '../../lib/pluginContributions';
 import { ContextMenu, type MenuItem } from './sidebar/ContextMenu';
 import { useFileSystemStore, toolInFront } from '../../stores/fileSystemStore';
 import { useConnectionStore } from '../../stores/connectionStore';
@@ -216,8 +217,12 @@ function PluginCommandsMenu() {
   const closedAt = useRef(0);
   const offered = all.filter((c) => commandPlaces(c).includes('toolbar') || commandPlaces(c).includes('file-menu'));
   if (offered.length === 0) return null;
-  const { files, connectionId } = activeSelection();
-  const fitting = groupByPlugin(commandsFor(all, files));
+  const { files: selected, connectionId, pane } = activeSelection();
+  const place = placeOf(connectionId);
+  // Nothing selected: commands that work on the folder you are in ("here") still fit.
+  const here = selected.length === 0;
+  const files = here ? [hereFolder(pane)] : selected;
+  const fitting = groupByPlugin(commandsFor(here ? all.filter((c) => c.here) : all, files, place));
   const one = fitting.length === 1 ? fitting[0] : null;
   const close = () => {
     closedAt.current = Date.now();
@@ -234,14 +239,14 @@ function PluginCommandsMenu() {
             kind: 'item',
             label: c.title,
             icon: <CommandIcon cmd={c} />,
-            hint: `${g.pluginName}: ${files.length === 1 ? files[0].name : `${files.length} selected`}`,
-            onSelect: () => void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId),
+            hint: `${g.pluginName}: ${here ? `this folder (${files[0].name})` : files.length === 1 ? files[0].name : `${files.length} selected`}`,
+            onSelect: () => void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId, pane),
           });
         }
       }
     } else {
       // Nothing fits: what there is, and what it needs.
-      items.push({ kind: 'header', label: files.length ? 'Nothing here for these files' : 'Select files to use these' });
+      items.push({ kind: 'header', label: !here ? 'Nothing here for these files' : 'Select files to use these' });
       for (const g of groupByPlugin(offered)) {
         for (const c of g.commands) {
           items.push({
@@ -249,7 +254,13 @@ function PluginCommandsMenu() {
             label: `${g.pluginName}: ${c.title}`,
             icon: <PluginMenuIcon pluginId={g.pluginId} />,
             disabled: true,
-            hint: c.files ? `For ${c.files}${c.folders ? ' and folders' : ''}` : c.folders ? 'For files and folders' : 'For any file',
+            hint: !commandOn(c, place)
+              ? `Only on ${(c.on ?? []).map((o) => (o === 'local' ? 'this computer' : o.toUpperCase())).join(', ')} connections`.replace('this computer connections', 'this computer')
+              : c.files
+                ? `For ${c.files}${c.folders ? ' and folders' : ''}`
+                : c.folders
+                  ? 'For files and folders'
+                  : 'For any file',
             onSelect: () => {},
           });
         }

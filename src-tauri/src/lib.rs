@@ -122,6 +122,10 @@ pub fn run() {
             commands::external_edit::stop_external_edit,
             commands::external_edit::list_external_edits,
             commands::external_edit::pick_file,
+            commands::programs::find_program,
+            commands::programs::program_info,
+            commands::programs::launch_program,
+            commands::programs::local_copy,
             commands::editors::detect_editors,
             commands::mcp::mcp_server_command,
             commands::mcp::mcp_activity,
@@ -278,6 +282,7 @@ pub fn run() {
             }
             // Local copies of files edited in an external editor last time.
             commands::external_edit::clean_old_copies();
+            commands::programs::clean_old_files();
             // Link for AI agents: "ask me" approvals and protected passwords.
             mcp_broker::start(app.handle().clone());
             // Agents run a copy of FilePilot on Windows: bring it up to date.

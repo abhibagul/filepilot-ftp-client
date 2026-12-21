@@ -38,6 +38,7 @@ import { removePlugin } from '../../lib/pluginActions';
 import { declaredPermissions, type Permission } from '../../lib/pluginContributions';
 import { Switch } from '../layout/settings/PreferencesCards';
 import { PluginSettingsForm, PluginTile, pluginIconName } from './PluginParts';
+import { allowedPrograms, forgetProgram } from '../../lib/pluginPrograms';
 import { FeatureGroups, PermissionList, featureCount, featureSummary, listCls } from './PluginFeatures';
 import { Markdown } from './Markdown';
 import { useSetupState } from '../../lib/pluginSettings';
@@ -65,6 +66,7 @@ const MAY: Record<Permission, string> = {
   'files:write': 'Save files next to them',
   ssh: 'Run SSH commands',
   uploads: 'Know what you change on servers',
+  programs: 'Open programs you allow',
 };
 
 const btn =
@@ -137,6 +139,44 @@ function ActivityLog({ pluginId }: { pluginId: string }) {
           ))
         )}
       </div>
+    </div>
+  );
+}
+
+/** The programs the person allowed this plugin to open, each with Remove. */
+function AllowedPrograms({ pluginId }: { pluginId: string }) {
+  const [list, setList] = useState<string[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    void allowedPrograms(pluginId).then((l) => live && setList(l));
+    return () => {
+      live = false;
+    };
+  }, [pluginId]);
+  if (!list) return null;
+  return (
+    <div className="pt-4 mt-4 border-t border-border space-y-2">
+      <div className="text-xs font-medium text-text-primary">Programs it may open</div>
+      {list.length === 0 ? (
+        <p className="m-0 text-[11px] text-text-muted">None yet. FilePilot asks you the first time it wants to open a program.</p>
+      ) : (
+        <ul className="m-0 p-0 list-none space-y-1">
+          {list.map((path) => (
+            <li key={path} className="flex items-center gap-2 text-[11px]">
+              <span className="min-w-0 flex-1 truncate font-mono text-text-secondary" title={path}>
+                {path}
+              </span>
+              <button
+                type="button"
+                onClick={() => void forgetProgram(pluginId, path).then(() => setList(list.filter((p) => p !== path)))}
+                className="shrink-0 text-[11px] font-semibold text-text-muted hover:text-accent-red bg-transparent border-none p-0 cursor-pointer"
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -478,6 +518,7 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
             {current.id === 'permissions' && (
               <div className={`${card} p-5`}>
                 <PermissionList permissions={permissions} bare />
+                {permissions.includes('programs') && <AllowedPrograms pluginId={pluginId} />}
               </div>
             )}
 

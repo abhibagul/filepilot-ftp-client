@@ -237,6 +237,13 @@ export async function handlePluginCall(pluginId: string, pluginName: string, met
   switch (method) {
     case 'ctx':
       return handleContextCall(pluginId, args);
+    case 'findProgram': {
+      if (!manifests.get(pluginId)?.permissions?.includes('programs')) throw new Error(`${pluginName} has no permission to open programs (it needs "programs")`);
+      const { findProgram } = await import('../lib/tauri-api');
+      const candidates = (Array.isArray(args[0]) ? args[0] : [args[0]]).map((c) => String(c ?? '')).filter(Boolean);
+      const found = await findProgram(candidates);
+      return found ? { path: found.path, name: found.name } : null;
+    }
     case 'http': {
       const manifest = manifests.get(pluginId);
       if (!manifest?.permissions?.includes('network')) throw new Error(`${pluginName} has no permission to use the internet (it needs "network")`);

@@ -16,6 +16,7 @@ import {
   PERMISSION_TEXT,
   type Contributions,
 } from './pluginContributions';
+import { platformName } from './platform';
 
 export { PERMISSION_TEXT, declaredPermissions };
 
@@ -58,6 +59,7 @@ const READY_TIMEOUT_MS = 10_000;
 // Plain JavaScript run at the top of every plugin worker.
 const PRELUDE = String.raw`
 const __perms = new Set(__PLUGIN_PERMISSIONS__);
+const __platform = __PLUGIN_PLATFORM__;
 const __post = self.postMessage.bind(self);
 
 // Take away what the plugin did not ask for. Storage of the app's origin is
@@ -102,11 +104,17 @@ function __context(invocation, extra) {
   const c = (method, args) => __call('ctx', [invocation, method, args]);
   return Object.freeze(Object.assign({}, extra, {
     log: (message) => c('log', [__text(message)]),
-    readFile: (path) => c('readFile', [__text(path)]),
-    readText: (path) => c('readText', [__text(path)]),
+    readFile: (path, options) => c('readFile', [__text(path), __pane(options)]),
+    readText: (path, options) => c('readText', [__text(path), __pane(options)]),
     /** What is in a folder you were given: [{ name, path, isDir, size }]. */
-    list: (path) => c('list', [__text(path)]),
-    writeFile: (path, data) => c('writeFile', [__text(path), data instanceof Uint8Array ? data : new TextEncoder().encode(__text(data))]),
+    list: (path, options) => c('list', [__text(path), __pane(options)]),
+    writeFile: (path, data, options) => c('writeFile', [__text(path), data instanceof Uint8Array ? data : new TextEncoder().encode(__text(data)), __pane(options)]),
+    /** A file you were given as a file on this computer (a server's is downloaded): its path, for a program. */
+    localCopy: (path, options) => c('localCopy', [__text(path), __pane(options)]),
+    /** The first of these program names or paths that is on this computer: { path, name }, or null (needs "programs"). */
+    findProgram: (candidates) => c('findProgram', [Array.isArray(candidates) ? candidates.map(__text) : [__text(candidates)]]),
+    /** Start a program (needs "programs"; the person allows each program once). */
+    launch: (program, args, options) => c('launch', [__text(program), __plain(Array.isArray(args) ? args : []), __plain(options || {})]),
     ssh: (command) => c('ssh', [__text(command)]),
     /** Ask the person before going on (commands only); null when they cancel. */
     ask: (form) => c('ask', [__plain(form)]),
@@ -116,6 +124,7 @@ function __context(invocation, extra) {
     askWebsite: (suggestion) => c('askWebsite', [__plain(suggestion || {})]),
   }));
 }
+const __pane = (o) => (o && o.pane === 'other' ? { pane: 'other' } : null);
 // Plain data only crosses to FilePilot (functions and the like are dropped).
 const __plain = (v) => { try { return JSON.parse(JSON.stringify(v === undefined ? null : v)); } catch (_) { return null; } };
 const __result = (r) => (r === undefined || r === null ? {} : typeof r === 'string' ? { message: r } : (__plain(r) || {}));
@@ -186,6 +195,10 @@ const FilePilotAPI = Object.freeze({
     __post({ type: 'registerContribution', kind: 'preview', id: __text(id) });
   },
   log(level, message) { __post({ type: 'log', level: __text(level), message: __text(message) }); },
+  /** "windows", "mac" or "linux". */
+  platform: __platform,
+  /** The first of these program names or paths that is on this computer (needs "programs"), e.g. for a settings Test. */
+  findProgram(candidates) { return __call('findProgram', [Array.isArray(candidates) ? candidates.map(__text) : [__text(candidates)]]); },
   getSetting(key) { return __call('getSetting', [__text(key)]); },
   /** A secret of the plugin's own (a token per account…), kept in the system keychain. */
   getSecret(name) { return __call('getSecret', [__text(name)]); },
@@ -284,12 +297,12 @@ async function __handle(method, p) {
     case 'step_run': {
       const step = __steps.get(p.id);
       if (!step) throw new Error('This plugin has no step ' + p.id);
-      return __result(await step(p.params || {}, __context(p.invocation, { testRun: !!p.testRun, changed: p.changed || [] })));
+      return __result(await step(p.params || {}, __context(p.invocation, { testRun: !!p.testRun, changed: p.changed || [], platform: __platform })));
     }
     case 'command_run': {
       const command = __commands.get(p.id);
       if (!command) throw new Error('This plugin has no command ' + p.id);
-      return __result(await command(__context(p.invocation, { files: p.files || [], server: p.server || null, connection: p.connection || null })));
+      return __result(await command(__context(p.invocation, { files: p.files || [], server: p.server || null, connection: p.connection || null, otherPane: p.otherPane || null, platform: __platform })));
     }
     case 'preview_render': {
       const preview = __previews.get(p.id);
@@ -327,7 +340,7 @@ const READY = `\n;__post({ type: 'ready' });\n`;
 /** The worker script for one plugin. Exported for tests. */
 export function buildWorkerSource(code: string, permissions: string[]): string {
   return (
-    PRELUDE.replace('__PLUGIN_PERMISSIONS__', JSON.stringify(permissions)) +
+    PRELUDE.replace('__PLUGIN_PERMISSIONS__', JSON.stringify(permissions)).replace('__PLUGIN_PLATFORM__', JSON.stringify(platformName())) +
     // The plugin's own code, in its own function scope.
     `\n;(function (FilePilotAPI, self) {\n${code}\n}).call(undefined, FilePilotAPI, self);\n` +
     READY

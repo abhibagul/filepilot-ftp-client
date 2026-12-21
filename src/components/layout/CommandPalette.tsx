@@ -24,9 +24,9 @@ import { useWorkflowStore } from '../../stores/workflowStore';
 import { usePluginStore } from '../../stores/pluginStore';
 import { isPlace } from '../../lib/places';
 import { useRestoreStore, resumePending } from '../../lib/sessionRestore';
-import { activeSelection, runCommandOnFiles } from '../../lib/pluginCommands';
+import { activeSelection, hereFolder, placeOf, runCommandOnFiles } from '../../lib/pluginCommands';
 import { installFromFolder, showPluginsView } from '../../lib/pluginActions';
-import { commandApplies } from '../../lib/pluginContributions';
+import { commandApplies, commandOn } from '../../lib/pluginContributions';
 import { runByHand } from '../workflows/WorkflowEditorTabPane';
 
 interface PaletteItem {
@@ -530,12 +530,19 @@ export function CommandPalette() {
       category: `Plugin: ${c.pluginName}`,
       icon: Puzzle,
       action: () => {
-        const { files, connectionId } = activeSelection();
-        if (!commandApplies(c, files)) {
+        const { files: selected, connectionId, pane } = activeSelection();
+        const place = placeOf(connectionId);
+        if (!commandOn(c, place)) {
+          useToastStore.getState().addToast(`${c.title} works on ${(c.on ?? []).map((o) => (o === 'local' ? 'this computer' : `${o.toUpperCase()} connections`)).join(' and ')} only.`, 'warning');
+          return;
+        }
+        // Nothing selected: a "here" command runs on the folder you are in.
+        const files = selected.length === 0 && c.here ? [hereFolder(pane)] : selected;
+        if (!commandApplies(c, files, place)) {
           useToastStore.getState().addToast(`${c.title}: select ${c.files ? `files like ${c.files}` : 'one or more files'} first.`, 'warning');
           return;
         }
-        void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId);
+        void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId, pane);
       },
     }));
 

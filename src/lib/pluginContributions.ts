@@ -6,7 +6,7 @@
 
 // ── Permissions ───────────────────────────────────────────────────────────
 
-export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh', 'uploads'] as const;
+export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh', 'uploads', 'programs'] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 /** In plain words, as shown before installing. */
@@ -16,6 +16,11 @@ export const PERMISSION_TEXT: Record<Permission, { title: string; detail: string
   'files:write': { title: 'Save files next to them', detail: 'It can create or replace files in the folders of those files.' },
   ssh: { title: 'Run commands on the server you run it on', detail: 'Over SSH, on that server only. FilePilot asks you once per server.' },
   uploads: { title: 'Know which files you upload, delete or rename', detail: 'After such changes on servers it learns the files’ paths, their server and web addresses (never their contents), e.g. to clear a cache.' },
+  programs: {
+    title: 'Open programs on this computer',
+    detail:
+      'Only programs you allow, each the first time it opens one. It learns the address and user name of the connection you run it on; FilePilot hands passwords and keys to the program itself, in files deleted soon after.',
+  },
 };
 
 export function declaredPermissions(manifest: { permissions?: unknown }): Permission[] {
@@ -77,6 +82,8 @@ export interface PluginCommand {
   files?: string;
   /** Also for folders. */
   folders?: boolean;
+  /** Only when this many are chosen, e.g. 1 (one folder to open) or 2 (two files to compare). */
+  count?: number;
   /** Its icon among the plugin's other commands (a name of the icons plugins may use). */
   icon?: string;
   /**
@@ -85,6 +92,15 @@ export interface PluginCommand {
    * change, files there too. Said when installing.
    */
   parentFolder?: boolean;
+  /**
+   * Only on these places: "local" (this computer) and connection types such
+   * as "sftp", "ftp", "s3" (default: everywhere).
+   */
+  on?: string[];
+  /** Also in the menu of the folder you are in (right-click empty space), run on that folder. */
+  here?: boolean;
+  /** It also sees the folder open in the other pane (e.g. to compare a file with the one of the same name there). */
+  otherPane?: boolean;
 }
 
 export interface PluginPreview {
@@ -135,6 +151,12 @@ export function checkContributions(m: ContributingManifest): string[] {
       out.push(`The command “${cmd.id}” has an unknown place in "where" (use ${COMMAND_PLACES.map((p) => `"${p}"`).join(', ')})`);
     }
   }
+  for (const cmd of Array.isArray(c.commands) ? c.commands : []) {
+    if (cmd?.on !== undefined && (!Array.isArray(cmd.on) || cmd.on.some((o) => typeof o !== 'string' || !o))) {
+      out.push(`The command “${cmd.id}” has a wrong "on" (a list such as ["sftp"] or ["local"])`);
+    }
+    if (cmd?.count !== undefined && (!Number.isInteger(cmd.count) || cmd.count < 1)) out.push(`The command “${cmd.id}” has a wrong "count" (a whole number, 1 or more)`);
+  }
   for (const s of c.steps ?? []) {
     for (const f of s.fields ?? []) {
       if (!f?.key || !f.label) out.push(`A field of the step “${s.id}” has no key or label`);
@@ -160,16 +182,24 @@ export function contributionAbilities(m: ContributingManifest): string[] {
     out.push(
       `Add “${cmd.title}” to ${places.length > 1 ? `${places.slice(0, -1).join(', ')} and ${places[places.length - 1]}` : places[0]}${
         cmd.parentFolder ? ' (it works on the folder around what you choose)' : ''
-      }`,
+      }${cmd.otherPane ? ' (it also sees the folder open in the other pane)' : ''}`,
     );
   }
   for (const p of c.previews ?? []) out.push(`Show previews of ${p.extensions.map((e) => `.${e}`).join(', ')} files`);
   return out;
 }
 
-/** Does a command apply to these files? */
-export function commandApplies(cmd: PluginCommand, files: { name: string; isDir: boolean }[]): boolean {
+/** Is a command offered on this place ("local", or a connection type such as "sftp")? */
+export function commandOn(cmd: Pick<PluginCommand, 'on'>, place: string | null | undefined): boolean {
+  if (!cmd.on?.length || !place) return true;
+  return cmd.on.some((o) => o.toLowerCase() === place.toLowerCase());
+}
+
+/** Does a command apply to these files (on this place, when it is given)? */
+export function commandApplies(cmd: PluginCommand, files: { name: string; isDir: boolean }[], place?: string | null): boolean {
   if (files.length === 0) return false;
+  if (!commandOn(cmd, place)) return false;
+  if (typeof cmd.count === 'number' && cmd.count > 0 && files.length !== cmd.count) return false;
   const patterns = (cmd.files ?? '')
     .split(',')
     .map((p) => p.trim())
@@ -186,7 +216,12 @@ export interface Grant {
   connectionId: string;
   path: string;
   kind: 'file' | 'folder';
+  /** The folder open in the other pane (commands with "otherPane"). */
+  side?: 'other';
 }
+
+export type Side = 'this' | 'other';
+const onSide = (g: Grant, side: Side) => (g.side ?? 'this') === side;
 
 export interface Grants {
   places: Grant[];
@@ -233,14 +268,14 @@ export function commandGrants(cmd: Pick<PluginCommand, 'parentFolder'> | undefin
 }
 
 /** The grant a read of `path` falls under, or null. */
-export function readGrant(g: Grants, path: string): Grant | null {
+export function readGrant(g: Grants, path: string, side: Side = 'this'): Grant | null {
   if (!safe(path)) return null;
-  return g.places.find((p) => (p.kind === 'file' ? norm(p.path) === norm(path) : within(p.path, path))) ?? null;
+  return g.places.find((p) => onSide(p, side) && (p.kind === 'file' ? norm(p.path) === norm(path) : within(p.path, path))) ?? null;
 }
 
 /** The grant a write of `path` falls under: in a given folder, or next to a given file. */
-export function writeGrant(g: Grants, path: string): Grant | null {
+export function writeGrant(g: Grants, path: string, side: Side = 'this'): Grant | null {
   if (!safe(path)) return null;
   const folder = parentOf(path);
-  return g.places.find((p) => (p.kind === 'folder' ? within(p.path, path) : norm(parentOf(p.path)) === norm(folder))) ?? null;
+  return g.places.find((p) => onSide(p, side) && (p.kind === 'folder' ? within(p.path, path) : norm(parentOf(p.path)) === norm(folder))) ?? null;
 }

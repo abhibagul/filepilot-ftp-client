@@ -164,7 +164,7 @@ describe('the plugin worker', () => {
     void w.send({ type: 'request', id: 1, method: 'step_run', params: { id: 'count', invocation: 'inv-1', params: { file: { path: '/a.txt' } } } });
     await new Promise((r) => setTimeout(r));
     const call = w.out.find((m) => m.type === 'call');
-    expect(call).toMatchObject({ method: 'ctx', args: ['inv-1', 'readText', ['/a.txt']] });
+    expect(call).toMatchObject({ method: 'ctx', args: ['inv-1', 'readText', ['/a.txt', null]] });
     w.send({ type: 'result', id: call.id, ok: true, value: 'hello' });
     await new Promise((r) => setTimeout(r));
     expect(w.out.find((m) => m.type === 'response')).toMatchObject({ id: 1, ok: true, value: { message: '5 chars' } });

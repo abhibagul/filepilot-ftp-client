@@ -8,8 +8,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 
-export type SettingType = 'text' | 'password' | 'number' | 'boolean' | 'select' | 'textarea';
-const TYPES: SettingType[] = ['text', 'password', 'number', 'boolean', 'select', 'textarea'];
+/** "program": a program's path, with Browse (e.g. where PuTTY is when it is not found). */
+export type SettingType = 'text' | 'password' | 'number' | 'boolean' | 'select' | 'textarea' | 'program';
+const TYPES: SettingType[] = ['text', 'password', 'number', 'boolean', 'select', 'textarea', 'program'];
 
 export interface SettingChoice {
   value: string;

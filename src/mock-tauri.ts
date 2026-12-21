@@ -354,6 +354,30 @@ FilePilotAPI.registerPanel("vault-stats", {
         const n = args?.count ?? 3;
         return Array.from({ length: n }, (_, i) => new Date(Date.now() + (i + 1) * 86400000 / 2).toISOString());
       }
+      // Programs plugins open: a few "installed" ones; launches only logged.
+      if (cmd === 'find_program' || cmd === 'program_info') {
+        const installed = [
+          'C:\\Program Files\\PuTTY\\putty.exe',
+          'C:\\Windows\\System32\\OpenSSH\\ssh.exe',
+          'C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe',
+          'C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe',
+          'C:\\Program Files\\WinMerge\\WinMergeU.exe',
+        ];
+        const nameOf = (p: string) => p.split(/[\\/]/).pop()!.replace(/\.exe$/i, '');
+        const wanted: string[] = cmd === 'find_program' ? args?.candidates ?? [] : [args?.program ?? ''];
+        for (const w of wanted) {
+          const hit = installed.find((p) => nameOf(p).toLowerCase() === nameOf(w).toLowerCase());
+          if (hit) return { path: hit, name: nameOf(hit), icon: null };
+        }
+        return null;
+      }
+      if (cmd === 'launch_program') {
+        console.info('[mock] launch', args?.program, args?.args);
+        return args?.wait ? { code: 0, stdout: '', stderr: '' } : null;
+      }
+      if (cmd === 'local_copy') {
+        return `C:\\Users\\me\\AppData\\Local\\Temp\\filepilot-launch\\copies\\${String(args?.path ?? '').split('/').pop()}`;
+      }
       if (cmd === 'detect_editors') {
         return [
           { name: 'Visual Studio Code', path: 'C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe', icon: null },

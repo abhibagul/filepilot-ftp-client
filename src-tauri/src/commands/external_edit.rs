@@ -56,7 +56,7 @@ fn emit(app: &tauri::AppHandle, info: &ExternalEdit, status: &'static str, messa
 }
 
 /// A file name safe to create locally (servers allow names Windows does not).
-fn safe_name(remote_path: &str) -> String {
+pub(crate) fn safe_name(remote_path: &str) -> String {
     let base = remote_path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or("file");
     let cleaned: String = base
         .chars()
@@ -75,7 +75,7 @@ async fn provider_for(
     conn.ok_or_else(|| "The connection was closed. Reconnect and open the file again.".to_string())
 }
 
-async fn download(app: &tauri::AppHandle, connection_id: &str, remote: &str, local: &Path) -> Result<(), String> {
+pub(crate) async fn download(app: &tauri::AppHandle, connection_id: &str, remote: &str, local: &Path) -> Result<(), String> {
     let conn = provider_for(app, connection_id).await?;
     let provider = conn.provider.read().await;
     if let Ok(st) = provider.stat(remote).await {

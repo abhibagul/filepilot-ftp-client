@@ -24,6 +24,10 @@ import { prepareDragOut } from '../../lib/dragOut';
 import { copyFiles, copyLocalPathsInto, pasteFiles } from '../../lib/fileClipboard';
 import { compareBy, type SortColumn } from './columns';
 import type { MenuItem } from '../layout/sidebar/ContextMenu';
+import { usePluginStore } from '../../stores/pluginStore';
+import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
+import { hereFolder, placeOf, runCommandOnFiles } from '../../lib/pluginCommands';
+import { CommandIcon, PluginMenuIcon, groupByPlugin } from '../plugins/PluginActions';
 
 interface FileListProps {
   pane: 'local' | 'remote';
@@ -646,6 +650,32 @@ export function FileList({
   const rowId = (index: number) => `${pane}-file-${index}`;
   const listLabel = `${paneLabel} files: ${currentPath}`;
 
+  // Plugin commands for the folder you are in ("here"): one row each, with the plugin's icon.
+  const herePluginItems = (): MenuItem[] => {
+    if (!paneMenuOpen || !paneConnId) return [];
+    const connectionId = paneConnId === 'local' ? null : paneConnId;
+    const folder = hereFolder(pane);
+    const fitting = usePluginStore
+      .getState()
+      .registeredCommands.filter((c) => c.here && commandPlaces(c).includes('file-menu') && commandApplies(c, [folder], placeOf(connectionId)));
+    const items: MenuItem[] = [];
+    for (const g of groupByPlugin(fitting)) {
+      for (const c of g.commands) {
+        items.push({
+          kind: 'item',
+          label: c.title,
+          icon: g.commands.length > 1 ? <CommandIcon cmd={c} /> : <PluginMenuIcon pluginId={g.pluginId} />,
+          hint: `${g.pluginName}, on this folder`,
+          onSelect: () => {
+            setPaneMenuOpen(false);
+            void runCommandOnFiles(c.pluginId, c.id, c.title, [folder], connectionId, pane);
+          },
+        });
+      }
+    }
+    return items.length ? [{ kind: 'separator' }, ...items] : [];
+  };
+
   const paneMenu = paneMenuOpen && paneMenuPos && (
     <ContextMenu
       x={paneMenuPos.x}
@@ -663,6 +693,7 @@ export function FileList({
         ...(paneConnId
           ? [{ kind: 'item', label: 'Find what changed…', icon: <History size={13} />, hint: 'Files changed recently in this folder and the ones in it', onSelect: () => openChanged({ pane, connectionId: paneConnId, root: currentPath }) } as MenuItem]
           : []),
+        ...herePluginItems(),
         { kind: 'separator' },
         { kind: 'item', label: 'Select by pattern…', icon: <ListChecks size={13} />, hint: 'Numpad +', onSelect: () => void selectByPattern(true) },
         { kind: 'item', label: 'Deselect by pattern…', icon: <ListX size={13} />, hint: 'Numpad −', onSelect: () => void selectByPattern(false) },

@@ -32,7 +32,7 @@
       "type": "array",
       "uniqueItems": true,
       "items": {
-        "enum": ["network", "files:read", "files:write", "ssh", "uploads"],
+        "enum": ["network", "files:read", "files:write", "ssh", "uploads", "programs"],
         "enumDescriptions": [
           "Web requests with FilePilotAPI.http (internet addresses only)",
           "Read the files a step or command is given",
@@ -164,8 +164,12 @@
         },
         "files": { "description": "Only for files like these, e.g. \"*.jpg, *.png\" (default: any file).", "type": "string" },
         "folders": { "description": "Also for folders.", "type": "boolean" },
+        "count": { "description": "Only when this many are chosen, e.g. 1 (one folder to open) or 2 (two files to compare).", "type": "integer", "minimum": 1 },
         "parentFolder": { "description": "It also works on the folder around what is chosen (e.g. a site's folder when its wp-config.php is right-clicked): read, and with files:write change, files there too. Said when installing.", "type": "boolean" },
-        "icon": { "description": "Its icon beside its title in menus with the plugin's other commands: a lucide icon name the plugin guide lists, e.g. \"Image\". Alone, a command shows the plugin's own icon.", "type": "string" }
+        "icon": { "description": "Its icon beside its title in menus with the plugin's other commands: a lucide icon name the plugin guide lists, e.g. \"Image\". Alone, a command shows the plugin's own icon.", "type": "string" },
+        "on": { "description": "Only on these places: \"local\" (this computer) and connection types such as \"sftp\", \"ftp\", \"s3\" (default: everywhere).", "type": "array", "items": { "type": "string" } },
+        "here": { "description": "Also in the menu of the folder you are in (right-click empty space) and the toolbar when nothing is selected, run on that folder.", "type": "boolean" },
+        "otherPane": { "description": "It also sees the folder open in the other pane (ctx.otherPane; read it with { pane: 'other' }), e.g. to compare a file with the one of the same name there.", "type": "boolean" }
       }
     },
     "preview": {

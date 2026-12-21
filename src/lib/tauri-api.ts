@@ -723,3 +723,47 @@ export async function createSshKey(name: string, comment: string): Promise<SshKe
 export async function installSshKey(connectionId: string, publicKey: string): Promise<boolean> {
   return invoke('install_ssh_key', { connectionId, publicKey });
 }
+
+// ── Programs on this computer (plugins with "programs") ───────────────────
+
+export interface FoundProgram {
+  path: string;
+  name: string;
+  /** Its icon as a PNG data URL (Windows), when it could be read. */
+  icon: string | null;
+}
+
+/** One word of a command line, or a file FilePilot makes for it (programs.rs). */
+export type LaunchArg =
+  | { kind: 'text'; value: string }
+  | { kind: 'tempFile'; text: string; name?: string; executable?: boolean; key?: { text?: string; path?: string; passphrase?: string; format: 'ppk' | 'openssh' } }
+  | { kind: 'secretFile'; value: string }
+  | { kind: 'keyFile'; text?: string; path?: string; passphrase?: string; format: 'ppk' | 'openssh' };
+
+export interface LaunchOutput {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** The first of these names or paths that is on this computer. */
+export async function findProgram(candidates: string[]): Promise<FoundProgram | null> {
+  return invoke('find_program', { candidates });
+}
+
+export async function programInfo(program: string): Promise<FoundProgram | null> {
+  return invoke('program_info', { program });
+}
+
+export async function launchProgram(
+  program: string,
+  args: LaunchArg[],
+  options: { cwd?: string; wait?: boolean; timeoutSecs?: number; keepFilesSecs?: number } = {},
+): Promise<LaunchOutput | null> {
+  return invoke('launch_program', { program, args, cwd: options.cwd ?? null, wait: options.wait ?? false, timeoutSecs: options.timeoutSecs ?? null, keepFilesSecs: options.keepFilesSecs ?? null });
+}
+
+/** A server's file downloaded to a temporary folder (kept until FilePilot closes): its local path. */
+export async function localCopy(connectionId: string, path: string): Promise<string> {
+  return invoke('local_copy', { connectionId, path });
+}

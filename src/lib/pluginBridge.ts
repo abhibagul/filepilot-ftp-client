@@ -8,7 +8,7 @@ import { invoke } from '@tauri-apps/api/core';
 import * as api from './tauri-api';
 import { resolveConnection } from './macroSandbox';
 import { registerStep, unregisterSteps, placeText, StopRun, type FieldSpec, type StepGroup, type StepDef } from './workflows/catalog';
-import { commandGrants, readGrant, writeGrant, declaredPermissions, type Grants, type Permission, type PluginCommand, type PluginStep, type PluginStepField } from './pluginContributions';
+import { commandGrants, readGrant, writeGrant, declaredPermissions, type Grants, type Permission, type PluginCommand, type PluginStep, type PluginStepField, type Side } from './pluginContributions';
 import type { PluginRuntime } from './pluginHost';
 import type { Location } from './workflows/types';
 import { useConnectionStore } from '../stores/connectionStore';
@@ -16,6 +16,7 @@ import { useModalStore } from '../stores/modalStore';
 import { isProduction, webUrlFor } from './connectionMeta';
 import { describeChanges } from './changedFiles';
 import { askPerson, cleanOutcome, endRun, reportProgress, runStopped, startRun, type PluginOutcome } from './pluginUi';
+import { connectionDetails, launchArgs, platformName, programConsent } from './pluginPrograms';
 
 export interface PluginInfo {
   id: string;
@@ -54,8 +55,14 @@ interface Invocation {
   lastProgressLog?: number;
   /** The person cancelled a question the command asked. */
   askCancelled?: boolean;
-  /** A command run on a server: that connection (its website may be asked for). */
+  /** A command run on a server: that connection (its website may be asked for; programs get its password or key). */
   connectionId?: string;
+}
+
+/** The pane beside the one a command runs in: its connection (null: this computer) and folder. */
+export interface OtherPane {
+  connectionId: string | null;
+  path: string;
 }
 
 const stopped = (inv: Invocation) => (inv.runId ? runStopped(inv.runId) : !!inv.signal?.aborted);
@@ -91,6 +98,8 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
   const a = Array.isArray(rest) ? rest : [];
   const name = lookup(pluginId)?.manifest.name ?? pluginId;
   const path = String(a[0] ?? '');
+  // { pane: 'other' }: a path in the folder open in the other pane (commands with "otherPane").
+  const side: Side = a[1] && typeof a[1] === 'object' && (a[1] as { pane?: unknown }).pane === 'other' ? 'other' : 'this';
   // After Stop, only logging and progress still answer.
   if (method !== 'log' && method !== 'progress' && stopped(inv)) throw new Error('Stopped');
   switch (method) {
@@ -122,14 +131,14 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
     case 'readFile':
     case 'readText': {
       if (!has(pluginId, 'files:read')) throw new Error(`${name} has no permission to read files (it needs "files:read")`);
-      const grant = readGrant(inv.grants, path);
+      const grant = readGrant(inv.grants, path, side);
       if (!grant) throw new Error(`${name} may only read the files it was given, not ${path}`);
       const bytes = fromBase64(await api.readFileBinary(grant.connectionId, path));
       return method === 'readText' ? new TextDecoder().decode(bytes) : bytes;
     }
     case 'list': {
       if (!has(pluginId, 'files:read')) throw new Error(`${name} has no permission to read files (it needs "files:read")`);
-      const grant = readGrant(inv.grants, path);
+      const grant = readGrant(inv.grants, path, side);
       if (!grant || grant.kind === 'file') throw new Error(`${name} may only list the folders it was given, not ${path}`);
       const listing = grant.connectionId === 'local' ? await api.listLocalDirectory(path) : await api.listDirectory(grant.connectionId, path);
       return listing.entries
@@ -138,7 +147,8 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
     }
     case 'writeFile': {
       if (!has(pluginId, 'files:write')) throw new Error(`${name} has no permission to save files (it needs "files:write")`);
-      const grant = writeGrant(inv.grants, path);
+      const writeSide: Side = a[2] && typeof a[2] === 'object' && (a[2] as { pane?: unknown }).pane === 'other' ? 'other' : 'this';
+      const grant = writeGrant(inv.grants, path, writeSide);
       if (!grant) throw new Error(`${name} may only save files next to the files it was given, not ${path}`);
       const prod = grant.connectionId !== 'local' ? profileOf(grant.connectionId) : undefined;
       if (prod && isProduction(prod) && !inv.allowProduction) throw new Error(`${prod.name} is a production server: ${name} may not change it here`);
@@ -146,6 +156,41 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       await invoke('write_file_binary', { connectionId: grant.connectionId, path, contentBase64: toBase64(data) });
       inv.log(`Saved ${path}`);
       return null;
+    }
+    case 'localCopy': {
+      if (!has(pluginId, 'files:read')) throw new Error(`${name} has no permission to read files (it needs "files:read")`);
+      const grant = readGrant(inv.grants, path, side);
+      if (!grant) throw new Error(`${name} may only use the files it was given, not ${path}`);
+      return grant.connectionId === 'local' ? path : api.localCopy(grant.connectionId, path);
+    }
+    case 'findProgram': {
+      if (!has(pluginId, 'programs')) throw new Error(`${name} has no permission to open programs (it needs "programs")`);
+      const candidates = (Array.isArray(a[0]) ? a[0] : [a[0]]).map((c) => String(c ?? '')).filter(Boolean);
+      const found = await api.findProgram(candidates);
+      return found ? { path: found.path, name: found.name } : null;
+    }
+    case 'launch': {
+      if (!has(pluginId, 'programs')) throw new Error(`${name} has no permission to open programs (it needs "programs")`);
+      const program = await api.programInfo(path);
+      if (!program) throw new Error(`${path || 'That program'} is not on this computer`);
+      const connection = inv.connectionId ?? inv.grants.sshServer;
+      const { args, shown } = launchArgs(a[1], connection);
+      const o = (a[2] && typeof a[2] === 'object' ? a[2] : {}) as { wait?: unknown; timeout?: unknown; cwd?: unknown; keepFiles?: unknown };
+      let cwd: string | undefined;
+      if (typeof o.cwd === 'string' && o.cwd) {
+        const grant = readGrant(inv.grants, o.cwd, 'this') ?? readGrant(inv.grants, o.cwd, 'other');
+        if (!grant || grant.connectionId !== 'local' || grant.kind !== 'folder') throw new Error(`${name} may only start programs in a folder on this computer it was given`);
+        cwd = o.cwd;
+      }
+      await programConsent(pluginId, name, program, shown, inv.interactive);
+      inv.log(`Opening ${program.name}`);
+      const out = await api.launchProgram(program.path, args, {
+        cwd,
+        wait: o.wait === true,
+        timeoutSecs: Number(o.timeout) || undefined,
+        keepFilesSecs: Number(o.keepFiles) || undefined,
+      });
+      return out ? { code: out.code, stdout: out.stdout, stderr: out.stderr } : null;
     }
     case 'ssh': {
       if (!has(pluginId, 'ssh')) throw new Error(`${name} has no permission to run SSH commands (it needs "ssh")`);
@@ -213,7 +258,8 @@ async function askConnectionWebsite(inv: Invocation, pluginName: string, raw: un
 /** A plugin runs SSH commands on a server only after you allowed it once. */
 async function sshConsent(pluginId: string, name: string, server: string, interactive: boolean) {
   const profile = profileOf(server);
-  const key = `plugin:${pluginId}:ssh-ok:${profile?.id ?? useConnectionStore.getState().sessions[server]?.info.host ?? server}`;
+  // Not under plugin:<id>: (a plugin can save its own settings there).
+  const key = `plugin-consent:${pluginId}:ssh-ok:${profile?.id ?? useConnectionStore.getState().sessions[server]?.info.host ?? server}`;
   if ((await api.getSetting(key).catch(() => null)) === 'true') return;
   const where = profile?.name ?? 'this server';
   if (!interactive) throw new Error(`${name} has not been allowed to run commands on ${where} yet: run it once by hand to allow it`);
@@ -326,6 +372,7 @@ export function pluginStepDef(plugin: PluginInfo, step: PluginStep): StepDef {
             testRun: ctx.testRun,
             // What earlier steps changed on servers: only for plugins that may know which files change.
             changed: has(plugin.id, 'uploads') ? describeChanges(ctx.changed ?? []) : [],
+            platform: platformName(),
           })
       );
       const outcome = cleanOutcome(r);
@@ -372,6 +419,7 @@ export async function runPluginCommandOutcome(
   commandId: string,
   files: CommandFile[],
   connectionId: string | null,
+  otherPane?: OtherPane | null,
 ): Promise<PluginOutcome | undefined> {
   const found = lookup(pluginId);
   if (!found) throw new Error('The plugin is not running');
@@ -381,6 +429,8 @@ export async function runPluginCommandOutcome(
     places: commandGrants(cmd, files, conn),
     sshServer: conn === 'local' ? undefined : conn,
   };
+  const other = cmd?.otherPane && otherPane?.path ? otherPane : null;
+  if (other) grants.places.push({ connectionId: other.connectionId ?? 'local', path: other.path, kind: 'folder', side: 'other' });
   // Changing a production server: say so first, as for your own changes.
   const profile = conn !== 'local' ? profileOf(conn) : undefined;
   const mayChange = has(pluginId, 'files:write') || has(pluginId, 'ssh');
@@ -405,10 +455,31 @@ export async function runPluginCommandOutcome(
     connectionId: conn === 'local' ? undefined : conn,
   };
   // The connection, its website, and each file's web address (when it has one).
-  const connection = conn === 'local' ? null : { id: profile?.id ?? null, name: server, website: websiteOf(conn), production: !!(profile && isProduction(profile)) };
+  const programs = has(pluginId, 'programs');
+  const connection =
+    conn === 'local'
+      ? null
+      : {
+          id: profile?.id ?? null,
+          name: server,
+          website: websiteOf(conn),
+          production: !!(profile && isProduction(profile)),
+          // Address and user name, for a program to connect: plugins that open programs only.
+          ...(programs ? { details: await connectionDetails(conn) } : {}),
+        };
+  const otherProfile = other?.connectionId ? profileOf(other.connectionId) : undefined;
+  const otherInfo = other
+    ? {
+        path: other.path,
+        server: other.connectionId ? (otherProfile?.name ?? other.connectionId) : null,
+        connection: other.connectionId
+          ? { id: otherProfile?.id ?? null, name: otherProfile?.name ?? other.connectionId, website: websiteOf(other.connectionId), production: !!(otherProfile && isProduction(otherProfile)) }
+          : null,
+      }
+    : null;
   const withUrls = files.map((f) => ({ ...f, url: profile ? webUrlFor(profile, f.path) : null }));
   try {
-    const r = await withInvocation(inv, (invocation) => found.runtime.request('command_run', { id: commandId, invocation, files: withUrls, server, connection }));
+    const r = await withInvocation(inv, (invocation) => found.runtime.request('command_run', { id: commandId, invocation, files: withUrls, server, connection, otherPane: otherInfo, platform: platformName() }));
     const outcome = cleanOutcome(r);
     // Cancelled at its question and nothing to report: nothing to say either.
     if (inv.askCancelled && !outcome.message && !outcome.title) return undefined;

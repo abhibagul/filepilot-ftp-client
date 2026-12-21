@@ -24,13 +24,42 @@ interface PluginPlace {
 interface PluginContext {
   /** Write a line to the run log (workflows) or the plugin's log. */
   log(message: string): Promise<void>;
-  /** Read a file you were given (needs "files:read"). */
-  readFile(path: string): Promise<Uint8Array>;
-  readText(path: string): Promise<string>;
+  /** Read a file you were given (needs "files:read"). { pane: 'other' }: a file in the other pane's folder (commands with "otherPane"). */
+  readFile(path: string, options?: PaneOption): Promise<Uint8Array>;
+  readText(path: string, options?: PaneOption): Promise<string>;
   /** What is in a folder you were given (needs "files:read"): its files and folders, not deeper. */
-  list(path: string): Promise<Array<{ name: string; path: string; isDir: boolean; size: number }>>;
+  list(path: string, options?: PaneOption): Promise<Array<{ name: string; path: string; isDir: boolean; size: number }>>;
   /** Save a file next to the files you were given (needs "files:write"). */
-  writeFile(path: string, data: Uint8Array | string): Promise<void>;
+  writeFile(path: string, data: Uint8Array | string, options?: PaneOption): Promise<void>;
+  /**
+   * A file you were given as a file on this computer, for a program to open
+   * (needs "files:read"): a server's file is downloaded to a temporary
+   * folder (kept until FilePilot closes; up to 200 MB); a file on this
+   * computer is its own path.
+   */
+  localCopy(path: string, options?: PaneOption): Promise<string>;
+  /**
+   * The first of these that is on this computer (needs "programs"): names
+   * are looked for on PATH ("putty", "code"), paths may use %VAR%, $VAR and
+   * ~ ("%ProgramFiles%\\PuTTY\\putty.exe", "/Applications/iTerm.app").
+   */
+  findProgram(candidates: string | string[]): Promise<{ path: string; name: string } | null>;
+  /**
+   * Start a program on this computer (needs "programs"). FilePilot asks the
+   * person the first time this plugin opens it, never through a shell.
+   * Arguments are text, or files FilePilot makes (deleted after
+   * `keepFiles` seconds, default 60):
+   * - { password: true }: the connection's password in a file (e.g. PuTTY's -pwfile);
+   * - { key: 'ppk' | 'openssh' }: its private key as that kind of file (the
+   *   key file itself when it already is, else a copy without passphrase);
+   * - { file: 'text', name?: 'cd.sh', executable?: true }: a file with this text;
+   *   {{keyFile}} in it becomes the path of the key, e.g. in a script a terminal runs.
+   * With wait: true it gets no window, and resolves to its exit code and
+   * output once it ends (timeout: seconds, default 60, at most 600).
+   */
+  launch(program: string, args?: LaunchArg[], options?: LaunchOptions): Promise<LaunchResult | null>;
+  /** "windows", "mac" or "linux". */
+  platform: 'windows' | 'mac' | 'linux';
   /** Run a shell command on the server you were given (needs "ssh"; the user allows it once per server). */
   ssh(command: string): Promise<string>;
   /**
@@ -39,6 +68,56 @@ interface PluginContext {
    * finish what you are doing and return (later file and SSH calls fail).
    */
   progress(done: number, total: number, text?: string): Promise<boolean>;
+}
+
+interface PaneOption {
+  /** "other": the other pane's folder (commands with "otherPane"). */
+  pane?: 'this' | 'other';
+}
+
+type LaunchArg =
+  | string
+  | { password: true }
+  | { key: 'ppk' | 'openssh' }
+  /** A file with this text; {{keyFile}} in it becomes the path of the connection's key (as `key`, default 'openssh'). */
+  | { file: string; name?: string; executable?: boolean; key?: 'ppk' | 'openssh' };
+
+interface LaunchOptions {
+  /** Wait until it ends; resolves to its exit code and output (it gets no window). */
+  wait?: boolean;
+  /** With wait: give up after this many seconds (default 60, at most 600). */
+  timeout?: number;
+  /** A folder on this computer it was given, to start in. */
+  cwd?: string;
+  /** Keep the files made for it this many seconds (default 60). */
+  keepFiles?: number;
+}
+
+interface LaunchResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** What a plugin with "programs" learns of the connection a command runs on (never its password or key). */
+interface ConnectionDetails {
+  /** e.g. "sftp", "ftp", "s3". */
+  protocol: string;
+  host: string;
+  port: number | null;
+  user: string | null;
+  /** How FilePilot signs in: a private key, else a password. */
+  auth: 'key' | 'password' | 'none';
+  /** The key's kind ("ppk": PuTTY's), when it signs in with one. */
+  keyFormat: 'ppk' | 'openssh' | null;
+  /** FilePilot can hand the password to a program ({ password: true }). */
+  hasPassword: boolean;
+  /** The SSH host key FilePilot trusts, e.g. { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:…' }. */
+  hostKey: { algorithm: string; fingerprint: string } | null;
+  /** A jump host (bastion) it goes through. */
+  jump: { host: string; port: number; user: string | null } | null;
+  /** The folder it opens in, when one is set. */
+  folder: string | null;
 }
 
 /** A field of a question asked with ctx.ask. */
@@ -124,8 +203,17 @@ interface CommandContext extends PluginContext {
   files: PluginFile[];
   /** The server they are on (its name), or null for this computer. */
   server: string | null;
-  /** That connection: its saved profile's id (stable, unlike the name), name and website; null for this computer. */
-  connection: { id: string | null; name: string; website: PluginWebsite | null; production: boolean } | null;
+  /**
+   * That connection: its saved profile's id (stable, unlike the name), name
+   * and website; null for this computer. `details` (address, user, how it
+   * signs in): plugins with "programs" only.
+   */
+  connection: { id: string | null; name: string; website: PluginWebsite | null; production: boolean; details?: ConnectionDetails | null } | null;
+  /**
+   * The other pane, for commands with "otherPane": the folder open there and
+   * its server (null: this computer). Read it with { pane: 'other' }.
+   */
+  otherPane: { path: string; server: string | null; connection: { id: string | null; name: string; website: PluginWebsite | null; production: boolean } | null } | null;
   /**
    * FilePilot asks the person for the website of this connection, with your
    * suggestion filled in, and saves it in the connection's settings. Resolves
@@ -205,7 +293,8 @@ interface PanelOptions {
 interface SettingOptions {
   label: string;
   /** "password" values are kept in the system keychain, encrypted with the master password when there is one. */
-  type?: 'text' | 'password' | 'number' | 'boolean' | 'select' | 'textarea';
+  /** "program": a program's path with a Browse button (e.g. for when findProgram finds none). */
+  type?: 'text' | 'password' | 'number' | 'boolean' | 'select' | 'textarea' | 'program';
   default?: unknown;
   /** A sentence under the field. */
   help?: string;
@@ -325,4 +414,8 @@ declare const FilePilotAPI: {
   http(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<HttpResponse>;
   /** A line in the plugin's log (Plugins view → the plugin → Log). */
   log(level: 'info' | 'warn' | 'error', message: string): void;
+  /** "windows", "mac" or "linux". */
+  readonly platform: 'windows' | 'mac' | 'linux';
+  /** Like ctx.findProgram, outside a run too, e.g. in a settings Test (needs "programs"). */
+  findProgram(candidates: string | string[]): Promise<{ path: string; name: string } | null>;
 };

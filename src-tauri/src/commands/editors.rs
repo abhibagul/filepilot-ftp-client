@@ -113,7 +113,7 @@ fn encode_png(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
 
 /// The program's icon as a PNG data URL (Windows), else None.
 #[cfg(windows)]
-fn icon_of(path: &Path) -> Option<String> {
+pub(crate) fn icon_of(path: &Path) -> Option<String> {
     use base64::Engine;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Graphics::Gdi::{
@@ -180,7 +180,7 @@ fn icon_of(path: &Path) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn icon_of(_path: &Path) -> Option<String> {
+pub(crate) fn icon_of(_path: &Path) -> Option<String> {
     None
 }
 

@@ -65,3 +65,28 @@ fn other_text_is_not_taken_for_a_key() {
     let crlf = format!("\u{feff}{}", file("openssh-ed25519").replace("\r\n", "\n").replace('\n', "\r\n"));
     assert!(parse_private_key(&crlf, None).is_ok());
 }
+
+/// A key saved for PuTTY or for OpenSSH opens again as the same key, without a passphrase.
+#[test]
+fn keys_convert_both_ways() {
+    for (name, pass, public_file) in [
+        ("rsa-v3-pass.ppk", PASS, "rsa.pub"),
+        ("ed25519-v2.ppk", None, "ed25519.pub"),
+        ("openssh-ed25519", None, "openssh-ed25519.pub"),
+        ("openssh-rsa-pass", PASS, "openssh-rsa-pass.pub"),
+        ("rsa-pkcs1.pem", None, "keygen-rsa.pem.pub"),
+    ] {
+        let key = parse_private_key(&file(name), pass).unwrap_or_else(|e| panic!("{}: {}", name, e));
+        let ppk = to_ppk(&key).unwrap();
+        assert!(ppk.starts_with("PuTTY-User-Key-File-3: ") && ppk.contains("Encryption: none"), "{}", name);
+        assert_eq!(key_format(&ppk), Some(KeyFormat::Ppk));
+        let openssh = to_openssh(&key).unwrap();
+        assert_eq!(key_format(&openssh), Some(KeyFormat::OpenSsh));
+        for text in [ppk, openssh] {
+            let line = public_key_line(&text, None).unwrap_or_else(|e| panic!("{}: {}", name, e));
+            let _ = public_file;
+            assert_eq!(line.split(' ').take(2).collect::<Vec<_>>(), key.public_key().to_openssh().unwrap().split(' ').take(2).collect::<Vec<_>>(), "{}", name);
+        }
+    }
+    assert_eq!(key_format("hello"), None);
+}

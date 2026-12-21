@@ -61,7 +61,7 @@ import { Workflow as WorkflowIcon, SquareTerminal, History, PackageOpen } from '
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { usePluginStore, type RegisteredCommand } from '../../stores/pluginStore';
 import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
-import { runCommandOnFiles } from '../../lib/pluginCommands';
+import { placeOf, runCommandOnFiles } from '../../lib/pluginCommands';
 import { CommandIcon, PluginMenuIcon, groupByPlugin } from '../plugins/PluginActions';
 import { runOnFiles } from '../workflows/WorkflowEditorTabPane';
 import type { Workflow } from '../../lib/workflows/types';
@@ -191,12 +191,12 @@ export function FileRow({
       .map((e) => ({ name: e.name, path: e.path, isDir: e.entry_type === 'directory', size: e.size ?? 0 }));
   };
   const menuPluginCommands = menuOpen
-    ? pluginCommands.filter((c) => commandPlaces(c).includes('file-menu') && commandApplies(c, selectedFiles()))
+    ? pluginCommands.filter((c) => commandPlaces(c).includes('file-menu') && commandApplies(c, selectedFiles(), placeOf(isLocalFs ? null : connectionId)))
     : [];
   /** Plugin commands by plugin: one row each, with the plugin's own icon (several commands: its submenu). */
   const runPlugin = (cmd: RegisteredCommand) => {
     setMenuOpen(false);
-    void runCommandOnFiles(cmd.pluginId, cmd.id, cmd.title, selectedFiles(), isLocalFs ? null : connectionId);
+    void runCommandOnFiles(cmd.pluginId, cmd.id, cmd.title, selectedFiles(), isLocalFs ? null : connectionId, pane);
   };
   const pluginRows = groupByPlugin(menuPluginCommands).map((g) =>
     g.commands.length === 1 ? (
