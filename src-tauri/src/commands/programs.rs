@@ -619,6 +619,42 @@ fn background() -> &'static std::sync::Mutex<std::collections::HashMap<String, B
 
 const KEPT_LINES: usize = 300;
 
+/// Windows: a job that ends every program put in it when FilePilot ends,
+/// even when FilePilot is killed rather than closed (its last handle goes).
+#[cfg(windows)]
+fn tie_to_filepilot(child: &tokio::process::Child) {
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: plain Win32 calls; the job handle is kept for FilePilot's life on purpose.
+    let job = *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return 0;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        job as usize
+    });
+    if let (true, Some(handle)) = (job != 0, child.raw_handle()) {
+        // SAFETY: both handles are valid while `child` lives.
+        unsafe {
+            AssignProcessToJobObject(job as _, handle as _);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn tie_to_filepilot(_child: &tokio::process::Child) {}
+
 #[derive(Serialize, Debug, Clone)]
 pub struct BackgroundStatus {
     pub running: bool,
@@ -676,8 +712,18 @@ pub async fn start_background_program(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    // Linux: it ends when FilePilot ends, even when FilePilot is killed.
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl only, between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(program);
     let mut child = cmd.spawn().map_err(|e| format!("Could not start {}: {}", name, e))?;
+    tie_to_filepilot(&child);
     let lines = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
     if let Some(out) = child.stdout.take() {
         keep_lines(out, lines.clone());
