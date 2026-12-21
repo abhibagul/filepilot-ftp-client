@@ -187,3 +187,14 @@ describe('a command that opens a program', () => {
     expect(launched).toEqual([]);
   });
 });
+
+describe('the installer and the plugin API', () => {
+  it('know the same permissions', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { PERMISSIONS } = await import('./pluginContributions');
+    const rust = readFileSync(new URL('../../src-tauri/src/commands/plugin.rs', import.meta.url), 'utf8');
+    const list = /KNOWN_PERMISSIONS: \[&str; \d+\] = \[([^\]]*)\]/.exec(rust)?.[1] ?? '';
+    const known = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    expect(known.sort()).toEqual([...PERMISSIONS].sort());
+  });
+});
