@@ -6,7 +6,7 @@
 
 // ── Permissions ───────────────────────────────────────────────────────────
 
-export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh', 'uploads', 'programs'] as const;
+export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh', 'uploads', 'programs', 'proxy'] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 /** In plain words, as shown before installing. */
@@ -20,6 +20,11 @@ export const PERMISSION_TEXT: Record<Permission, { title: string; detail: string
     title: 'Open programs on this computer',
     detail:
       'Only programs you allow, each the first time it opens one. It learns the address and user name of the connection you run it on; FilePilot hands passwords and keys to the program itself, in files deleted soon after.',
+  },
+  proxy: {
+    title: 'Send your connections through a proxy',
+    detail:
+      'Connections you choose (or all) reach servers through a proxy it provides, such as Tor, so servers see its address instead of yours. It learns your saved connections’ names, never their addresses or passwords. FilePilot marks the connections that use it.',
   },
 };
 

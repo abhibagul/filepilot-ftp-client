@@ -69,6 +69,8 @@ async fn config_for(state: &AppState, creds: &SshCredentials) -> Result<Connecti
     let password = match state.get_db().await {
         Ok(pool) => {
             crate::secrets::hydrate_options(state, &pool, creds.profile_id.as_deref(), creds.password.as_deref(), &mut options).await?;
+            // Through a plugin's route (Tor) when it carries this connection.
+            filepilot_core::routes::apply_saved(&pool, creds.profile_id.as_deref(), Protocol::Sftp, &mut options).await?;
             crate::secrets::resolve_request_secret(state, &pool, creds.password.as_deref()).await?
         }
         Err(_) => creds.password.clone(),

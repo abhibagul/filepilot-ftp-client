@@ -22,6 +22,9 @@ pub struct WebRequest {
     /// Only public addresses (plugins).
     #[serde(default)]
     pub public_only: bool,
+    /// Through this plugin's route (Tor): the plugin's id, set by the app.
+    #[serde(default)]
+    pub route_owner: Option<String>,
 }
 
 fn default_method() -> String {
@@ -69,11 +72,25 @@ pub fn is_private(ip: IpAddr) -> bool {
 }
 
 #[tauri::command]
-pub async fn web_request(request: WebRequest) -> Result<WebResponse, String> {
-    send(request).await
+pub async fn web_request(state: tauri::State<'_, crate::AppState>, request: WebRequest) -> Result<WebResponse, String> {
+    // Through the plugin's route: no proxy set means it is off, and the request is not made.
+    let proxy = match &request.route_owner {
+        Some(owner) => Some(
+            crate::commands::routes::route_proxy_of(&state, owner)
+                .await?
+                .ok_or("The plugin's route is off: turn it on first")?,
+        ),
+        None => None,
+    };
+    send_via(request, proxy).await
 }
 
+#[cfg(test)]
 pub async fn send(request: WebRequest) -> Result<WebResponse, String> {
+    send_via(request, None).await
+}
+
+pub async fn send_via(request: WebRequest, proxy: Option<String>) -> Result<WebResponse, String> {
     let url = reqwest::Url::parse(request.url.trim()).map_err(|e| format!("Not a web address ({}): {}", request.url, e))?;
     if !matches!(url.scheme(), "https" | "http") {
         return Err("Only http:// and https:// addresses can be called".into());
@@ -84,7 +101,15 @@ pub async fn send(request: WebRequest) -> Result<WebResponse, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(concat!("FilePilot/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(60));
-    if request.public_only {
+    if let Some(p) = &proxy {
+        // The proxy looks the name up (no lookup leaves this computer); never
+        // an address of this computer or the local network.
+        let literal_private = host.parse::<IpAddr>().map(is_private).unwrap_or(false);
+        if request.public_only && (literal_private || host.eq_ignore_ascii_case("localhost") || host.ends_with(".local")) {
+            return Err(format!("{} is on this computer or the local network: plugins may only reach the internet", host));
+        }
+        builder = builder.proxy(reqwest::Proxy::all(p).map_err(|e| format!("Proxy: {}", e))?).redirect(reqwest::redirect::Policy::none());
+    } else if request.public_only {
         // Look the name up once, refuse private addresses, and connect to
         // that very address (so a second lookup can't point elsewhere). No
         // redirects: they could lead to a private address.
@@ -155,7 +180,15 @@ mod tests {
             headers: HashMap::new(),
             body: None,
             public_only: true,
+            route_owner: None,
         })
+        .await
+        .unwrap_err();
+        assert!(err.contains("local network"), "{}", err);
+        let err = send_via(
+            WebRequest { method: "GET".into(), url: "http://localhost:8080/".into(), headers: HashMap::new(), body: None, public_only: true, route_owner: None },
+            Some("socks5h://127.0.0.1:9".into()),
+        )
         .await
         .unwrap_err();
         assert!(err.contains("local network"), "{}", err);
@@ -165,6 +198,7 @@ mod tests {
             headers: HashMap::new(),
             body: None,
             public_only: false,
+            route_owner: None,
         })
         .await
         .unwrap_err();

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Server, Copy, Trash2, X, Pencil, Star, ShieldAlert, StickyNote } from 'lucide-react';
+import { Server, Copy, Trash2, X, Pencil, Star, ShieldAlert, StickyNote, Waypoints } from 'lucide-react';
+import { routeFor, useRouteStore } from '../../../stores/routeStore';
 import { useConnectionStore } from '../../../stores/connectionStore';
 import { useBookmarkStore, type PinnedItem } from '../../../stores/bookmarkStore';
 import { useModalStore } from '../../../stores/modalStore';
@@ -47,6 +48,8 @@ export function ProfileItem({
   const isEnterprise = profile.tags.includes('enterprise');
   const favorite = isFavorite(profile);
   const production = isProduction(profile);
+  // Connects through a plugin's route (Tor).
+  const route = useRouteStore((s) => routeFor(profile.id, s.routes));
   const color = labelColor(profile) || (production ? '#ef4444' : undefined);
   const profilePins = pinnedItems.filter((p) => !p.isLocal && (p.connectionId === profile.id || p.host === profile.host));
 
@@ -129,6 +132,14 @@ export function ProfileItem({
               {production && (
                 <span className="inline-flex items-center gap-0.5 px-1 rounded bg-accent-red/15 text-accent-red text-[10px] font-bold uppercase tracking-wider">
                   <ShieldAlert size={9} /> Prod
+                </span>
+              )}
+              {route && (
+                <span
+                  className="inline-flex items-center gap-0.5 px-1 rounded bg-violet-500/15 text-violet-300 text-[10px] font-bold"
+                  title={`Connects through ${route.label}: servers see its address, not yours`}
+                >
+                  <Waypoints size={9} aria-hidden /> {route.label}
                 </span>
               )}
               {isEnterprise && (

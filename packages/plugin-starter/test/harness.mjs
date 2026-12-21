@@ -45,13 +45,19 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  *   platform?: 'windows' | 'mac' | 'linux',
  *   launch?: (program: string, args: unknown[], options: object) => Promise<object> | object,
  *   allowPrograms?: boolean,
+ *   connections?: Array<{ id: string, name: string, protocol?: string }>,
+ *   proxies?: number[],
+ *   programOutput?: (name: string, program: string, args: string[]) => string[],
  * }} [options]
  *
  * `programs`: the programs "on this computer" (full paths) that
  * ctx.findProgram finds; `launch` answers ctx.launch(…, { wait: true });
  * `allowPrograms: false`: the person does not allow opening them.
+ * `connections`: the saved connections (FilePilotAPI.connections());
+ * `proxies`: ports where a SOCKS5 proxy answers (probeProxy);
+ * `programOutput`: the lines a background program writes (programStatus).
  */
-export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {}, programs = [], platform = 'windows', launch, allowPrograms = true } = {}) {
+export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {}, programs = [], platform = 'windows', launch, allowPrograms = true, connections = [], proxies = [], programOutput } = {}) {
   // `dir`: another plugin folder (a URL or a path), e.g. a test fixture.
   const base = dir ? (dir instanceof URL ? dir : pathToFileURL(String(dir))) : root;
   const folder = base.href.endsWith('/') ? base : new URL(`${base.href}/`);
@@ -61,7 +67,7 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
   const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), settings: new Map(), protocol: null, check: null, onUpload: null };
   // Settings listed in manifest.json come first; the code may add more.
   for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
-  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [] };
+  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {} };
   const store = new Map(Object.entries(files).map(([p, d]) => [norm(p), typeof d === 'string' ? new TextEncoder().encode(d) : d]));
   const need = (p, what) => {
     if (!permissions.has(p)) throw new Error(`${manifest.name} has no permission to ${what} (it needs "${p}" in manifest.json)`);
@@ -119,8 +125,62 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     },
     notify: async (title, body) => void record.notifications.push({ title, body }),
     log: (level, message) => void record.logs.push(`${level}: ${message}`),
+    dataFolder: async () => {
+      need('programs', 'keep files for programs');
+      return `C:/Users/me/AppData/Roaming/FilePilot/plugin-data/${manifest.id}`;
+    },
+    startProgram: async (name, program, args = [], options = {}) => {
+      need('programs', 'open programs');
+      if (!/^[A-Za-z0-9][\w.-]{0,39}$/.test(String(name))) throw new Error('A program’s name is letters, digits, . _ - (up to 40)');
+      const found = findOne(program);
+      if (!found) throw new Error(`${program || 'That program'} is not on this computer`);
+      if (!allowPrograms) throw new Error(`You did not allow ${manifest.name} to open ${programName(found)}`);
+      if (record.background[name]?.running) throw new Error('It is already running');
+      const words = args.map((a) => (typeof a === 'string' || typeof a === 'number' ? String(a) : a && typeof a.file === 'string' ? `<file: ${a.file}>` : (() => { throw new Error('A background program gets text arguments and files, no password or key'); })()));
+      record.background[name] = { program: found, args: words, options: JSON.parse(JSON.stringify(options)), running: true };
+    },
+    programStatus: async (name) => {
+      need('programs', 'open programs');
+      const b = record.background[name];
+      if (!b) return null;
+      return { running: b.running, code: b.running ? null : 0, lines: programOutput ? programOutput(name, b.program, b.args) : [] };
+    },
+    stopProgram: async (name) => {
+      need('programs', 'open programs');
+      const b = record.background[name];
+      if (!b || !b.running) return false;
+      b.running = false;
+      return true;
+    },
+    setRoute: async (route) => {
+      need('proxy', 'route your connections');
+      if (route === null || route === undefined) {
+        record.route = null;
+        return;
+      }
+      if (!route.host || !(Number(route.port) > 0)) throw new Error('A route needs the proxy’s host and port');
+      const known = new Set(connections.map((c) => c.id));
+      record.route = { label: route.label || manifest.name, type: route.type === 'http' ? 'http' : 'socks5', host: String(route.host), port: Number(route.port), username: route.username ?? null, password: route.password ?? null, all: route.all === true, connections: (route.connections || []).filter((id) => known.has(id)) };
+    },
+    connections: async () => {
+      need('proxy', 'route your connections');
+      return connections.map((c) => ({ id: c.id, name: c.name, protocol: c.protocol || 'sftp', routable: !['local', 'custom'].includes(c.protocol || 'sftp') }));
+    },
+    reconnect: async (options = {}) => {
+      need('proxy', 'route your connections');
+      record.reconnects.push({ renew: options.renew === true, route: record.route ? JSON.parse(JSON.stringify(record.route)) : null });
+      return { reconnected: 0, failed: [] };
+    },
+    probeProxy: async (port) => {
+      need('proxy', 'route your connections');
+      return proxies.includes(Number(port));
+    },
     http: async (url, options = {}) => {
       need('network', 'use the internet');
+      if (options.viaRoute) {
+        need('proxy', 'send requests through its route');
+        if (!record.route) throw new Error('The plugin’s route is off: turn it on first');
+      }
       record.requests.push({ url, ...options });
       const r = http ? await http(url, options) : { status: 200, body: '' };
       return { status: 200, ok: (r.status ?? 200) < 400, headers: {}, body: '', ...r };

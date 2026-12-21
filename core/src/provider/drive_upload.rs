@@ -37,19 +37,9 @@ fn chunk_size(service: OAuthService) -> usize {
     }
 }
 
-fn client() -> reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(20))
-                // Per request; a chunk on a slow link can take a while.
-                .timeout(Duration::from_secs(600))
-                .user_agent(concat!("FilePilot/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-        })
-        .clone()
+/// Through the connection's proxy, when it has one. Per request: a chunk on a slow link can take a while.
+fn client(proxy: Option<&str>) -> reqwest::Client {
+    super::proxy::http_client(proxy, Duration::from_secs(20), Duration::from_secs(600))
 }
 
 /// Start a streaming upload of `total` bytes to `path` (absolute within the
@@ -154,8 +144,8 @@ async fn send_chunk(
     loop {
         attempt += 1;
         let result = match sink {
-            Sink::Google { session_uri } => google_put(session_uri, data, offset, total).await,
-            Sink::OneDrive { upload_url } => onedrive_put(upload_url, data, offset, total).await,
+            Sink::Google { session_uri } => google_put(session.proxy(), session_uri, data, offset, total).await,
+            Sink::OneDrive { upload_url } => onedrive_put(session.proxy(), upload_url, data, offset, total).await,
             Sink::Dropbox { session_id, path } => dropbox_send(session, session_id, path, data, offset, last).await,
         };
         match result {
@@ -170,8 +160,8 @@ async fn send_chunk(
                 tokio::time::sleep(wait).await;
                 // Ask where the service actually is before resending.
                 let probed = match sink {
-                    Sink::Google { session_uri } => google_status(session_uri, total).await.ok(),
-                    Sink::OneDrive { upload_url } => onedrive_status(upload_url).await.ok(),
+                    Sink::Google { session_uri } => google_status(session.proxy(), session_uri, total).await.ok(),
+                    Sink::OneDrive { upload_url } => onedrive_status(session.proxy(), upload_url).await.ok(),
                     Sink::Dropbox { .. } => None,
                 };
                 if let Some(committed) = probed {
@@ -243,7 +233,7 @@ async fn google_find(session: &OAuthSession, parent: &str, name: &str, folder: b
         drive_query_escape(name),
         mime
     );
-    let resp = client()
+    let resp = client(session.proxy())
         .get("https://www.googleapis.com/drive/v3/files")
         .bearer_auth(bearer(session).await?)
         .query(&[
@@ -279,13 +269,13 @@ async fn google_create_session(session: &OAuthSession, path: &str, total: u64) -
     let token = bearer(session).await?;
     let req = match existing {
         // Replace the content of the existing file (keeps sharing and history).
-        Some(id) => client()
+        Some(id) => client(session.proxy())
             .patch(format!(
                 "https://www.googleapis.com/upload/drive/v3/files/{}?uploadType=resumable&supportsAllDrives=true",
                 id
             ))
             .json(&serde_json::json!({})),
-        None => client()
+        None => client(session.proxy())
             .post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true")
             .json(&serde_json::json!({ "name": name, "parents": [parent] })),
     };
@@ -318,13 +308,13 @@ fn google_committed(resp: &reqwest::Response) -> u64 {
         .unwrap_or(0)
 }
 
-async fn google_put(uri: &str, data: &[u8], offset: u64, total: u64) -> Result<u64, Failure> {
+async fn google_put(proxy: Option<&str>, uri: &str, data: &[u8], offset: u64, total: u64) -> Result<u64, Failure> {
     let range = if data.is_empty() {
         format!("bytes */{}", total)
     } else {
         format!("bytes {}-{}/{}", offset, offset + data.len() as u64 - 1, total)
     };
-    let resp = client()
+    let resp = client(proxy)
         .put(uri)
         .header(reqwest::header::CONTENT_RANGE, range)
         .body(data.to_vec())
@@ -343,8 +333,8 @@ async fn google_put(uri: &str, data: &[u8], offset: u64, total: u64) -> Result<u
     }
 }
 
-async fn google_status(uri: &str, total: u64) -> Result<u64, ()> {
-    let resp = client()
+async fn google_status(proxy: Option<&str>, uri: &str, total: u64) -> Result<u64, ()> {
+    let resp = client(proxy)
         .put(uri)
         .header(reqwest::header::CONTENT_RANGE, format!("bytes */{}", total))
         .body(Vec::new())
@@ -382,7 +372,7 @@ async fn onedrive_create_session(session: &OAuthSession, path: &str) -> Result<S
         "https://graph.microsoft.com/v1.0/me/drive/root:/{}:/createUploadSession",
         encoded.join("/")
     );
-    let resp = client()
+    let resp = client(session.proxy())
         .post(url)
         .bearer_auth(bearer(session).await?)
         .json(&serde_json::json!({ "item": { "@microsoft.graph.conflictBehavior": "replace" } }))
@@ -421,7 +411,7 @@ pub async fn onedrive_move(session: &OAuthSession, from: &str, to: &str) -> Resu
     let mut attempt = 0;
     loop {
         attempt += 1;
-        let resp = client()
+        let resp = client(session.proxy())
             .patch(&url)
             .bearer_auth(bearer(session).await?)
             .json(&serde_json::json!({ "name": name, "parentReference": { "path": parent_path } }))
@@ -456,12 +446,12 @@ fn onedrive_next_expected(v: &serde_json::Value) -> Option<u64> {
         .ok()
 }
 
-async fn onedrive_put(url: &str, data: &[u8], offset: u64, total: u64) -> Result<u64, Failure> {
+async fn onedrive_put(proxy: Option<&str>, url: &str, data: &[u8], offset: u64, total: u64) -> Result<u64, Failure> {
     if data.is_empty() {
         return Err(Failure::Fatal("Empty OneDrive upload chunk".to_string()));
     }
     // The upload URL is pre-authenticated: it must be sent without a token.
-    let resp = client()
+    let resp = client(proxy)
         .put(url)
         .header(
             reqwest::header::CONTENT_RANGE,
@@ -494,8 +484,8 @@ async fn onedrive_put(url: &str, data: &[u8], offset: u64, total: u64) -> Result
     }
 }
 
-async fn onedrive_status(url: &str) -> Result<u64, ()> {
-    let v: serde_json::Value = client()
+async fn onedrive_status(proxy: Option<&str>, url: &str) -> Result<u64, ()> {
+    let v: serde_json::Value = client(proxy)
         .get(url)
         .send()
         .await
@@ -556,7 +546,7 @@ async fn dropbox_send(
             serde_json::json!({ "cursor": { "session_id": id, "offset": offset }, "close": false }),
         ),
     };
-    let resp = client()
+    let resp = client(session.proxy())
         .post(url)
         .bearer_auth(token)
         .header("Dropbox-API-Arg", header_json(&arg))

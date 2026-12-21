@@ -4,6 +4,7 @@ import { useFileSystemStore, toolInFront } from '../../stores/fileSystemStore';
 import { formatBytes, formatSpeed } from '../../lib/formatters';
 import type { RemoteEntry } from '../../types/file';
 import { ExternalEditsIndicator } from './ExternalEditsIndicator';
+import { Waypoints } from 'lucide-react';
 
 /** "12 items · 3 selected (4.2 MB)" for the focused pane. */
 function describeFolder(entries: RemoteEntry[], selected: Set<string>): string {
@@ -62,6 +63,14 @@ export function StatusBar() {
           <span className="flex items-center gap-1.5 text-text-secondary">
             <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent-green" />
             {activeConnection.host}
+            {activeConnection.route && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 rounded bg-violet-500/15 text-violet-300 text-[10.5px] font-semibold"
+                title={`This connection goes through ${activeConnection.route}: servers see its address, not yours`}
+              >
+                <Waypoints size={10} aria-hidden /> via {activeConnection.route}
+              </span>
+            )}
           </span>
         ) : (
           <span>Not connected</span>

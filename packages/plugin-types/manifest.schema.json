@@ -32,7 +32,7 @@
       "type": "array",
       "uniqueItems": true,
       "items": {
-        "enum": ["network", "files:read", "files:write", "ssh", "uploads", "programs"],
+        "enum": ["network", "files:read", "files:write", "ssh", "uploads", "programs", "proxy"],
         "enumDescriptions": [
           "Web requests with FilePilotAPI.http (internet addresses only)",
           "Read the files a step or command is given",

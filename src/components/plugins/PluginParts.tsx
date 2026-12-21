@@ -11,7 +11,7 @@ import {
   HardDrive, Plus, Minus, X, Check, ChevronRight, ChevronLeft, Eye, EyeOff, Pencil, Sparkles, Gauge, Flame, Images, Scissors,
   Inbox, Hash, CloudOff, Plug, Unplug, Megaphone, Palette, Layers, ListChecks, Settings2, ShieldAlert, Key,
   LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban, Scaling, Ruler, Shrink, FileImage,
-  AppWindow, GitCompareArrows, FileDiff, FolderOpen, Columns2, FolderGit2, ScreenShare,
+  AppWindow, GitCompareArrows, FileDiff, FolderOpen, Columns2, FolderGit2, ScreenShare, Waypoints, Globe2, Fingerprint, EyeOff as Hidden,
   type LucideIcon,
 } from 'lucide-react';
 import { type PluginManifest } from '../../stores/pluginStore';
@@ -25,6 +25,7 @@ const PERMISSION_ICON: Record<Permission, typeof Globe> = {
   ssh: SquareTerminal,
   uploads: Upload,
   programs: AppWindow,
+  proxy: Waypoints,
 };
 
 /** Icons plugins may name (manifest "icon", panels, steps). Others show a default icon. */
@@ -41,6 +42,8 @@ const PANEL_ICONS: Record<string, LucideIcon> = {
   LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban, Scaling, Ruler, Shrink, FileImage,
   // For commands that open programs.
   AppWindow, GitCompareArrows, FileDiff, FolderOpen, Columns2, FolderGit2, ScreenShare, SquareTerminal,
+  // For routes (Tor).
+  Waypoints, Globe2, Fingerprint, Hidden,
 };
 export const PANEL_ICON_NAMES = Object.keys(PANEL_ICONS);
 

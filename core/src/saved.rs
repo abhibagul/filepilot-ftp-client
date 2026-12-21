@@ -220,6 +220,11 @@ pub async fn connect_with(
         }
     }
 
+    // Through a plugin's route (Tor) when it carries this connection.
+    let route = crate::routes::apply_saved(pool, Some(&profile.id), profile.protocol, &mut options)
+        .await
+        .map_err(|e| anyhow!(e))?;
+    let route_options = options.clone();
     let config = ConnectionConfig {
         protocol: profile.protocol,
         host: profile.host.clone(),
@@ -232,6 +237,7 @@ pub async fn connect_with(
     provider
         .connect(&config)
         .await
+        .map_err(|e| anyhow!(crate::routes::explain(route.as_deref(), &route_options, e.to_string())))
         .with_context(|| format!("Connecting to '{}'", profile.name))?;
     Ok(provider)
 }

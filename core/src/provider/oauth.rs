@@ -179,29 +179,25 @@ struct TokenError {
 }
 
 fn http() -> reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(20))
-                .timeout(Duration::from_secs(60))
-                .user_agent(concat!("FilePilot/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-        })
-        .clone()
+    http_via(None)
+}
+
+/// Through `proxy` when the connection goes through one.
+fn http_via(proxy: Option<&str>) -> reqwest::Client {
+    super::proxy::http_client(proxy, Duration::from_secs(20), Duration::from_secs(60))
 }
 
 async fn token_request(
     service: OAuthService,
     client: &OAuthClient,
     mut form: Vec<(&'static str, String)>,
+    proxy: Option<&str>,
 ) -> Result<TokenResponse, String> {
     form.push(("client_id", client.client_id.clone()));
     if let Some(ref secret) = client.client_secret {
         form.push(("client_secret", secret.clone()));
     }
-    let resp = http()
+    let resp = http_via(proxy)
         .post(service.token_url(&client.tenant))
         .form(&form)
         .send()
@@ -229,7 +225,7 @@ async fn token_request(
 }
 
 /// Exchange a refresh token for a fresh access token.
-pub async fn refresh(service: OAuthService, client: &OAuthClient, refresh_token: &str) -> Result<TokenResponse, String> {
+pub async fn refresh(service: OAuthService, client: &OAuthClient, refresh_token: &str, proxy: Option<&str>) -> Result<TokenResponse, String> {
     let mut form = vec![
         ("grant_type", "refresh_token".to_string()),
         ("refresh_token", refresh_token.to_string()),
@@ -239,7 +235,7 @@ pub async fn refresh(service: OAuthService, client: &OAuthClient, refresh_token:
             form.push(("scope", scope.to_string()));
         }
     }
-    token_request(service, client, form).await
+    token_request(service, client, form, proxy).await
 }
 
 // ── Refresh-token rotation ─────────────────────────────────────────────
@@ -271,6 +267,8 @@ struct TokenState {
 /// needed. Cheap to share (`Arc`).
 pub struct OAuthSession {
     service: OAuthService,
+    /// The proxy its requests go through (token renewals, uploads).
+    proxy: Option<String>,
     client: Option<OAuthClient>,
     rotation_key: Option<String>,
     state: tokio::sync::Mutex<TokenState>,
@@ -287,9 +285,11 @@ impl OAuthSession {
         client: OAuthClient,
         refresh_token: &str,
         rotation_key: Option<String>,
+        proxy: Option<String>,
     ) -> Result<Self, String> {
         let session = Self {
             service,
+            proxy,
             client: Some(client),
             rotation_key,
             state: tokio::sync::Mutex::new(TokenState {
@@ -307,6 +307,7 @@ impl OAuthSession {
     pub fn from_access_token(service: OAuthService, access_token: &str) -> Self {
         Self {
             service,
+            proxy: None,
             client: None,
             rotation_key: None,
             state: tokio::sync::Mutex::new(TokenState {
@@ -322,6 +323,16 @@ impl OAuthSession {
         self.service
     }
 
+    /// Send its requests through `proxy`.
+    pub fn with_proxy(mut self, proxy: Option<String>) -> Self {
+        self.proxy = proxy;
+        self
+    }
+
+    pub fn proxy(&self) -> Option<&str> {
+        self.proxy.as_deref()
+    }
+
     /// A valid access token and its generation, renewing it when it is
     /// about to expire.
     pub async fn token(&self) -> Result<(String, u64), String> {
@@ -334,7 +345,7 @@ impl OAuthSession {
             let (Some(client), Some(refresh_token)) = (self.client.as_ref(), st.refresh_token.clone()) else {
                 return Err(format!("{} access token expired; sign in again", self.service.label()));
             };
-            let resp = refresh(self.service, client, &refresh_token).await?;
+            let resp = refresh(self.service, client, &refresh_token, self.proxy.as_deref()).await?;
             st.access_token = resp.access_token;
             st.expires_at = Some(Instant::now() + Duration::from_secs(resp.expires_in.unwrap_or(3600).max(300)));
             st.generation += 1;
@@ -551,6 +562,7 @@ impl PendingSignIn {
                 ("redirect_uri", self.redirect_uri.clone()),
                 ("code_verifier", self.verifier.clone()),
             ],
+            None,
         )
         .await?;
         let refresh_token = tokens.refresh_token.clone().filter(|t| !t.is_empty()).ok_or_else(|| {

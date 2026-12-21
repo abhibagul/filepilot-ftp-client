@@ -232,11 +232,28 @@ export async function runPluginCheck(pluginId: string): Promise<CheckResult> {
 /** Write chunks of one read stream to the backend in order. */
 const streamChains = new Map<string, Promise<unknown>>();
 
+/** A plugin turned off or removed: its route ends and the programs it keeps running stop. */
+async function letGo(pluginId: string) {
+  const { letGoOf } = await import('../lib/pluginRoutes');
+  await letGoOf(pluginId).catch(() => {});
+}
+
 export async function handlePluginCall(pluginId: string, pluginName: string, method: string, args: unknown[]): Promise<unknown> {
   const settingKey = (key: unknown) => `plugin:${pluginId}:${String(key)}`;
   switch (method) {
     case 'ctx':
       return handleContextCall(pluginId, args);
+    case 'startProgram':
+    case 'programStatus':
+    case 'stopProgram':
+    case 'dataFolder':
+    case 'setRoute':
+    case 'connections':
+    case 'reconnect':
+    case 'probeProxy': {
+      const { handleRouteCall } = await import('../lib/pluginRoutes');
+      return handleRouteCall(pluginId, pluginName, manifests.get(pluginId)?.permissions ?? [], method, args);
+    }
     case 'findProgram': {
       if (!manifests.get(pluginId)?.permissions?.includes('programs')) throw new Error(`${pluginName} has no permission to open programs (it needs "programs")`);
       const { findProgram } = await import('../lib/tauri-api');
@@ -247,9 +264,11 @@ export async function handlePluginCall(pluginId: string, pluginName: string, met
     case 'http': {
       const manifest = manifests.get(pluginId);
       if (!manifest?.permissions?.includes('network')) throw new Error(`${pluginName} has no permission to use the internet (it needs "network")`);
-      const [url, options] = args as [string, { method?: string; headers?: Record<string, string>; body?: string }];
+      const [url, options] = args as [string, { method?: string; headers?: Record<string, string>; body?: string; viaRoute?: boolean }];
+      const viaRoute = options?.viaRoute === true;
+      if (viaRoute && !manifest?.permissions?.includes('proxy')) throw new Error(`${pluginName} has no route to send requests through (it needs "proxy")`);
       const { webRequest } = await import('../lib/tauri-api');
-      return webRequest({ url, method: options?.method, headers: options?.headers, body: options?.body, publicOnly: true });
+      return webRequest({ url, method: options?.method, headers: options?.headers, body: options?.body, publicOnly: true, routeOwner: viaRoute ? pluginId : undefined });
     }
     case 'getSetting': {
       const known = usePluginStore.getState().registeredSettings.find((x) => x.pluginId === pluginId && x.key === String(args[0]));
@@ -390,6 +409,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
     clearLog: (pluginId) => set((s) => ({ logs: { ...s.logs, [pluginId]: [] } })),
 
     initializePlugins: async () => {
+      // Which connections go through a plugin's route (badges); kept by the backend.
+      void import('./routeStore').then((m) => m.useRouteStore.getState().load());
       // Runs one at a time: two overlapping loads (startup in React dev mode,
       // install + toggle) would interleave and start plugins twice.
       const previous = pluginInitQueue;
@@ -530,6 +551,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     },
 
     deletePlugin: async (pluginId: string) => {
+      await letGo(pluginId);
       runtimes.get(pluginId)?.terminate();
       runtimes.delete(pluginId);
       await invoke('delete_plugin', { pluginId });
@@ -537,6 +559,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     },
 
     togglePlugin: async (pluginId: string, enabled: boolean) => {
+      if (!enabled) await letGo(pluginId);
       await invoke('toggle_plugin', { pluginId, enabled });
       await get().initializePlugins();
     },

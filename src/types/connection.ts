@@ -41,6 +41,8 @@ export interface ConnectionInfo {
   /** Human-readable provider name, e.g. "Alibaba Cloud OSS". */
   display_name?: string;
   capabilities?: ProviderCapabilities;
+  /** The plugin route it goes through ("Tor"), if any. */
+  route?: string | null;
 }
 
 /** Credentials for SSH commands (terminal, remote search, archives). */

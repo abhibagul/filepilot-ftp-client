@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow } from 'lucide-react';
+import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow, Waypoints } from 'lucide-react';
 import { PERMISSIONS, PERMISSION_TEXT } from '../../lib/pluginContributions';
 import { PLUGIN_TYPES, starterFiles } from '../../lib/pluginStarter';
 import { PANEL_ICON_NAMES } from '../plugins/PluginParts';
@@ -29,6 +29,7 @@ const PARTS = [
       { id: 'panels', label: 'Panels', icon: LayoutPanelLeft },
       { id: 'web', label: 'Calling the internet', icon: Globe },
       { id: 'programs', label: 'Opening programs', icon: AppWindow },
+      { id: 'routes', label: 'Routing connections', icon: Waypoints },
       { id: 'settings', label: 'Settings', icon: KeyRound },
       { id: 'debug', label: 'Testing and debugging', icon: Bug },
       { id: 'publish', label: 'Publishing', icon: Send },
@@ -529,6 +530,32 @@ if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
               A setting of type <code className={c}>program</code> gives the person a path field with Browse, for when{' '}
               <code className={c}>findProgram</code> finds nothing.
             </P>
+          </Section>
+
+          <Section id="routes" title="Routing connections">
+            <P>
+              With the <code className={c}>proxy</code> permission a plugin sends connections through a proxy it provides, such as
+              Tor: <code className={c}>{"FilePilotAPI.setRoute({ label: 'Tor', host: '127.0.0.1', port: 9150, connections: [ids] })"}</code>, or{' '}
+              <code className={c}>all: true</code>. FilePilot applies it to every connection it opens (SFTP, FTP, cloud storage, the SSH
+              terminal, scheduled syncs, AI agents), marks them with the label, and while the proxy does not answer they fail rather than
+              connect without it. <code className={c}>FilePilotAPI.connections()</code> lists the saved connections by name for the person
+              to choose; <code className={c}>reconnect()</code> moves open ones onto the route (their tabs stay);{' '}
+              <code className={c}>probeProxy(port)</code> says whether a SOCKS proxy answers on this computer;{' '}
+              <code className={c}>{"http(url, { viaRoute: true })"}</code> asks the internet through the route (which address do servers see?).
+            </P>
+            <P>
+              Tor gives each SOCKS user name its own circuit: set the route again with a new <code className={c}>username</code> and{' '}
+              <code className={c}>{'reconnect({ renew: true })'}</code> for a new address. With <code className={c}>programs</code>,{' '}
+              <code className={c}>startProgram(name, program, args)</code> keeps a program such as tor running without a window (FilePilot
+              stops it when the plugin is turned off and when FilePilot closes), <code className={c}>programStatus(name)</code> gives its last
+              lines, and <code className={c}>dataFolder()</code> a folder of the plugin's own for its state.
+            </P>
+            <Code copy>{`const folder = await FilePilotAPI.dataFolder();
+await FilePilotAPI.startProgram('tor', torPath, ['--SocksPort', '127.0.0.1:9350', '--DataDirectory', folder + '/tor']);
+await FilePilotAPI.setRoute({ label: 'Tor', host: '127.0.0.1', port: 9350, username: 'circuit-1', all: true });
+const st = await FilePilotAPI.programStatus('tor');   // { running, lines: ['… Bootstrapped 100% (done): Done'] }
+const r = await FilePilotAPI.http('https://check.torproject.org/api/ip', { viaRoute: true });
+JSON.parse(r.body);                                      // { IsTor: true, IP: '185.…' }`}</Code>
           </Section>
 
           <Section id="settings" title="Settings">

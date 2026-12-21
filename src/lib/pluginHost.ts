@@ -199,6 +199,21 @@ const FilePilotAPI = Object.freeze({
   platform: __platform,
   /** The first of these program names or paths that is on this computer (needs "programs"), e.g. for a settings Test. */
   findProgram(candidates) { return __call('findProgram', [Array.isArray(candidates) ? candidates.map(__text) : [__text(candidates)]]); },
+  /** A program kept running in the background under a name of yours (needs "programs"); FilePilot stops it when it closes. */
+  startProgram(name, program, args, options) { return __call('startProgram', [__text(name), __text(program), __plain(Array.isArray(args) ? args : []), __plain(options || {})]); },
+  /** { running, code, lines } of a program you started, or null. */
+  programStatus(name) { return __call('programStatus', [__text(name)]); },
+  stopProgram(name) { return __call('stopProgram', [__text(name)]); },
+  /** A folder of the plugin's own on this computer, e.g. for a program's state (needs "programs"). */
+  dataFolder() { return __call('dataFolder', []); },
+  /** Send connections through your proxy (needs "proxy"): { label, host, port, username?, password?, all?, connections?: [ids] }, or null to stop. */
+  setRoute(route) { return __call('setRoute', [__plain(route === undefined ? null : route)]); },
+  /** The saved connections, to let the person choose ([{ id, name, protocol, routable }], needs "proxy"). */
+  connections() { return __call('connections', []); },
+  /** Connect again the open connections your route change concerns ({ renew: true }: all of them, e.g. for a new Tor circuit). */
+  reconnect(options) { return __call('reconnect', [__plain(options || {})]); },
+  /** Is a SOCKS5 proxy answering on this computer at this port (needs "proxy")? */
+  probeProxy(port) { return __call('probeProxy', [Number(port) || 0]); },
   getSetting(key) { return __call('getSetting', [__text(key)]); },
   /** A secret of the plugin's own (a token per account…), kept in the system keychain. */
   getSecret(name) { return __call('getSecret', [__text(name)]); },
@@ -208,7 +223,7 @@ const FilePilotAPI = Object.freeze({
   /** A web request through FilePilot (needs "network"; internet addresses only). */
   http(url, options) {
     options = options || {};
-    return __call('http', [__text(url), { method: __text(options.method || 'GET'), headers: options.headers || {}, body: options.body === undefined ? undefined : __text(options.body) }]);
+    return __call('http', [__text(url), { method: __text(options.method || 'GET'), headers: options.headers || {}, body: options.body === undefined ? undefined : __text(options.body), viaRoute: options.viaRoute === true }]);
   },
 });
 self.FilePilotAPI = FilePilotAPI;

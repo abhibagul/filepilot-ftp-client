@@ -10,6 +10,7 @@ pub mod mcp;
 pub mod measure;
 pub mod paths;
 pub mod provider;
+pub mod routes;
 pub mod saved;
 pub mod sshkeys;
 pub mod transfer;

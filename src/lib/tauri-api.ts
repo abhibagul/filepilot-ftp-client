@@ -654,9 +654,18 @@ export async function webRequest(request: {
   headers?: Record<string, string>;
   body?: string;
   publicOnly?: boolean;
+  /** Through this plugin's route (Tor). */
+  routeOwner?: string;
 }): Promise<WebResponse> {
   return invoke('web_request', {
-    request: { url: request.url, method: request.method ?? 'GET', headers: request.headers ?? {}, body: request.body, public_only: !!request.publicOnly },
+    request: {
+      url: request.url,
+      method: request.method ?? 'GET',
+      headers: request.headers ?? {},
+      body: request.body,
+      public_only: !!request.publicOnly,
+      route_owner: request.routeOwner ?? null,
+    },
   });
 }
 
@@ -776,4 +785,49 @@ export async function launchProgram(
 /** A server's file downloaded to a temporary folder (kept until FilePilot closes): its local path. */
 export async function localCopy(connectionId: string, path: string): Promise<string> {
   return invoke('local_copy', { connectionId, path });
+}
+
+// ── Routes and background programs (plugins with "proxy" / "programs") ─────
+
+export interface RouteInput {
+  label: string;
+  proxyType?: 'socks5' | 'http';
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+  all?: boolean;
+  profiles?: string[];
+}
+
+export async function setPluginRoute(pluginId: string, route: RouteInput | null): Promise<void> {
+  return invoke('set_plugin_route', { pluginId, route });
+}
+
+/** Is a SOCKS5 proxy answering on this computer at `port`? */
+export async function probeLocalSocks(port: number): Promise<boolean> {
+  return invoke('probe_local_socks', { port });
+}
+
+export interface BackgroundStatus {
+  running: boolean;
+  code: number | null;
+  lines: string[];
+}
+
+export async function startBackgroundProgram(key: string, program: string, args: LaunchArg[], options: { connection?: LaunchConnection | null; cwd?: string } = {}): Promise<void> {
+  return invoke('start_background_program', { key, program, args, connection: options.connection ?? null, cwd: options.cwd ?? null });
+}
+
+export async function backgroundProgramStatus(key: string): Promise<BackgroundStatus | null> {
+  return invoke('background_program_status', { key });
+}
+
+/** Stop a background program, or all of a plugin's with "<plugin id>:". */
+export async function stopBackgroundProgram(key: string): Promise<boolean> {
+  return invoke('stop_background_program', { key });
+}
+
+export async function pluginDataFolder(pluginId: string): Promise<string> {
+  return invoke('plugin_data_folder', { pluginId });
 }

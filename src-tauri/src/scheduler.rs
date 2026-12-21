@@ -290,6 +290,8 @@ async fn connect_profile(
     let mut options = profile.options.clone();
     crate::commands::profiles::hydrate_secret_options(state, pool, &profile.id, &mut options).await?;
     crate::commands::oauth::prepare_drive_options(pool, profile.protocol, Some(&profile.id), &mut options).await;
+    let route = filepilot_core::routes::apply_saved(pool, Some(&profile.id), profile.protocol, &mut options).await?;
+    let route_options = options.clone();
 
     let config = ConnectionConfig {
         protocol: profile.protocol,
@@ -302,7 +304,7 @@ async fn connect_profile(
     let mut prov = ProviderRegistry::create(config.protocol).map_err(|e| format!("Create {} provider: {}", side, e))?;
     prov.connect(&config)
         .await
-        .map_err(|e| format!("Could not connect to the {} '{}': {}", side, profile.name, e))?;
+        .map_err(|e| format!("Could not connect to the {} '{}': {}", side, profile.name, filepilot_core::routes::explain(route.as_deref(), &route_options, e.to_string())))?;
     Ok(prov)
 }
 

@@ -599,3 +599,204 @@ mod launch_tests {
         assert_eq!(out.stdout.trim(), "hello from a file");
     }
 }
+
+// ── Programs that keep running (Tor) ───────────────────────────────────────
+
+/// A program a plugin keeps running in the background: FilePilot reads what
+/// it writes and stops it when asked, when the plugin is turned off, and
+/// when FilePilot closes.
+struct Background {
+    child: std::sync::Arc<tokio::sync::Mutex<tokio::process::Child>>,
+    lines: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    exit: std::sync::Arc<std::sync::Mutex<Option<Option<i32>>>>,
+    dir: PathBuf,
+}
+
+fn background() -> &'static std::sync::Mutex<std::collections::HashMap<String, Background>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Background>>> = std::sync::OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+const KEPT_LINES: usize = 300;
+
+#[derive(Serialize, Debug, Clone)]
+pub struct BackgroundStatus {
+    pub running: bool,
+    /// Its exit code once it ended (None while running, or when it was stopped).
+    pub code: Option<i32>,
+    /// The last lines it wrote (output and errors).
+    pub lines: Vec<String>,
+}
+
+fn keep_lines(reader: impl tokio::io::AsyncRead + Unpin + Send + 'static, lines: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>) {
+    tokio::spawn(async move {
+        use tokio::io::AsyncBufReadExt;
+        let mut r = tokio::io::BufReader::new(reader).lines();
+        while let Ok(Some(line)) = r.next_line().await {
+            let mut l = lines.lock().unwrap_or_else(|e| e.into_inner());
+            if l.len() >= KEPT_LINES {
+                l.pop_front();
+            }
+            l.push_back(line.chars().take(2000).collect());
+        }
+    });
+}
+
+/// Start `program` in the background under `key` ("<plugin id>:<name>").
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn start_background_program(
+    state: tauri::State<'_, crate::AppState>,
+    key: String,
+    program: String,
+    args: Vec<LaunchArg>,
+    connection: Option<LaunchConnection>,
+    cwd: Option<String>,
+) -> Result<(), String> {
+    if let Some(b) = background().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        if b.exit.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            return Err("It is already running".into());
+        }
+    }
+    let path = resolve(&program).ok_or_else(|| format!("{} is not on this computer", program))?;
+    let needs = args.iter().any(|a| matches!(a, LaunchArg::Password | LaunchArg::Key { .. } | LaunchArg::TempFile { key_format: Some(_), .. }));
+    let secrets = match connection.filter(|_| needs) {
+        Some(c) => resolve_secrets(&state, c).await?,
+        None => Secrets::default(),
+    };
+    let dir = root().join(uuid::Uuid::new_v4().to_string());
+    let (words, _) = build_args(&args, &dir, &secrets)?;
+    let mut cmd = tokio::process::Command::new(&path);
+    cmd.args(&words).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    if let Some(d) = cwd.filter(|c| !c.trim().is_empty()) {
+        cmd.current_dir(expand(&d));
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(program);
+    let mut child = cmd.spawn().map_err(|e| format!("Could not start {}: {}", name, e))?;
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    if let Some(out) = child.stdout.take() {
+        keep_lines(out, lines.clone());
+    }
+    if let Some(err) = child.stderr.take() {
+        keep_lines(err, lines.clone());
+    }
+    let child = std::sync::Arc::new(tokio::sync::Mutex::new(child));
+    let exit = std::sync::Arc::new(std::sync::Mutex::new(None));
+    {
+        // Note when it ends by itself.
+        let (child, exit) = (child.clone(), exit.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let mut c = child.lock().await;
+                match c.try_wait() {
+                    Ok(Some(status)) => {
+                        *exit.lock().unwrap_or_else(|e| e.into_inner()) = Some(status.code());
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        *exit.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
+                        break;
+                    }
+                }
+            }
+        });
+    }
+    if let Some(old) = background().lock().unwrap_or_else(|e| e.into_inner()).insert(key, Background { child, lines, exit, dir }) {
+        let _ = std::fs::remove_dir_all(old.dir);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn background_program_status(key: String) -> Result<Option<BackgroundStatus>, String> {
+    let map = background().lock().unwrap_or_else(|e| e.into_inner());
+    Ok(map.get(&key).map(|b| {
+        let exit = *b.exit.lock().unwrap_or_else(|e| e.into_inner());
+        BackgroundStatus {
+            running: exit.is_none(),
+            code: exit.flatten(),
+            lines: b.lines.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect(),
+        }
+    }))
+}
+
+/// Stop the background programs whose key is `key`, or starts with `key` when it ends with ":" (a plugin's all).
+#[tauri::command]
+pub async fn stop_background_program(key: String) -> Result<bool, String> {
+    let taken: Vec<Background> = {
+        let mut map = background().lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<String> = map.keys().filter(|k| **k == key || (key.ends_with(':') && k.starts_with(&key))).cloned().collect();
+        keys.iter().filter_map(|k| map.remove(k)).collect()
+    };
+    let any = !taken.is_empty();
+    for b in taken {
+        let _ = b.child.lock().await.kill().await;
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+    Ok(any)
+}
+
+/// When FilePilot closes: stop them all.
+pub fn stop_all_background() {
+    let taken: Vec<Background> = background().lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, b)| b).collect();
+    for b in taken {
+        if let Ok(mut c) = b.child.try_lock() {
+            let _ = c.start_kill();
+        }
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+}
+
+/// A folder of the plugin's own on this computer (made when needed), for
+/// what a program it starts keeps (e.g. Tor's state).
+#[tauri::command]
+pub async fn plugin_data_folder(plugin_id: String) -> Result<String, String> {
+    if plugin_id.is_empty() || !plugin_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) || plugin_id.starts_with('.') {
+        return Err("Not a plugin id".into());
+    }
+    let dir = filepilot_core::paths::app_data_dir().join("plugin-data").join(&plugin_id);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the plugin's folder: {}", e))?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_background_program_is_read_and_stopped() {
+        // Not through the command (it needs the app's state): the same steps.
+        #[cfg(windows)]
+        let (prog, args) = ("cmd", vec!["/c", "echo ready & ping -n 30 127.0.0.1 >nul"]);
+        #[cfg(unix)]
+        let (prog, args) = ("sh", vec!["-c", "echo ready; sleep 30"]);
+        let path = resolve(prog).unwrap();
+        let mut cmd = tokio::process::Command::new(&path);
+        cmd.args(&args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+        let mut child = cmd.spawn().unwrap();
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        keep_lines(child.stdout.take().unwrap(), lines.clone());
+        let key = "test.plugin:prog".to_string();
+        background().lock().unwrap().insert(
+            key.clone(),
+            Background { child: std::sync::Arc::new(tokio::sync::Mutex::new(child)), lines: lines.clone(), exit: Default::default(), dir: std::env::temp_dir().join("fp-none") },
+        );
+        for _ in 0..40 {
+            if !lines.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let st = background_program_status(key.clone()).await.unwrap().unwrap();
+        assert!(st.running && st.lines.iter().any(|l| l.trim() == "ready"));
+        assert!(stop_background_program("test.plugin:".into()).await.unwrap());
+        assert!(background_program_status(key).await.unwrap().is_none());
+    }
+}

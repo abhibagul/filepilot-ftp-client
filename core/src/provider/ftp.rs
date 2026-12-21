@@ -665,33 +665,15 @@ impl TransferProvider for FtpProvider {
         let mut tunnel_shutdown = None;
         let mut data_proxy = None;
 
-        if let (Some(proxy_type_str), Some(proxy_host), Some(proxy_port)) = (
-            config.options.get("proxy_type"),
-            config.options.get("proxy_host"),
-            config.options.get("proxy_port").and_then(|p| p.parse::<u16>().ok()),
-        ) {
-            let proxy_type = match proxy_type_str.to_lowercase().as_str() {
-                "socks5" => Some(super::proxy::ProxyType::Socks5),
-                "http" => Some(super::proxy::ProxyType::Http),
-                _ => None,
-            };
-            if let Some(p_type) = proxy_type {
-                let p_config = super::proxy::ProxyConfig {
-                    proxy_type: p_type,
-                    proxy_host: proxy_host.clone(),
-                    proxy_port,
-                };
-                data_proxy = Some((p_config.clone(), host.clone()));
-                let (local_addr, shutdown_tx) =
-                    super::proxy::start_proxy_tunnel(p_config, host.clone(), port)
-                        .await
-                        .map_err(|e| ProviderError::ConnectionFailed(format!("Start proxy tunnel: {}", e)))?;
-
-                info!("Proxy tunnel started. Forwarding local {} -> remote {}:{}", local_addr, host, port);
-                target_host = local_addr.ip().to_string();
-                target_port = local_addr.port();
-                tunnel_shutdown = Some(shutdown_tx);
-            }
+        if let Some(p_config) = super::proxy::ProxyConfig::from_options(&config.options) {
+            data_proxy = Some((p_config.clone(), host.clone()));
+            let (local_addr, shutdown_tx) = super::proxy::start_proxy_tunnel(p_config, host.clone(), port)
+                .await
+                .map_err(|e| ProviderError::ConnectionFailed(format!("Start proxy tunnel: {}", e)))?;
+            info!("Proxy tunnel started. Forwarding local {} -> remote {}:{}", local_addr, host, port);
+            target_host = local_addr.ip().to_string();
+            target_port = local_addr.port();
+            tunnel_shutdown = Some(shutdown_tx);
         }
 
         let secure = self.protocol == Protocol::Ftps;

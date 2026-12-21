@@ -126,6 +126,14 @@ pub fn run() {
             commands::programs::program_info,
             commands::programs::launch_program,
             commands::programs::local_copy,
+            commands::programs::start_background_program,
+            commands::programs::background_program_status,
+            commands::programs::stop_background_program,
+            commands::programs::plugin_data_folder,
+            commands::connection::reconnect_connection,
+            commands::routes::set_plugin_route,
+            commands::routes::list_routes,
+            commands::routes::probe_local_socks,
             commands::editors::detect_editors,
             commands::mcp::mcp_server_command,
             commands::mcp::mcp_activity,
@@ -351,6 +359,8 @@ pub fn run() {
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 mcp_broker::stop();
+                // Programs plugins keep running (Tor) end with FilePilot.
+                commands::programs::stop_all_background();
             }
         });
 }

@@ -65,6 +65,8 @@ pub struct CloudProvider {
     upload_concurrency: usize,
     /// Display name, e.g. "Alibaba Cloud OSS" or "Cloudflare R2".
     display_name: String,
+    /// The proxy every request of this connection goes through (e.g. Tor).
+    proxy: Option<String>,
 }
 
 impl CloudProvider {
@@ -76,6 +78,7 @@ impl CloudProvider {
             drive_root: "/".to_string(),
             upload_concurrency: 4,
             display_name: default_name(protocol).to_string(),
+            proxy: None,
         }
     }
 
@@ -97,7 +100,7 @@ impl CloudProvider {
         if latest == generation {
             return Ok(op);
         }
-        let op = build_drive_operator(self.protocol, &token, &self.drive_root)?;
+        let op = build_drive_operator(self.protocol, &token, &self.drive_root, self.proxy.as_deref())?;
         if let Ok(mut guard) = self.operator.write() {
             *guard = Some((op.clone(), latest));
         }
@@ -240,20 +243,33 @@ fn default_name(protocol: Protocol) -> &'static str {
 }
 
 /// OpenDAL operator for an OAuth drive, authenticated with `access_token`.
-fn build_drive_operator(protocol: Protocol, access_token: &str, root: &str) -> Result<Operator, ProviderError> {
+fn build_drive_operator(protocol: Protocol, access_token: &str, root: &str, proxy: Option<&str>) -> Result<Operator, ProviderError> {
     let cfg_err = |what: &str, e: opendal::Error| {
         ProviderError::ConnectionFailed(format!("{} configuration: {}", what, e))
     };
+    let hc = opendal_client(proxy)?;
     let op = match protocol {
-        Protocol::GoogleDrive => Operator::new(services::Gdrive::default().root(root).access_token(access_token))
-            .map_err(|e| cfg_err("Google Drive", e))?
-            .finish(),
-        Protocol::Dropbox => Operator::new(services::Dropbox::default().root(root).access_token(access_token))
-            .map_err(|e| cfg_err("Dropbox", e))?
-            .finish(),
-        Protocol::OneDrive => Operator::new(services::Onedrive::default().root(root).access_token(access_token))
-            .map_err(|e| cfg_err("OneDrive", e))?
-            .finish(),
+        Protocol::GoogleDrive => {
+            let mut b = services::Gdrive::default().root(root).access_token(access_token);
+            if let Some(c) = hc {
+                b = b.http_client(c);
+            }
+            Operator::new(b).map_err(|e| cfg_err("Google Drive", e))?.finish()
+        }
+        Protocol::Dropbox => {
+            let mut b = services::Dropbox::default().root(root).access_token(access_token);
+            if let Some(c) = hc {
+                b = b.http_client(c);
+            }
+            Operator::new(b).map_err(|e| cfg_err("Dropbox", e))?.finish()
+        }
+        Protocol::OneDrive => {
+            let mut b = services::Onedrive::default().root(root).access_token(access_token);
+            if let Some(c) = hc {
+                b = b.http_client(c);
+            }
+            Operator::new(b).map_err(|e| cfg_err("OneDrive", e))?.finish()
+        }
         other => {
             return Err(ProviderError::Unsupported(format!("{} is not an OAuth drive", other)));
         }
@@ -271,7 +287,7 @@ fn with_layers(op: Operator) -> Operator {
 }
 
 /// Token source for an OAuth drive connection.
-async fn drive_session(config: &ConnectionConfig, protocol: Protocol) -> Result<OAuthSession, ProviderError> {
+async fn drive_session(config: &ConnectionConfig, protocol: Protocol, proxy: Option<String>) -> Result<OAuthSession, ProviderError> {
     let service = OAuthService::from_protocol(protocol)
         .ok_or_else(|| ProviderError::Unsupported(format!("{} is not an OAuth drive", protocol)))?;
     let token = secret(config).ok_or_else(|| {
@@ -282,7 +298,7 @@ async fn drive_session(config: &ConnectionConfig, protocol: Protocol) -> Result<
         ))
     })?;
     if opt(config, "oauth_token_type") == Some("access") {
-        return Ok(OAuthSession::from_access_token(service, token));
+        return Ok(OAuthSession::from_access_token(service, token).with_proxy(proxy));
     }
     let client_id = opt(config, "client_id")
         .or(service.builtin_client_id())
@@ -306,6 +322,7 @@ async fn drive_session(config: &ConnectionConfig, protocol: Protocol) -> Result<
         client,
         token,
         opt(config, "oauth_profile_id").map(|s| s.to_string()),
+        proxy,
     )
     .await
     .map_err(ProviderError::AuthenticationFailed)
@@ -393,11 +410,34 @@ fn root_prefix(config: &ConnectionConfig) -> String {
     }
 }
 
+/// The proxy a connection's requests go through, as an HTTP proxy address.
+fn proxy_of(config: &ConnectionConfig) -> Option<String> {
+    super::proxy::ProxyConfig::from_options(&config.options).map(|p| p.url())
+}
+
+/// opendal's HTTP client through `proxy` (None: its own, direct).
+fn opendal_client(proxy: Option<&str>) -> Result<Option<opendal::raw::HttpClient>, ProviderError> {
+    let Some(url) = proxy else { return Ok(None) };
+    let p = reqwest::Proxy::all(url).map_err(|e| ProviderError::ConnectionFailed(format!("Proxy: {}", e)))?;
+    let client = reqwest::Client::builder().proxy(p).build().map_err(|e| ProviderError::ConnectionFailed(format!("Proxy: {}", e)))?;
+    Ok(Some(opendal::raw::HttpClient::with(client)))
+}
+
+/// The bucket's region, asked of S3 through the proxy (the HEAD answer names it).
+async fn detect_region_via(proxy: &str, endpoint: &str, bucket: &str) -> Option<String> {
+    let client = super::proxy::http_client(Some(proxy), std::time::Duration::from_secs(20), std::time::Duration::from_secs(30));
+    let url = format!("{}/{}", endpoint.trim_end_matches('/'), bucket);
+    let resp = client.head(&url).send().await.ok()?;
+    resp.headers().get("x-amz-bucket-region").and_then(|v| v.to_str().ok()).map(str::to_string)
+}
+
 async fn build_operator(config: &ConnectionConfig, protocol: Protocol) -> Result<Operator, ProviderError> {
     let cfg_err = |what: &str, e: opendal::Error| {
         ProviderError::ConnectionFailed(format!("{} configuration: {}", what, e))
     };
     let root = root_prefix(config);
+    let proxy = proxy_of(config);
+    let hc = opendal_client(proxy.as_deref())?;
 
     let op = match protocol {
         Protocol::S3 => {
@@ -420,7 +460,11 @@ async fn build_operator(config: &ConnectionConfig, protocol: Protocol) -> Result
                 Some(r) => r.to_string(),
                 None => {
                     let probe_ep = endpoint.clone().unwrap_or_else(|| "https://s3.amazonaws.com".to_string());
-                    match services::S3::detect_region(&probe_ep, &bucket).await {
+                    let found = match &proxy {
+                        Some(p) => detect_region_via(p, &probe_ep, &bucket).await,
+                        None => services::S3::detect_region(&probe_ep, &bucket).await,
+                    };
+                    match found {
                         Some(r) => {
                             info!("Auto-detected S3 region '{}' for bucket {}", r, bucket);
                             r
@@ -465,7 +509,12 @@ async fn build_operator(config: &ConnectionConfig, protocol: Protocol) -> Result
             if opt_bool(config, "disable_batch_delete") {
                 b = b.batch_max_operations(1);
             }
-            Operator::new(b).map_err(|e| cfg_err("S3", e))?.finish()
+            {
+                if let Some(c) = hc.clone() {
+                    b = b.http_client(c);
+                }
+                Operator::new(b).map_err(|e| cfg_err("S3", e))?.finish()
+            }
         }
         Protocol::Oss => {
             let bucket = bucket_name(config)?;
@@ -506,7 +555,12 @@ async fn build_operator(config: &ConnectionConfig, protocol: Protocol) -> Result
                 }
                 _ => {}
             }
-            Operator::new(b).map_err(|e| cfg_err("OSS", e))?.finish()
+            {
+                if let Some(c) = hc.clone() {
+                    b = b.http_client(c);
+                }
+                Operator::new(b).map_err(|e| cfg_err("OSS", e))?.finish()
+            }
         }
         Protocol::Cos => {
             let bucket = bucket_name(config)?;
@@ -529,7 +583,12 @@ async fn build_operator(config: &ConnectionConfig, protocol: Protocol) -> Result
             if let (Some(ak), Some(sk)) = (access_key(config), secret(config)) {
                 b = b.secret_id(ak).secret_key(sk);
             }
-            Operator::new(b).map_err(|e| cfg_err("COS", e))?.finish()
+            {
+                if let Some(c) = hc.clone() {
+                    b = b.http_client(c);
+                }
+                Operator::new(b).map_err(|e| cfg_err("COS", e))?.finish()
+            }
         }
         Protocol::Obs => {
             let bucket = bucket_name(config)?;
@@ -551,7 +610,12 @@ async fn build_operator(config: &ConnectionConfig, protocol: Protocol) -> Result
             if let (Some(ak), Some(sk)) = (access_key(config), secret(config)) {
                 b = b.access_key_id(ak).secret_access_key(sk);
             }
-            Operator::new(b).map_err(|e| cfg_err("OBS", e))?.finish()
+            {
+                if let Some(c) = hc.clone() {
+                    b = b.http_client(c);
+                }
+                Operator::new(b).map_err(|e| cfg_err("OBS", e))?.finish()
+            }
         }
         Protocol::Gcs => {
             let bucket = bucket_name(config)?;
@@ -584,7 +648,12 @@ async fn build_operator(config: &ConnectionConfig, protocol: Protocol) -> Result
             if let Some(acl) = opt(config, "predefined_acl") {
                 b = b.predefined_acl(acl);
             }
-            Operator::new(b).map_err(|e| cfg_err("GCS", e))?.finish()
+            {
+                if let Some(c) = hc.clone() {
+                    b = b.http_client(c);
+                }
+                Operator::new(b).map_err(|e| cfg_err("GCS", e))?.finish()
+            }
         }
         Protocol::AzureBlob => {
             let container = bucket_name(config)?;
@@ -604,7 +673,12 @@ async fn build_operator(config: &ConnectionConfig, protocol: Protocol) -> Result
             } else if let Some(key) = secret(config) {
                 b = b.account_key(key);
             }
-            Operator::new(b).map_err(|e| cfg_err("Azure Blob", e))?.finish()
+            {
+                if let Some(c) = hc.clone() {
+                    b = b.http_client(c);
+                }
+                Operator::new(b).map_err(|e| cfg_err("Azure Blob", e))?.finish()
+            }
         }
         Protocol::WebDav => {
             let endpoint = if config.host.starts_with("http://") || config.host.starts_with("https://") {
@@ -627,7 +701,12 @@ async fn build_operator(config: &ConnectionConfig, protocol: Protocol) -> Result
             if let Some(token) = opt(config, "bearer_token") {
                 b = b.token(token);
             }
-            Operator::new(b).map_err(|e| cfg_err("WebDAV", e))?.finish()
+            {
+                if let Some(c) = hc.clone() {
+                    b = b.http_client(c);
+                }
+                Operator::new(b).map_err(|e| cfg_err("WebDAV", e))?.finish()
+            }
         }
         other => {
             return Err(ProviderError::Unsupported(format!(
@@ -682,10 +761,11 @@ impl TransferProvider for CloudProvider {
         }
 
         let (op, generation, oauth) = if OAuthService::from_protocol(self.protocol).is_some() {
-            let session = Arc::new(drive_session(config, self.protocol).await?);
+            self.proxy = proxy_of(config);
+            let session = Arc::new(drive_session(config, self.protocol, self.proxy.clone()).await?);
             let (token, generation) = session.token().await.map_err(ProviderError::AuthenticationFailed)?;
             self.drive_root = root_prefix(config);
-            let op = build_drive_operator(self.protocol, &token, &self.drive_root)?;
+            let op = build_drive_operator(self.protocol, &token, &self.drive_root, self.proxy.as_deref())?;
             (op, generation, Some(session))
         } else {
             (build_operator(config, self.protocol).await?, 0, None)

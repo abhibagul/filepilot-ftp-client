@@ -43,6 +43,9 @@ pub struct ConnectionInfo {
     pub display_name: String,
     /// What the connected backend supports (share links, chmod, …).
     pub capabilities: ProviderCapabilities,
+    /// The plugin route it goes through ("Tor"), if any.
+    #[serde(default)]
+    pub route: Option<String>,
 }
 
 /// Validate a vault-managed profile against its vault before connecting.
@@ -144,7 +147,7 @@ async fn open_provider(
     state: &AppState,
     request: &ConnectRequest,
     enforce_vault_checks: bool,
-) -> Result<Box<dyn filepilot_core::provider::TransferProvider>, String> {
+) -> Result<(Box<dyn filepilot_core::provider::TransferProvider>, Option<String>), String> {
     let pool = state.get_db().await?;
 
     if enforce_vault_checks {
@@ -185,6 +188,14 @@ async fn open_provider(
     .await?;
     crate::commands::oauth::prepare_drive_options(&pool, request.protocol, request.profile_id.as_deref(), &mut options)
         .await;
+    // Through a plugin's route (Tor) when it carries this connection.
+    let route = filepilot_core::routes::apply_saved(&pool, request.profile_id.as_deref(), request.protocol, &mut options)
+        .await
+        .inspect_err(|e| emit_log(app_handle, LogLevel::Error, e))?;
+    if let Some(label) = &route {
+        emit_log(app_handle, LogLevel::Status, &format!("Connecting to {} through {}", request.host.trim(), label));
+    }
+    let route_options = options.clone();
 
     let config = ConnectionConfig {
         protocol: request.protocol,
@@ -202,12 +213,12 @@ async fn open_provider(
     })?;
 
     provider.connect(&config).await.map_err(|e| {
-        let err_msg = format!("Connection failed: {}", e);
+        let err_msg = format!("Connection failed: {}", filepilot_core::routes::explain(route.as_deref(), &route_options, e.to_string()));
         emit_log(app_handle, LogLevel::Error, &err_msg);
         err_msg
     })?;
 
-    Ok(provider)
+    Ok((provider, route))
 }
 
 /// Connect to a remote server.
@@ -234,7 +245,7 @@ pub async fn connect_to_server(
         ),
     );
 
-    let provider = open_provider(&app_handle, &state, &request, true).await?;
+    let (provider, route) = open_provider(&app_handle, &state, &request, true).await?;
 
     emit_log(&app_handle, LogLevel::Response, "Connection established successfully.");
 
@@ -246,6 +257,7 @@ pub async fn connect_to_server(
         connected: true,
         display_name: provider.name().to_string(),
         capabilities: provider.capabilities(),
+        route,
     };
 
     let active_conn = ActiveConnection {
@@ -257,6 +269,37 @@ pub async fn connect_to_server(
 
     state.connections.write().await.insert(connection_id, active_conn);
 
+    Ok(info)
+}
+
+/// Connect an open connection again, the same way (through a plugin's route
+/// or not, as it is now), keeping its id: its tabs and panes stay as they
+/// are. Operations in progress finish on the old connection first.
+#[tauri::command]
+pub async fn reconnect_connection(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+    connection_id: String,
+    request: ConnectRequest,
+) -> Result<ConnectionInfo, String> {
+    let current = state.connections.read().await.get(&connection_id).cloned().ok_or("That connection is closed")?;
+    let (provider, route) = open_provider(&app_handle, &state, &request, true).await?;
+    let info = ConnectionInfo {
+        connection_id: connection_id.clone(),
+        protocol: request.protocol.to_string(),
+        host: request.host.clone(),
+        connected: true,
+        display_name: provider.name().to_string(),
+        capabilities: provider.capabilities(),
+        route,
+    };
+    let old = {
+        let mut guard = current.provider.write().await;
+        std::mem::replace(&mut *guard, provider)
+    };
+    let mut old = old;
+    let _ = old.disconnect().await;
+    emit_log(&app_handle, LogLevel::Status, &format!("Reconnected to {}", request.host));
     Ok(info)
 }
 
@@ -273,7 +316,7 @@ pub async fn test_connection(
         &format!("Testing connection to {} via {}...", request.host, request.protocol),
     );
 
-    let mut provider = open_provider(&app_handle, &state, &request, false).await?;
+    let (mut provider, _) = open_provider(&app_handle, &state, &request, false).await?;
     let _ = provider.disconnect().await;
 
     emit_log(&app_handle, LogLevel::Response, "Connection test successful.");
@@ -341,6 +384,7 @@ pub async fn get_connection_status(
             connected,
             display_name,
             capabilities,
+            route: None,
         });
     }
 

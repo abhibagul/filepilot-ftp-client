@@ -273,37 +273,25 @@ impl TransferProvider for SftpProvider {
         let mut target_port = port;
         let mut tunnel_shutdown = None;
 
-        if let Some(proxy_type_str) = config.options.get("proxy_type") {
-            if let Some(proxy_host) = config.options.get("proxy_host") {
-                if let Some(proxy_port_str) = config.options.get("proxy_port") {
-                    if let Ok(proxy_port) = proxy_port_str.parse::<u16>() {
-                        let proxy_type = match proxy_type_str.to_lowercase().as_str() {
-                            "socks5" => Some(super::proxy::ProxyType::Socks5),
-                            "http" => Some(super::proxy::ProxyType::Http),
-                            _ => None,
-                        };
-                        if let Some(p_type) = proxy_type {
-                            let p_config = super::proxy::ProxyConfig {
-                                proxy_type: p_type,
-                                proxy_host: proxy_host.clone(),
-                                proxy_port,
-                            };
-                            let (local_addr, shutdown_tx) = super::proxy::start_proxy_tunnel(
-                                p_config,
-                                host.clone(),
-                                port,
-                            )
-                            .await
-                            .map_err(|e| ProviderError::ConnectionFailed(format!("Start proxy tunnel: {}", e)))?;
-
-                            info!("Proxy tunnel started. Forwarding local {} -> remote {}:{}", local_addr, host, port);
-                            target_host = local_addr.ip().to_string();
-                            target_port = local_addr.port();
-                            tunnel_shutdown = Some(shutdown_tx);
-                        }
-                    }
-                }
+        // Through a proxy, the first hop goes through it: the jump host when
+        // there is one (it reaches the server), else the server itself.
+        let jump_hop = config.options.get("jump_host").map(|h| {
+            (h.clone(), config.options.get("jump_port").and_then(|p| p.parse::<u16>().ok()).unwrap_or(22))
+        });
+        let mut jump_via: Option<(String, u16)> = None;
+        if let Some(p_config) = super::proxy::ProxyConfig::from_options(&config.options) {
+            let (hop_host, hop_port) = jump_hop.clone().unwrap_or((host.clone(), port));
+            let (local_addr, shutdown_tx) = super::proxy::start_proxy_tunnel(p_config, hop_host.clone(), hop_port)
+                .await
+                .map_err(|e| ProviderError::ConnectionFailed(format!("Start proxy tunnel: {}", e)))?;
+            info!("Proxy tunnel started. Forwarding local {} -> remote {}:{}", local_addr, hop_host, hop_port);
+            if jump_hop.is_some() {
+                jump_via = Some((local_addr.ip().to_string(), local_addr.port()));
+            } else {
+                target_host = local_addr.ip().to_string();
+                target_port = local_addr.port();
             }
+            tunnel_shutdown = Some(shutdown_tx);
         }
 
         // Build SSH client config
@@ -342,9 +330,11 @@ impl TransferProvider for SftpProvider {
 
             let (bastion_handler, bastion_rejection) =
                 SshHandler::new(jump_host, jump_port, accept_any_host_key);
+            // The host key is checked for the jump host's own name, also through a proxy.
+            let (dial_host, dial_port) = jump_via.clone().unwrap_or((jump_host.clone(), jump_port));
             let mut bastion_session = client::connect(
                 Arc::new(bastion_ssh_config),
-                (jump_host.as_str(), jump_port),
+                (dial_host.as_str(), dial_port),
                 bastion_handler,
             )
             .await

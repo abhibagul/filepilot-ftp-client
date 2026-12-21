@@ -39,7 +39,7 @@ opendal = { version = "0.50", features = [
 ] }
 # HTTP for OAuth token exchange and chunked uploads to Google Drive,
 # Dropbox and OneDrive (same version OpenDAL already uses).
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "socks"] }
 futures = "0.3"
 
 # Logging

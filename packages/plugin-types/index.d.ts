@@ -99,6 +99,22 @@ interface LaunchResult {
   stderr: string;
 }
 
+/** A route (FilePilotAPI.setRoute). */
+interface RouteSpec {
+  /** Shown on the connections that use it, e.g. "Tor". */
+  label?: string;
+  /** "socks5" (default) or "http". */
+  type?: 'socks5' | 'http';
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+  /** Every connection. */
+  all?: boolean;
+  /** Saved connections by id (FilePilotAPI.connections()). */
+  connections?: string[];
+}
+
 /** What a plugin with "programs" learns of the connection a command runs on (never its password or key). */
 interface ConnectionDetails {
   /** e.g. "sftp", "ftp", "s3". */
@@ -410,12 +426,46 @@ declare const FilePilotAPI: {
    * A web request made by FilePilot (needs "network"). Unlike fetch(), it is
    * not blocked by browser cross-site rules, so any API or webhook works.
    * Only internet addresses: never this computer or the local network.
+   * viaRoute: through your route (needs "proxy"), e.g. to ask which address
+   * servers see through Tor; it fails while the route is off.
    */
-  http(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<HttpResponse>;
+  http(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string; viaRoute?: boolean }): Promise<HttpResponse>;
   /** A line in the plugin's log (Plugins view → the plugin → Log). */
   log(level: 'info' | 'warn' | 'error', message: string): void;
   /** "windows", "mac" or "linux". */
   readonly platform: 'windows' | 'mac' | 'linux';
   /** Like ctx.findProgram, outside a run too, e.g. in a settings Test (needs "programs"). */
   findProgram(candidates: string | string[]): Promise<{ path: string; name: string } | null>;
+  /**
+   * Keep a program running in the background under a name of yours (needs
+   * "programs"), e.g. Tor: no window; FilePilot reads what it writes and
+   * stops it when the plugin is turned off and when FilePilot closes. The
+   * person allows the program the first time. Arguments as for ctx.launch
+   * (no password or key); `cwd` only inside dataFolder().
+   */
+  startProgram(name: string, program: string, args?: LaunchArg[], options?: { cwd?: string }): Promise<void>;
+  /** A program you started: still running, its exit code, its last lines of output; null when none. */
+  programStatus(name: string): Promise<{ running: boolean; code: number | null; lines: string[] } | null>;
+  /** Stop it; false when it was not running. */
+  stopProgram(name: string): Promise<boolean>;
+  /** A folder of the plugin's own on this computer (made when needed), e.g. for a program's state (needs "programs"). */
+  dataFolder(): Promise<string>;
+  /**
+   * Send connections through your proxy (needs "proxy"), e.g. Tor's SOCKS
+   * port: all of them, or saved connections by id. FilePilot applies it to
+   * every connection it opens (the app, syncs, the SSH terminal, AI agents),
+   * marks them, and while the proxy does not answer they fail rather than
+   * connect without it. Tor gives each SOCKS user name its own circuit: a
+   * new one is a new address (then reconnect({ renew: true })). null stops it.
+   */
+  setRoute(route: RouteSpec | null): Promise<void>;
+  /** The saved connections, for the person to choose (names only; needs "proxy"). */
+  connections(): Promise<Array<{ id: string; name: string; protocol: string; routable: boolean }>>;
+  /**
+   * Connect again the open connections a change of your route concerns, in
+   * place (their tabs stay); renew: all that use it (a new Tor circuit).
+   */
+  reconnect(options?: { renew?: boolean }): Promise<{ reconnected: number; failed: string[] }>;
+  /** Is a SOCKS5 proxy answering on this computer at this port (Tor Browser: 9150, a Tor service: 9050; needs "proxy")? */
+  probeProxy(port: number): Promise<boolean>;
 };

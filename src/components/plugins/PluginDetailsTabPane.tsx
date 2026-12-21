@@ -67,6 +67,7 @@ const MAY: Record<Permission, string> = {
   ssh: 'Run SSH commands',
   uploads: 'Know what you change on servers',
   programs: 'Open programs you allow',
+  proxy: 'Route your connections',
 };
 
 const btn =
