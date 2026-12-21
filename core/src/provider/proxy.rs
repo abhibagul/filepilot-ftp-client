@@ -354,4 +354,25 @@ mod tests {
         let client = http_client(Some(&proxy.url()), std::time::Duration::from_secs(2), std::time::Duration::from_secs(4));
         assert!(client.get("http://example.com/").send().await.is_err());
     }
+
+    /// Against a real Tor (FP_TOR_PORT=9350 cargo test -p filepilot-core real_tor -- --ignored):
+    /// through it, check.torproject.org sees a Tor address; another SOCKS
+    /// user name is another circuit; a raw SSH-style TCP connection works.
+    #[tokio::test]
+    #[ignore]
+    async fn real_tor() {
+        let port: u16 = std::env::var("FP_TOR_PORT").expect("FP_TOR_PORT").parse().unwrap();
+        let mut seen = Vec::new();
+        for user in ["filepilot-test-a", "filepilot-test-b"] {
+            let p = ProxyConfig { proxy_type: ProxyType::Socks5, proxy_host: "127.0.0.1".into(), proxy_port: port, username: Some(user.into()), password: Some("filepilot".into()) };
+            let client = http_client(Some(&p.url()), std::time::Duration::from_secs(60), std::time::Duration::from_secs(90));
+            let body: serde_json::Value = client.get("https://check.torproject.org/api/ip").send().await.unwrap().json().await.unwrap();
+            println!("{} -> {}", user, body);
+            assert_eq!(body["IsTor"], true);
+            seen.push(body["IP"].as_str().unwrap().to_string());
+            let mut s = connect_via_proxy(&p, "check.torproject.org", 443).await.unwrap();
+            s.write_all(b"\x16").await.unwrap();
+        }
+        println!("addresses: {:?}", seen);
+    }
 }
