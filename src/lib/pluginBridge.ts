@@ -126,6 +126,15 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       const bytes = fromBase64(await api.readFileBinary(grant.connectionId, path));
       return method === 'readText' ? new TextDecoder().decode(bytes) : bytes;
     }
+    case 'list': {
+      if (!has(pluginId, 'files:read')) throw new Error(`${name} has no permission to read files (it needs "files:read")`);
+      const grant = readGrant(inv.grants, path);
+      if (!grant || grant.kind === 'file') throw new Error(`${name} may only list the folders it was given, not ${path}`);
+      const listing = grant.connectionId === 'local' ? await api.listLocalDirectory(path) : await api.listDirectory(grant.connectionId, path);
+      return listing.entries
+        .filter((e) => e.entry_type === 'file' || e.entry_type === 'directory')
+        .map((e) => ({ name: e.name, path: e.path, isDir: e.entry_type === 'directory', size: e.size ?? 0 }));
+    }
     case 'writeFile': {
       if (!has(pluginId, 'files:write')) throw new Error(`${name} has no permission to save files (it needs "files:write")`);
       const grant = writeGrant(inv.grants, path);

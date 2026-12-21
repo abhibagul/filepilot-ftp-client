@@ -104,6 +104,8 @@ function __context(invocation, extra) {
     log: (message) => c('log', [__text(message)]),
     readFile: (path) => c('readFile', [__text(path)]),
     readText: (path) => c('readText', [__text(path)]),
+    /** What is in a folder you were given: [{ name, path, isDir, size }]. */
+    list: (path) => c('list', [__text(path)]),
     writeFile: (path, data) => c('writeFile', [__text(path), data instanceof Uint8Array ? data : new TextEncoder().encode(__text(data))]),
     ssh: (command) => c('ssh', [__text(command)]),
     /** Ask the person before going on (commands only); null when they cancel. */

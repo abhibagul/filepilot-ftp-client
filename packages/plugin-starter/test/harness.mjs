@@ -40,9 +40,10 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  *   settings?: Record<string, string>,
  *   http?: (url: string, options: object) => Promise<object> | object,
  *   ssh?: (command: string) => Promise<string> | string,
+ *   globals?: Record<string, unknown>,
  * }} [options]
  */
-export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir } = {}) {
+export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {} } = {}) {
   // `dir`: another plugin folder (a URL or a path), e.g. a test fixture.
   const base = dir ? (dir instanceof URL ? dir : pathToFileURL(String(dir))) : root;
   const folder = base.href.endsWith('/') ? base : new URL(`${base.href}/`);
@@ -102,8 +103,9 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     },
   });
   // What a plugin has in FilePilot: the language, FilePilotAPI, and (with
-  // "network") fetch. No require, no file system, no process.
-  const sandbox = { FilePilotAPI, console, TextEncoder, TextDecoder, URL, URLSearchParams, setTimeout, clearTimeout, atob, btoa };
+  // "network") fetch. No require, no file system, no process. `globals`: what
+  // the test lends of the browser Node lacks, e.g. a stand-in OffscreenCanvas.
+  const sandbox = { FilePilotAPI, console, TextEncoder, TextDecoder, URL, URLSearchParams, setTimeout, clearTimeout, atob, btoa, Blob, ...globals };
   if (permissions.has('network')) sandbox.fetch = fetch;
   vm.runInNewContext(code, sandbox, { filename: manifest.entry || 'index.js' });
 
@@ -186,6 +188,23 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
         return bytes;
       },
       readText: async (path) => new TextDecoder().decode(await ctx.readFile(path)),
+      list: async (path) => {
+        notStopped();
+        need('files:read', 'read files');
+        if (!places.some((p) => p.kind === 'folder' && within(p.path, path))) {
+          throw new Error(`${manifest.name} may only list the folders it was given, not ${path}`);
+        }
+        // The files of the test, and the folders their paths go through.
+        const base = norm(path).replace(/\/+$/, '');
+        const out = new Map();
+        for (const [file, bytes] of store) {
+          if (!file.startsWith(`${base}/`)) continue;
+          const [first, ...deeper] = file.slice(base.length + 1).split('/');
+          const p = `${base}/${first}`;
+          if (!out.has(p)) out.set(p, { name: first, path: p, isDir: deeper.length > 0, size: deeper.length ? 0 : bytes.length });
+        }
+        return [...out.values()];
+      },
       writeFile: async (path, data) => {
         notStopped();
         need('files:write', 'save files');

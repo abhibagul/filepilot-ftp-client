@@ -291,7 +291,10 @@ export function PluginDocsTabPane() {
   return words + ' words';   // shown to the user
 });`}</Code>
             <P>
-              With <code className={c}>files:write</code> it may save new files next to them:{' '}
+              A folder it was given (or a step’s folder field) can be looked into:{' '}
+              <code className={c}>{'await ctx.list(folder.path)'}</code> gives its files and folders as{' '}
+              <code className={c}>{'{ name, path, isDir, size }'}</code>, one level at a time; everything in it may be read. With{' '}
+              <code className={c}>files:write</code> it may save new files next to them:{' '}
               <code className={c}>{"await ctx.writeFile(f.path + '.txt', 'text or Uint8Array')"}</code>. With{' '}
               <code className={c}>ssh</code> it may run commands on their server: <code className={c}>{"await ctx.ssh('uptime')"}</code>.
             </P>

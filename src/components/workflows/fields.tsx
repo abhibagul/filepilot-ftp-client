@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
 import {
   BellRing, Box, Braces, Copy, FileArchive, FileText, FolderInput, FolderPlus, GitBranch, Globe, History, Link, Lock, LockOpen, MessageCircleQuestion, MessageSquare, OctagonX, PackageOpen, PencilLine, Puzzle, RefreshCcw, Repeat, ScrollText, Send, ShieldCheck, SquareTerminal, Timer, Trash2, Webhook, Workflow as WorkflowIcon,
-  FolderOpen,
+  FolderOpen, Image as ImageIcon,
   type LucideIcon,
 } from 'lucide-react';
 import { Select, type SelectOption } from '../ui/Select';
@@ -32,7 +32,7 @@ export const GROUP_COLORS: Record<StepGroup, string> = {
 
 /** Icons steps may name (catalog.ts, plugins' steps); also used for plugin icons. */
 export const STEP_ICONS: Record<string, LucideIcon> = {
-  BellRing, Box, Braces, Copy, FileArchive, FileText, FolderInput, FolderPlus, GitBranch, Globe, History, Link, Lock, LockOpen, MessageCircleQuestion, MessageSquare, OctagonX, PackageOpen, PencilLine, Puzzle, RefreshCcw, Repeat, ScrollText, Send, ShieldCheck, SquareTerminal, Timer, Trash2, Webhook, Workflow: WorkflowIcon,
+  BellRing, Box, Braces, Copy, FileArchive, FileText, FolderInput, FolderPlus, GitBranch, Globe, History, Link, Lock, LockOpen, MessageCircleQuestion, MessageSquare, OctagonX, PackageOpen, PencilLine, Puzzle, RefreshCcw, Repeat, ScrollText, Send, ShieldCheck, SquareTerminal, Timer, Trash2, Webhook, Workflow: WorkflowIcon, Image: ImageIcon,
 };
 
 /** The plugin of a step kind ("plugin:<id>/<step>"), or null for FilePilot's own steps. */

@@ -27,6 +27,8 @@ interface PluginContext {
   /** Read a file you were given (needs "files:read"). */
   readFile(path: string): Promise<Uint8Array>;
   readText(path: string): Promise<string>;
+  /** What is in a folder you were given (needs "files:read"): its files and folders, not deeper. */
+  list(path: string): Promise<Array<{ name: string; path: string; isDir: boolean; size: number }>>;
   /** Save a file next to the files you were given (needs "files:write"). */
   writeFile(path: string, data: Uint8Array | string): Promise<void>;
   /** Run a shell command on the server you were given (needs "ssh"; the user allows it once per server). */
