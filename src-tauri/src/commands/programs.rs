@@ -232,7 +232,7 @@ fn write_private(path: &Path, text: &str, executable: bool) -> Result<(), String
 /// A key file in the format a program reads: the key's own file when it
 /// already is one (false), else a file made with `file` (true).
 fn key_file(src: &KeySource, file: &mut dyn FnMut(String, &str, bool) -> Result<String, String>) -> Result<(String, bool), String> {
-    use filepilot_core::keyfile::{key_format, parse_private_key, to_openssh, to_ppk, KeyFormat};
+    use filepilot_core::keyfile::{is_protected, key_format, parse_private_key, to_openssh, to_ppk, KeyFormat};
     let wanted = match src.format {
         "ppk" => KeyFormat::Ppk,
         "openssh" => KeyFormat::OpenSsh,
@@ -246,7 +246,11 @@ fn key_file(src: &KeySource, file: &mut dyn FnMut(String, &str, bool) -> Result<
     };
     let kind = key_format(&source).ok_or("The connection's key file is not a private key")?;
     let ext = if wanted == KeyFormat::Ppk { "key.ppk" } else { "key" };
-    if kind == wanted {
+    // Protected, and FilePilot has its passphrase: an open copy, so the program does not ask for it.
+    let open_copy = is_protected(&source) && src.secrets.passphrase.as_deref().is_some_and(|p| !p.is_empty());
+    // ssh reads OpenSSH keys and RSA ones in PEM, not every PEM kind (an Ed25519 one in PKCS#8): those are rewritten.
+    let readable = wanted == KeyFormat::Ppk || source.contains("BEGIN OPENSSH PRIVATE KEY") || source.contains("BEGIN RSA PRIVATE KEY");
+    if kind == wanted && readable && !open_copy {
         // Already as the program reads it: the file itself (it asks for a passphrase if it has one).
         return match (inline, &src.secrets.key_path) {
             (None, Some(p)) => Ok((expand(p), false)),
@@ -513,6 +517,67 @@ mod tests {
         // Nothing to hand over: said, not guessed.
         assert!(build_args(&[LaunchArg::Password], &dir, &Secrets::default()).unwrap_err().contains("no password"));
         assert!(build_args(&[LaunchArg::Key { format: "ppk".into() }], &dir, &Secrets::default()).unwrap_err().contains("no private key"));
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use filepilot_core::keyfile::{is_protected, public_key_line};
+
+    const KEYS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/src/keyfile/testdata/");
+
+    /// Every kind of key a connection may keep, saved file or pasted (kept in
+    /// the keychain), with or without a passphrase: PuTTY and ssh each get a
+    /// key of their own kind they can open without asking.
+    #[test]
+    fn every_stored_key_reaches_putty_and_ssh() {
+        let keys = [
+            ("rsa-v2.ppk", None),
+            ("rsa-v3.ppk", None),
+            ("ed25519-v3.ppk", None),
+            ("rsa-v3-pass.ppk", Some("correct horse")),
+            ("ed25519-v2-pass.ppk", Some("correct horse")),
+            ("rsa-pkcs1.pem", None),
+            ("rsa-pkcs1-pass.pem", Some("correct horse")),
+            ("rsa-pkcs8.pem", None),
+            ("rsa-pkcs8-pass.pem", Some("correct horse")),
+            ("ed25519-pkcs8.pem", None),
+            ("keygen-rsa.pem", None),
+            ("openssh-ed25519", None),
+            ("openssh-rsa-pass", Some("correct horse")),
+        ];
+        let dump = std::env::var("FP_KEY_DUMP").ok();
+        for (name, pass) in keys {
+            let text = std::fs::read_to_string(format!("{KEYS}{name}")).unwrap();
+            let want = public_key_line(&text, pass).unwrap();
+            let want: Vec<&str> = want.split(' ').take(2).collect();
+            for stored_as_file in [true, false] {
+                let mut options = std::collections::HashMap::new();
+                if let Some(p) = pass {
+                    options.insert("private_key_passphrase".to_string(), p.to_string());
+                }
+                if stored_as_file {
+                    options.insert("private_key_path".to_string(), format!("{KEYS}{name}"));
+                } else {
+                    options.insert("private_key".to_string(), text.clone());
+                }
+                let secrets = Secrets::from_options(None, &options);
+                for format in ["ppk", "openssh"] {
+                    let dir = std::env::temp_dir().join(format!("fp-key-test-{}", uuid::Uuid::new_v4()));
+                    let (words, _) = build_args(&[LaunchArg::Key { format: format.into() }], &dir, &secrets).unwrap();
+                    let got = std::fs::read_to_string(&words[0]).unwrap();
+                    assert_eq!(got.starts_with("PuTTY-User-Key-File-"), format == "ppk", "{name} as {format}");
+                    assert!(!is_protected(&got), "{name} as {format}: the program would ask for the passphrase");
+                    let line = public_key_line(&got, None).unwrap();
+                    assert_eq!(line.split(' ').take(2).collect::<Vec<_>>(), want, "{name} as {format}");
+                    if let (Some(d), true) = (&dump, stored_as_file) {
+                        std::fs::write(format!("{d}/{name}.{format}"), &got).unwrap();
+                    }
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+            }
+        }
     }
 }
 

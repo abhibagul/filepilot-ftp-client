@@ -89,4 +89,7 @@ fn keys_convert_both_ways() {
         }
     }
     assert_eq!(key_format("hello"), None);
+    for (name, protected) in [("rsa-v3-pass.ppk", true), ("rsa-v2.ppk", false), ("rsa-pkcs1-pass.pem", true), ("rsa-pkcs8-pass.pem", true), ("rsa-pkcs8.pem", false), ("openssh-rsa-pass", true), ("openssh-ed25519", false)] {
+        assert_eq!(is_protected(&file(name)), protected, "{}", name);
+    }
 }

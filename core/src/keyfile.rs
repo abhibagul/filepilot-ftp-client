@@ -90,6 +90,15 @@ pub fn key_format(text: &str) -> Option<KeyFormat> {
     }
 }
 
+/// The key file is protected with a passphrase.
+pub fn is_protected(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if text.starts_with("PuTTY-User-Key-File-") {
+        return text.lines().any(|l| l.trim_end().starts_with("Encryption: ") && l.trim_end() != "Encryption: none");
+    }
+    text.contains("ENCRYPTED") || is_encrypted_openssh(text)
+}
+
 /// The key in OpenSSH's format, without a passphrase (for `ssh -i`).
 pub fn to_openssh(key: &PrivateKey) -> Result<String, String> {
     key.to_openssh(ssh_key::LineEnding::LF).map(|s| s.to_string()).map_err(|e| format!("Could not write the key: {}", e))
