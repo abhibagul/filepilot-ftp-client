@@ -1,10 +1,11 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
+import type { FolderContext } from '../lib/pluginFolders';
 import { listen } from '@tauri-apps/api/event';
 import { startPlugin, type PluginRuntime } from '../lib/pluginHost';
 import { useToastStore } from './toastStore';
 import { saveDurable } from '../lib/durableStorage';
-import { checkContributions, type Contributions, type PluginCommand, type PluginPreview } from '../lib/pluginContributions';
+import { checkContributions, type Contributions, type PluginCommand, type PluginFolderView, type PluginPreview } from '../lib/pluginContributions';
 import { connectBridge, handleContextCall, registerPluginSteps, unregisterPluginSteps } from '../lib/pluginBridge';
 import { cleanCheck, cleanChoices, normalizeSetting, readSetting, useSetupState, writeSetting, type CheckResult, type RegisteredSetting, type SettingChoice } from '../lib/pluginSettings';
 
@@ -48,6 +49,8 @@ export interface PluginManifest {
     id: string;
     title: string;
     icon?: string;
+    /** It follows this folder view's folder (e.g. the Git repository you are in). */
+    folderView?: string;
   }>;
   /** Workflow steps, commands and previews it adds. */
   contributes?: Contributions;
@@ -77,6 +80,11 @@ export interface RegisteredCommand extends PluginCommand {
 }
 
 export interface RegisteredPreview extends PluginPreview {
+  pluginId: string;
+  pluginName: string;
+}
+
+export interface RegisteredFolderView extends PluginFolderView {
   pluginId: string;
   pluginName: string;
 }
@@ -117,6 +125,8 @@ interface PluginState {
   panelRevisions: Record<string, number>;
   registeredCommands: RegisteredCommand[];
   registeredPreviews: RegisteredPreview[];
+  /** Bars above the file list in folders they name (e.g. with .git). */
+  registeredFolderViews: RegisteredFolderView[];
   /** What each plugin logged (newest last). */
   logs: Record<string, PluginLogLine[]>;
   /** Plugin folders being developed. */
@@ -184,11 +194,21 @@ function base64ToUint8Array(b64: string): Uint8Array {
   return bytes;
 }
 
-/** Ask a plugin for the HTML of one of its panels. */
-export function renderPluginPanel(pluginId: string, panelId: string): Promise<string> {
+/** Where a panel is shown: for a folder (a Git repository) and with the plugin's state (a tab). */
+export interface PanelPlace {
+  folder: FolderContext | null;
+  state?: unknown;
+}
+
+/** Ask a plugin for the HTML of one of its panels (or with `kind` "folderView", of a bar above the file list). */
+export async function renderPluginPanel(pluginId: string, panelId: string, place?: PanelPlace, kind: 'panel' | 'folderView' = 'panel'): Promise<string> {
   const rt = runtimes.get(pluginId);
-  if (!rt) return Promise.reject(new Error('The plugin is not running'));
-  return rt.request('panel_render', { id: panelId });
+  if (!rt) throw new Error('The plugin is not running');
+  if (!place) return rt.request('panel_render', { id: panelId });
+  const { runInFolder } = await import('../lib/pluginBridge');
+  return runInFolder(pluginId, place.folder, (invocation, folder) =>
+    rt.request(kind === 'folderView' ? 'folder_view_render' : 'panel_render', { id: panelId, invocation, folder, state: place.state ?? null }),
+  );
 }
 
 /** Tell a plugin a button in its panel was pressed. Resolves true if the panel should be redrawn. */
@@ -196,11 +216,17 @@ export async function sendPluginPanelAction(
   pluginId: string,
   panelId: string,
   action: string,
-  values: Record<string, string | boolean>
+  values: Record<string, string | boolean>,
+  place?: PanelPlace,
+  kind: 'panel' | 'folderView' = 'panel',
 ): Promise<boolean> {
   const rt = runtimes.get(pluginId);
   if (!rt) throw new Error('The plugin is not running');
-  const r = await rt.request('panel_action', { id: panelId, action, values });
+  if (!place) return !!(await rt.request('panel_action', { id: panelId, action, values }))?.rerender;
+  const { runInFolder } = await import('../lib/pluginBridge');
+  const r = await runInFolder(pluginId, place.folder, (invocation, folder) =>
+    rt.request(kind === 'folderView' ? 'folder_view_action' : 'panel_action', { id: panelId, action, values, invocation, folder, state: place.state ?? null }),
+  );
   return !!r?.rerender;
 }
 
@@ -386,6 +412,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     panelRevisions: {},
     registeredCommands: [],
     registeredPreviews: [],
+    registeredFolderViews: [],
     logs: {},
     devPaths: devPaths(),
     isLoaded: false,
@@ -432,6 +459,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
           registeredProtocols: {},
           registeredCommands: [],
           registeredPreviews: [],
+          registeredFolderViews: [],
           loadErrors: {},
         });
 
@@ -481,6 +509,12 @@ export const usePluginStore = create<PluginState>((set, get) => {
                   if (cmd)
                     set((s) => ({
                       registeredCommands: [...s.registeredCommands.filter((x) => x.pluginId !== manifest.id || x.id !== id), { ...cmd, pluginId: manifest.id, pluginName: manifest.name }],
+                    }));
+                } else if (kind === 'folderView') {
+                  const view = c.folderViews?.find((x) => x.id === id);
+                  if (view)
+                    set((s) => ({
+                      registeredFolderViews: [...s.registeredFolderViews.filter((x) => x.pluginId !== manifest.id || x.id !== id), { ...view, pluginId: manifest.id, pluginName: manifest.name }],
                     }));
                 } else {
                   const preview = c.previews?.find((x) => x.id === id);

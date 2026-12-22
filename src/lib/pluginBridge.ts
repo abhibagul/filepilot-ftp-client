@@ -17,6 +17,8 @@ import { isProduction, webUrlFor } from './connectionMeta';
 import { describeChanges } from './changedFiles';
 import { askPerson, cleanOutcome, endRun, reportProgress, runStopped, startRun, type PluginOutcome } from './pluginUi';
 import { connectionDetails, launchArgs, launchConnection, platformName, programConsent } from './pluginPrograms';
+import { cleanDiff, confirmGitChange, folderInfo, useTextDiffStore, within, type FolderContext } from './pluginFolders';
+import { useFileSystemStore } from '../stores/fileSystemStore';
 
 export interface PluginInfo {
   id: string;
@@ -57,6 +59,8 @@ interface Invocation {
   askCancelled?: boolean;
   /** A command run on a server: that connection (its website may be asked for; programs get its password or key). */
   connectionId?: string;
+  /** A bar, panel or tab shown for a folder (a Git repository): that folder. */
+  folder?: FolderContext;
 }
 
 /** The pane beside the one a command runs in: its connection (null: this computer) and folder. */
@@ -195,6 +199,65 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       });
       return out ? { code: out.code, stdout: out.stdout, stderr: out.stderr } : null;
     }
+    case 'git': {
+      if (!has(pluginId, 'git')) throw new Error(`${name} has no permission to run git (it needs "git")`);
+      const args = (Array.isArray(a[0]) ? a[0] : []).map((x) => String(x));
+      const o = (a[1] && typeof a[1] === 'object' ? a[1] : {}) as { cwd?: unknown; pane?: unknown };
+      // In the folder given: the run's folder (a Git repository), else a folder or a file's folder it was given.
+      const wanted = typeof o.cwd === 'string' && o.cwd ? o.cwd : inv.folder?.root;
+      const place = (() => {
+        if (!wanted) {
+          const first = inv.grants.places.find((g) => (g.side ?? 'this') === 'this');
+          if (!first) return null;
+          const dir = first.kind === 'folder' ? first.path : first.path.replace(/[\\/][^\\/]*$/, '') || '/';
+          return { connectionId: first.connectionId, cwd: dir };
+        }
+        const side = o.pane === 'other' ? 'other' : 'this';
+        const grant = inv.grants.places.find(
+          (g) => (g.side ?? 'this') === side && (g.kind === 'folder' ? within(g.path, wanted) : within(g.path.replace(/[\\/][^\\/]*$/, '') || '/', wanted) || within(wanted, g.path)),
+        );
+        return grant ? { connectionId: grant.connectionId, cwd: wanted } : null;
+      })();
+      if (!place) throw new Error(`${name} may only run git in folders it was given`);
+      const kind = await api.gitCommandKind(args);
+      const remote = place.connectionId !== 'local' ? place.connectionId : null;
+      if (kind === 'change') {
+        if (!inv.interactive) throw new Error(`${name} may only change a repository when you are there to confirm it`);
+        await confirmGitChange(name, args, place.cwd, remote);
+      }
+      if (!remote) {
+        inv.log(`git ${args.join(' ')}`);
+        return api.runGit(place.cwd, args);
+      }
+      await sshConsent(pluginId, name, remote, inv.interactive);
+      const credentials = useConnectionStore.getState().sshCredentials(remote);
+      if (!credentials) throw new Error('Git runs on servers over SSH: this is not an SFTP connection');
+      inv.log(`git ${args.join(' ')} (on the server)`);
+      return api.runGitRemote(credentials, place.cwd, args);
+    }
+    case 'showDiff': {
+      if (!inv.interactive) throw new Error(`${name} can only show a comparison while you are there`);
+      useTextDiffStore.getState().show(cleanDiff(a[0], name));
+      return null;
+    }
+    case 'openTab': {
+      const panelId = String(a[0] ?? '');
+      const manifest = lookup(pluginId)?.manifest as (PluginInfo & { panels?: { id: string; title: string }[] }) | undefined;
+      const panel = manifest?.panels?.find((p) => p.id === panelId);
+      if (!panel) throw new Error(`${name} has no panel “${panelId}” (manifest "panels")`);
+      const o = (a[1] && typeof a[1] === 'object' ? a[1] : {}) as { title?: unknown; state?: unknown; folder?: unknown };
+      // For a folder it was given: its own, or a folder above what it was given (a repository's top).
+      let folder = inv.folder;
+      if (typeof o.folder === 'string' && o.folder) {
+        const grant = inv.grants.places.find((g) => (g.side ?? 'this') === 'this' && (within(o.folder as string, g.path) || within(g.path, o.folder as string)));
+        if (!grant) throw new Error(`${name} may only open a tab for a folder it was given`);
+        folder = { root: o.folder, path: o.folder, connectionId: grant.connectionId === 'local' ? null : grant.connectionId, pane: grant.connectionId === 'local' ? 'local' : 'remote' };
+      }
+      const state = o.state === undefined ? null : JSON.parse(JSON.stringify(o.state));
+      if (JSON.stringify(state ?? null).length > 64 * 1024) throw new Error('openTab: the state is limited to 64 KB');
+      useFileSystemStore.getState().addPluginPanelTab(pluginId, panelId, String(o.title ?? panel.title).slice(0, 80), folder ? { folder, state } : { folder: null, state });
+      return null;
+    }
     case 'ssh': {
       if (!has(pluginId, 'ssh')) throw new Error(`${name} has no permission to run SSH commands (it needs "ssh")`);
       const server = inv.grants.sshServer;
@@ -271,6 +334,24 @@ async function sshConsent(pluginId: string, name: string, server: string, intera
     .confirm('Allow SSH commands?', `“${name}” wants to run commands on ${where} over SSH. Allow it for this plugin from now on?`, { confirmLabel: 'Allow' });
   if (!ok) throw new Error(`You did not allow ${name} to run commands on ${where}`);
   await api.saveSetting(key, 'true');
+}
+
+/**
+ * A bar, panel or tab of a plugin shown for a folder: what it may use while
+ * it is drawn or a button of it runs (read in the folder, git there).
+ */
+export function runInFolder<T>(pluginId: string, folder: FolderContext | null, run: (invocation: string, info: ReturnType<typeof folderInfo> | null) => Promise<T>): Promise<T> {
+  const conn = folder?.connectionId ?? 'local';
+  const inv: Invocation = {
+    pluginId,
+    grants: { places: folder ? [{ connectionId: conn, path: folder.root, kind: 'folder' }] : [], sshServer: folder?.connectionId ?? undefined },
+    interactive: true,
+    allowProduction: false,
+    log: (line) => logTo(pluginId, 'info', line),
+    connectionId: folder?.connectionId ?? undefined,
+    folder: folder ?? undefined,
+  };
+  return withInvocation(inv, (id) => run(id, folder ? folderInfo(folder) : null));
 }
 
 async function withInvocation<T>(inv: Invocation, run: (id: string) => Promise<T>): Promise<T> {

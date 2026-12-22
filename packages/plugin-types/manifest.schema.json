@@ -32,7 +32,7 @@
       "type": "array",
       "uniqueItems": true,
       "items": {
-        "enum": ["network", "files:read", "files:write", "ssh", "uploads", "programs", "proxy"],
+        "enum": ["network", "files:read", "files:write", "ssh", "uploads", "programs", "proxy", "git"],
         "enumDescriptions": [
           "Web requests with FilePilotAPI.http (internet addresses only)",
           "Read the files a step or command is given",
@@ -80,7 +80,8 @@
         "properties": {
           "id": { "type": "string" },
           "title": { "type": "string" },
-          "icon": { "description": "A lucide icon name, e.g. Cloud.", "type": "string" }
+          "icon": { "description": "A lucide icon name, e.g. Cloud.", "type": "string" },
+          "folderView": { "description": "It follows this folder view's folder: render(ctx) gets ctx.folder (e.g. the Git repository you are in), or null.", "type": "string" }
         }
       }
     },
@@ -109,12 +110,24 @@
       "properties": {
         "steps": { "type": "array", "items": { "$ref": "#/definitions/step" } },
         "commands": { "type": "array", "items": { "$ref": "#/definitions/command" } },
-        "previews": { "type": "array", "items": { "$ref": "#/definitions/preview" } }
+        "previews": { "type": "array", "items": { "$ref": "#/definitions/preview" } },
+        "folderViews": { "type": "array", "items": { "$ref": "#/definitions/folderView" } }
       }
     }
   },
   "definitions": {
     "id": { "type": "string", "pattern": "^[a-zA-Z0-9][\\w.-]{0,63}$" },
+    "folderView": {
+      "description": "A bar above the file list in folders that hold `has` (e.g. \".git\"), or are inside one; its code is FilePilotAPI.registerFolderView(id, …). FilePilot finds the folders itself: the plugin learns only of those.",
+      "type": "object",
+      "required": ["id", "title", "has"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "title": { "type": "string" },
+        "has": { "description": "The name the folder (or one above it) holds, e.g. \".git\".", "type": "string" },
+        "on": { "description": "Only on these places: \"local\" and/or \"sftp\" (default both).", "type": "array", "items": { "type": "string" } }
+      }
+    },
     "step": {
       "description": "A workflow step; its code is FilePilotAPI.registerStep(id, …).",
       "type": "object",

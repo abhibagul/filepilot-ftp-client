@@ -27,6 +27,8 @@ export interface FileSystemTab {
   workflowId?: string;
   pluginId?: string;
   pluginPanelId?: string;
+  /** A plugin panel opened for a folder (a Git repository) and with the plugin's own state, e.g. a commit. */
+  pluginPanelContext?: { folder: { root: string; path: string; connectionId: string | null; pane: 'local' | 'remote' } | null; state: unknown };
   sshMacroId?: string;
 }
 
@@ -73,7 +75,7 @@ interface FileSystemState {
   addWorkflowTab: (workflowId: string, title: string) => void;
   addSshMacroEditorTab: (macroId: string, title: string) => void;
   addMacroDocsTab: () => void;
-  addPluginPanelTab: (pluginId: string, panelId: string, title: string) => void;
+  addPluginPanelTab: (pluginId: string, panelId: string, title: string, context?: FileSystemTab["pluginPanelContext"]) => void;
   addPluginDocsTab: () => void;
   /** A plugin's page: about, settings, log (installed or in the catalogue). */
   addPluginDetailsTab: (pluginId: string, title: string) => void;
@@ -537,9 +539,13 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
     });
   },
 
-  addPluginPanelTab: (pluginId, panelId, title) => {
+  addPluginPanelTab: (pluginId, panelId, title, context) => {
     set((state) => {
-      const existing = state.tabs.find(t => t.type === 'plugin-panel' && t.pluginId === pluginId && t.pluginPanelId === panelId);
+      const same = (t: FileSystemTab) => JSON.stringify(t.pluginPanelContext ?? null) === JSON.stringify(context ?? null);
+      const existing = state.tabs.find(t => t.type === 'plugin-panel' && t.pluginId === pluginId && t.pluginPanelId === panelId && same(t));
+      if (existing && context && existing.title !== title) {
+        return showTool(state, state.tabs.map((t) => (t.id === existing.id ? { ...t, title } : t)), existing.id);
+      }
       if (existing) {
         return showTool(state, state.tabs, existing.id);
       }
@@ -564,6 +570,7 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
         type: 'plugin-panel',
         pluginId,
         pluginPanelId: panelId,
+        ...(context ? { pluginPanelContext: context } : {}),
       };
       return showTool(state, [...state.tabs, newTab], newId);
     });

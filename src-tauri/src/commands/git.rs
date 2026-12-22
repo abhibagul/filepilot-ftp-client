@@ -134,3 +134,243 @@ pub async fn get_git_status(path: String) -> Result<HashMap<String, String>, Str
         .await
         .map_err(|e| e.to_string())?
 }
+
+// ── Git for plugins ("git" permission) ──────────────────────────────────────
+
+/// What a git command does: reads (history, status, diffs), or changes the
+/// repository or talks to its remote (asked first, every time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GitKind {
+    Read,
+    Change,
+}
+
+const READ_COMMANDS: &[&str] = &[
+    "log", "show", "diff", "status", "rev-parse", "rev-list", "ls-files", "ls-tree", "blame", "describe", "shortlog", "cat-file",
+    "for-each-ref", "merge-base", "name-rev", "show-ref", "count-objects", "whatchanged", "cherry", "range-diff", "grep",
+];
+/// Read when used only to list, change otherwise.
+const LISTING_COMMANDS: &[&str] = &["branch", "tag", "remote", "stash", "symbolic-ref", "reflog"];
+const CHANGE_COMMANDS: &[&str] = &["fetch", "pull", "checkout", "switch", "commit", "add", "push", "merge", "restore", "stash", "branch", "tag"];
+
+/// Options no plugin may pass: they point git at other files or programs,
+/// write files of their choosing, or read files outside the repository.
+const FORBIDDEN: &[&str] = &[
+    "-c", "-C", "--config", "--config-env", "--exec-path", "--git-dir", "--work-tree", "--namespace", "--output", "--upload-pack",
+    "--receive-pack", "--exec", "--template", "--ext-diff", "--no-index", "--open-files-in-pager", "-O", "-F", "--file", "--super-prefix",
+    "--list-cmds", "--pathspec-from-file", "--recurse-submodules",
+];
+
+fn forbidden(arg: &str) -> bool {
+    FORBIDDEN.iter().any(|f| arg == *f || (f.starts_with("--") && arg.starts_with(&format!("{}=", f))))
+        // Short options glued to their value: -C/path, -cfoo=bar, -Ffile, -Ofile.
+        || (arg.len() > 2 && !arg.starts_with("--") && ["-c", "-C", "-F", "-O"].iter().any(|f| arg.starts_with(f)))
+}
+
+/// Check a plugin's git command line, and say whether it changes anything.
+pub fn check_git_args(args: &[String]) -> Result<GitKind, String> {
+    let sub = args.first().map(|s| s.as_str()).ok_or("Which git command? (e.g. [\"log\", \"-n\", \"20\"])")?;
+    if let Some(bad) = args.iter().find(|a| forbidden(a)) {
+        return Err(format!("git {} is not allowed for plugins (the option {})", sub, bad));
+    }
+    if args.iter().any(|a| a.contains('\0') || a.len() > 4096) || args.len() > 400 {
+        return Err("That git command line is not allowed".into());
+    }
+    if READ_COMMANDS.contains(&sub) {
+        return Ok(GitKind::Read);
+    }
+    if LISTING_COMMANDS.contains(&sub) {
+        let rest: Vec<&str> = args[1..].iter().map(|s| s.as_str()).collect();
+        let listing = match sub {
+            "branch" | "tag" => rest.iter().all(|a| {
+                a.starts_with('-')
+                    && !["-d", "-D", "--delete", "-m", "-M", "--move", "-c", "--copy", "-f", "--force", "-u", "--set-upstream-to", "--unset-upstream", "-a=", "-s", "--sign", "--annotate", "-m="]
+                        .iter()
+                        .any(|bad| a == bad || a.starts_with(&format!("{}=", bad)))
+            }) && !(sub == "tag" && rest.iter().any(|a| *a == "-a" || *a == "-m")),
+            "remote" => rest.is_empty() || rest == ["-v"] || rest.first() == Some(&"get-url") || rest.first() == Some(&"show"),
+            "stash" => rest.first().is_some_and(|a| *a == "list" || *a == "show"),
+            "symbolic-ref" => rest.iter().filter(|a| !a.starts_with('-')).count() <= 1,
+            "reflog" => rest.first().is_none_or(|a| *a == "show" || a.starts_with('-')),
+            _ => false,
+        };
+        if listing {
+            return Ok(GitKind::Read);
+        }
+    }
+    if CHANGE_COMMANDS.contains(&sub) {
+        return Ok(GitKind::Change);
+    }
+    Err(format!("git {} is not one of the commands plugins may run", sub))
+}
+
+/// What git prints may hold a remote's address with a token in it
+/// (https://user:token@host/…): never handed to a plugin.
+fn hide_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let (before, after) = rest.split_at(i + 3);
+        out.push_str(before);
+        let end = after.find(|c: char| c.is_whitespace() || c == '/' ).unwrap_or(after.len());
+        let authority = &after[..end];
+        match authority.rfind('@') {
+            Some(at) => out.push_str(&authority[at + 1..]),
+            None => out.push_str(authority),
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[derive(serde::Serialize, Debug)]
+pub struct GitOutput {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub kind: GitKind,
+}
+
+const GIT_OUTPUT_MAX: usize = 32 * 1024 * 1024;
+/// Before every plugin's command: no pager, no colours, names as they are.
+const GIT_PRELUDE: &[&str] = &["--no-pager", "-c", "core.quotepath=false", "-c", "color.ui=never", "-c", "core.pager=cat"];
+
+fn cut(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&bytes[..bytes.len().min(GIT_OUTPUT_MAX)]).to_string()
+}
+
+/// Which kind a plugin's git command is (the app asks first for changes).
+#[tauri::command]
+pub async fn git_command_kind(args: Vec<String>) -> Result<GitKind, String> {
+    check_git_args(&args)
+}
+
+/// Run a plugin's git command in a folder on this computer.
+#[tauri::command]
+pub async fn run_git(cwd: String, args: Vec<String>, timeout_secs: Option<u64>) -> Result<GitOutput, String> {
+    let kind = check_git_args(&args)?;
+    let dir = PathBuf::from(&cwd);
+    if !dir.is_dir() {
+        return Err(format!("The folder {} is not there", cwd));
+    }
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(GIT_PRELUDE).args(&args).current_dir(&dir).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).kill_on_drop(true);
+    if kind == GitKind::Read {
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let limit = std::time::Duration::from_secs(timeout_secs.unwrap_or(if kind == GitKind::Read { 60 } else { 600 }).clamp(1, 1800));
+    let out = match tokio::time::timeout(limit, cmd.output()).await {
+        Err(_) => return Err(format!("git {} did not finish within {} seconds", args[0], limit.as_secs())),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return Err("Git is not installed on this computer (git-scm.com)".into()),
+        Ok(Err(e)) => return Err(format!("Could not run git: {}", e)),
+        Ok(Ok(o)) => o,
+    };
+    let clean = |s: String| if args[0] == "remote" { hide_credentials(&s) } else { s };
+    Ok(GitOutput { code: out.status.code().unwrap_or(-1), stdout: clean(cut(&out.stdout)), stderr: hide_credentials(&cut(&out.stderr)), kind })
+}
+
+/// `s` as one word for the server's shell.
+fn sh_word(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Run a plugin's git command in a folder on an SSH server.
+#[tauri::command]
+pub async fn run_git_remote(
+    state: tauri::State<'_, crate::AppState>,
+    credentials: crate::commands::ssh::SshCredentials,
+    cwd: String,
+    args: Vec<String>,
+) -> Result<GitOutput, String> {
+    let kind = check_git_args(&args)?;
+    let words: Vec<String> = GIT_PRELUDE.iter().map(|s| s.to_string()).chain(args.iter().cloned()).map(|a| sh_word(&a)).collect();
+    let optional = if kind == GitKind::Read { "GIT_OPTIONAL_LOCKS=0 " } else { "" };
+    let command = format!("cd -- {} && GIT_TERMINAL_PROMPT=0 {}git {}", sh_word(&cwd), optional, words.join(" "));
+    let (_, out) = crate::commands::ssh::run_on_session(&state, &credentials, command).await?;
+    if out.exit_status == 127 && out.stderr.contains("git") {
+        return Err("Git is not installed on the server".into());
+    }
+    let clean = |s: String| if args[0] == "remote" { hide_credentials(&s) } else { s };
+    Ok(GitOutput { code: out.exit_status, stdout: clean(out.stdout), stderr: hide_credentials(&out.stderr), kind })
+}
+
+/// The folder at or above `path` (on this computer) that holds `name`, e.g. ".git".
+#[tauri::command]
+pub async fn find_upward(path: String, name: String) -> Result<Option<String>, String> {
+    if name.is_empty() || name.contains(['/', '\\']) || name == ".." {
+        return Err("Not a name".into());
+    }
+    Ok(Path::new(&path).ancestors().find(|d| d.join(&name).exists()).map(|d| d.to_string_lossy().to_string()))
+}
+
+#[cfg(test)]
+mod plugin_git_tests {
+    use super::*;
+
+    fn kind(args: &[&str]) -> Result<GitKind, String> {
+        check_git_args(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn reading_runs_changing_is_asked_and_the_rest_is_refused() {
+        assert_eq!(kind(&["log", "-n", "50", "--format=%H%x00%s"]), Ok(GitKind::Read));
+        assert_eq!(kind(&["show", "abc123:src/main.rs"]), Ok(GitKind::Read));
+        assert_eq!(kind(&["branch", "-a", "-v"]), Ok(GitKind::Read));
+        assert_eq!(kind(&["branch", "-D", "old"]), Ok(GitKind::Change));
+        assert_eq!(kind(&["branch", "new-feature"]), Ok(GitKind::Change));
+        assert_eq!(kind(&["remote", "-v"]), Ok(GitKind::Read));
+        assert_eq!(kind(&["remote", "add", "x", "url"]).unwrap_err(), "git remote is not one of the commands plugins may run");
+        assert_eq!(kind(&["stash", "list"]), Ok(GitKind::Read));
+        assert_eq!(kind(&["stash", "pop"]), Ok(GitKind::Change));
+        assert_eq!(kind(&["pull", "--ff-only"]), Ok(GitKind::Change));
+        assert_eq!(kind(&["commit", "-m", "Fix"]), Ok(GitKind::Change));
+        for bad in [
+            vec!["log", "--output=/tmp/x"],
+            vec!["diff", "--no-index", "/etc/passwd", "/dev/null"],
+            vec!["-c", "core.sshCommand=evil", "fetch"],
+            vec!["fetch", "--upload-pack=evil"],
+            vec!["log", "-C/etc"],
+            vec!["commit", "-F", "/etc/passwd"],
+            vec!["config", "--get", "user.email"],
+            vec!["clean", "-fdx"],
+            vec!["reset", "--hard"],
+            vec!["submodule", "foreach", "evil"],
+        ] {
+            assert!(kind(&bad).is_err(), "{:?} should be refused", bad);
+        }
+        assert!(kind(&[]).is_err());
+    }
+
+    #[test]
+    fn tokens_in_remote_addresses_are_hidden() {
+        assert_eq!(
+            hide_credentials("origin\thttps://abhi:ghp_SECRET@github.com/a/b.git (fetch)\nup\tgit@github.com:a/b.git (push)"),
+            "origin\thttps://github.com/a/b.git (fetch)\nup\tgit@github.com:a/b.git (push)"
+        );
+    }
+
+    #[tokio::test]
+    async fn git_runs_in_a_repository() {
+        let dir = std::env::temp_dir().join(format!("fp-git-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |a: &[&str]| std::process::Command::new("git").args(a).current_dir(&dir).output().unwrap();
+        if git(&["init", "-q"]).status.code() != Some(0) {
+            return; // no git here
+        }
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "First"]);
+        let out = run_git(dir.to_string_lossy().to_string(), vec!["log".into(), "--format=%s".into()], None).await.unwrap();
+        assert_eq!((out.code, out.stdout.trim(), out.kind), (0, "First", GitKind::Read));
+        let found = find_upward(dir.join("sub/deeper").to_string_lossy().to_string(), ".git".into()).await.unwrap();
+        assert_eq!(found.map(PathBuf::from), Some(dir.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

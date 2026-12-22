@@ -30,7 +30,11 @@ interface SavedTab {
   sshMacroId?: string;
   pluginId?: string;
   pluginPanelId?: string;
+  /** A plugin tab for a folder on this computer (one on a server needs its connection: not kept). */
+  pluginPanelContext?: FileSystemTabContext;
 }
+
+type FileSystemTabContext = { folder: { root: string; path: string; connectionId: null; pane: 'local' | 'remote' } | null; state: unknown };
 
 interface SavedSession {
   tabs: SavedTab[];
@@ -71,6 +75,7 @@ function snapshot(): SavedSession {
       sshMacroId: t.sshMacroId,
       pluginId: t.pluginId,
       pluginPanelId: t.pluginPanelId,
+      pluginPanelContext: t.pluginPanelContext && !t.pluginPanelContext.folder?.connectionId ? (t.pluginPanelContext as FileSystemTabContext) : undefined,
     };
   });
   return { tabs, active: Math.max(0, fs.tabs.findIndex((t) => t.id === fs.activeTabId)) };
@@ -198,7 +203,7 @@ async function restoreOnce(): Promise<void> {
       fs().addPluginDetailsTab(t.pluginId, t.title);
       tabIds.push(fs().activeTabId);
     } else if (t.type === 'plugin-panel' && t.pluginId && t.pluginPanelId) {
-      fs().addPluginPanelTab(t.pluginId, t.pluginPanelId, t.title);
+      fs().addPluginPanelTab(t.pluginId, t.pluginPanelId, t.title, t.pluginPanelContext);
       tabIds.push(fs().activeTabId);
     } else {
       tabIds.push(null);

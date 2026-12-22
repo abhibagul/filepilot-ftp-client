@@ -6,7 +6,7 @@
 
 // ── Permissions ───────────────────────────────────────────────────────────
 
-export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh', 'uploads', 'programs', 'proxy'] as const;
+export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh', 'uploads', 'programs', 'proxy', 'git'] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 /** In plain words, as shown before installing. */
@@ -20,6 +20,11 @@ export const PERMISSION_TEXT: Record<Permission, { title: string; detail: string
     title: 'Open programs on this computer',
     detail:
       'Only programs you allow, each the first time it opens one. It learns the address and user name of the connection you run it on; FilePilot hands passwords and keys to the program itself, in files deleted soon after.',
+  },
+  git: {
+    title: 'Read the Git history of folders you open',
+    detail:
+      'It runs git in Git folders you open or give it, on this computer and on SSH servers: history and changes freely; anything that changes a repository (pull, commit, checkout, push) only after you confirm the exact command.',
   },
   proxy: {
     title: 'Send your connections through a proxy',
@@ -108,6 +113,20 @@ export interface PluginCommand {
   otherPane?: boolean;
 }
 
+/**
+ * A bar above the file list in folders that hold `has` (e.g. ".git"), or
+ * are inside one. FilePilot looks for it itself: the plugin learns only of
+ * those folders.
+ */
+export interface PluginFolderView {
+  id: string;
+  title: string;
+  /** The name a folder (or one above it) holds, e.g. ".git". */
+  has: string;
+  /** Only on these places: "local", "sftp" (default: both). */
+  on?: string[];
+}
+
 export interface PluginPreview {
   id: string;
   title?: string;
@@ -119,6 +138,7 @@ export interface Contributions {
   steps?: PluginStep[];
   commands?: PluginCommand[];
   previews?: PluginPreview[];
+  folderViews?: PluginFolderView[];
 }
 
 export interface ContributingManifest {
@@ -126,7 +146,7 @@ export interface ContributingManifest {
   name: string;
   permissions?: string[];
   protocol?: { scheme: string; name?: string };
-  panels?: { id: string; title: string }[];
+  panels?: { id: string; title: string; folderView?: string }[];
   contributes?: Contributions;
 }
 
@@ -171,6 +191,11 @@ export function checkContributions(m: ContributingManifest): string[] {
   for (const p of c.previews ?? []) {
     if (!Array.isArray(p.extensions) || p.extensions.length === 0) out.push(`The preview “${p.id}” lists no file extensions`);
   }
+  for (const v of Array.isArray(c.folderViews) ? c.folderViews : []) {
+    if (!v || typeof v.id !== 'string' || !ID.test(v.id)) out.push('A folder view has no valid id (letters, digits, . _ -)');
+    if (!v?.title) out.push(`The folder view “${v?.id}” has no title`);
+    if (typeof v?.has !== 'string' || !/^[^/\\]{1,64}$/.test(v.has) || v.has === '..') out.push(`The folder view “${v?.id}” needs "has": a name such as ".git"`);
+  }
   if (c.previews?.length && !perms.includes('files:read')) out.push('Previews read the file shown: add the "files:read" permission');
   return out;
 }
@@ -191,6 +216,7 @@ export function contributionAbilities(m: ContributingManifest): string[] {
     );
   }
   for (const p of c.previews ?? []) out.push(`Show previews of ${p.extensions.map((e) => `.${e}`).join(', ')} files`);
+  for (const v of c.folderViews ?? []) out.push(`Add “${v.title}” above the file list in folders with ${v.has}`);
   return out;
 }
 

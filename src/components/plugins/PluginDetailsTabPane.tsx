@@ -68,6 +68,7 @@ const MAY: Record<Permission, string> = {
   uploads: 'Know what you change on servers',
   programs: 'Open programs you allow',
   proxy: 'Route your connections',
+  git: 'Read Git history',
 };
 
 const btn =

@@ -38,7 +38,7 @@ import { ActivityButton } from './sidebar/ActivityButton';
 import { WorkflowsPanel, newWorkflow } from '../workflows/WorkflowsPanel';
 import { useWorkflowStore } from '../../stores/workflowStore';
 import { PluginsView, PluginsViewActions } from '../plugins/PluginsView';
-import { PluginPanelView } from '../plugins/PluginPanelView';
+import { SidebarPluginPanel } from '../plugins/FolderViews';
 import { PanelIcon, safeIcon } from '../plugins/PluginParts';
 import { usePluginCatalogStore, updatable } from '../../stores/pluginCatalogStore';
 import { ExternalLink } from 'lucide-react';
@@ -442,7 +442,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
             )}
             {section === 'workflows' && <WorkflowsPanel />}
             {(section === 'plugins' || (section.startsWith('panel:') && !panelOpen)) && <PluginsView />}
-            {panelOpen && <PluginPanelView key={section} pluginId={panelOpen.pluginId} panelId={panelOpen.id} />}
+            {panelOpen && <SidebarPluginPanel key={section} pluginId={panelOpen.pluginId} panelId={panelOpen.id} />}
           </div>
         </aside>
       )}

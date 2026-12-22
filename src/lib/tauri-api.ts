@@ -831,3 +831,31 @@ export async function stopBackgroundProgram(key: string): Promise<boolean> {
 export async function pluginDataFolder(pluginId: string): Promise<string> {
   return invoke('plugin_data_folder', { pluginId });
 }
+
+// ── Git for plugins ("git" permission) ─────────────────────────────────────
+
+export interface GitOutput {
+  code: number;
+  stdout: string;
+  stderr: string;
+  /** "read" (history, status) or "change" (asked first). */
+  kind: 'read' | 'change';
+}
+
+/** Whether a plugin's git command reads or changes (refused when not allowed). */
+export async function gitCommandKind(args: string[]): Promise<'read' | 'change'> {
+  return invoke('git_command_kind', { args });
+}
+
+export async function runGit(cwd: string, args: string[], timeoutSecs?: number): Promise<GitOutput> {
+  return invoke('run_git', { cwd, args, timeoutSecs: timeoutSecs ?? null });
+}
+
+export async function runGitRemote(credentials: unknown, cwd: string, args: string[]): Promise<GitOutput> {
+  return invoke('run_git_remote', { credentials, cwd, args });
+}
+
+/** The folder at or above `path` on this computer that holds `name` (e.g. ".git"). */
+export async function findUpward(path: string, name: string): Promise<string | null> {
+  return invoke('find_upward', { path, name });
+}

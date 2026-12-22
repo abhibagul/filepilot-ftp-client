@@ -12,6 +12,7 @@ import {
   Inbox, Hash, CloudOff, Plug, Unplug, Megaphone, Palette, Layers, ListChecks, Settings2, ShieldAlert, Key,
   LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban, Scaling, Ruler, Shrink, FileImage,
   AppWindow, GitCompareArrows, FileDiff, FolderOpen, Columns2, FolderGit2, ScreenShare, Waypoints, Globe2, Fingerprint, EyeOff as Hidden,
+  GitCommitHorizontal, GitPullRequest, GitMerge, GitFork, History, CloudUpload,
   type LucideIcon,
 } from 'lucide-react';
 import { type PluginManifest } from '../../stores/pluginStore';
@@ -26,6 +27,7 @@ const PERMISSION_ICON: Record<Permission, typeof Globe> = {
   uploads: Upload,
   programs: AppWindow,
   proxy: Waypoints,
+  git: GitBranch,
 };
 
 /** Icons plugins may name (manifest "icon", panels, steps). Others show a default icon. */
@@ -44,6 +46,8 @@ const PANEL_ICONS: Record<string, LucideIcon> = {
   AppWindow, GitCompareArrows, FileDiff, FolderOpen, Columns2, FolderGit2, ScreenShare, SquareTerminal,
   // For routes (Tor).
   Waypoints, Globe2, Fingerprint, Hidden,
+  // For Git.
+  GitCommitHorizontal, GitPullRequest, GitMerge, GitFork, History, CloudUpload,
 };
 export const PANEL_ICON_NAMES = Object.keys(PANEL_ICONS);
 

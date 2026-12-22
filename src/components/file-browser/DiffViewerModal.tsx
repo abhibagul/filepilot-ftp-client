@@ -16,7 +16,7 @@ interface DiffViewerModalProps {
   localConnectionId?: string;
 }
 
-function getEditorLanguage(fileName: string): string {
+export function getEditorLanguage(fileName: string): string {
   const ext = fileName.split('.').pop()?.toLowerCase() || '';
   switch (ext) {
     case 'js':

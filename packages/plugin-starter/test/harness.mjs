@@ -48,6 +48,8 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  *   connections?: Array<{ id: string, name: string, protocol?: string }>,
  *   proxies?: number[],
  *   programOutput?: (name: string, program: string, args: string[]) => string[],
+ *   git?: (args: string[], cwd: string, server: string | null) => { code?: number, stdout?: string, stderr?: string } | string,
+ *   confirmGit?: boolean,
  * }} [options]
  *
  * `programs`: the programs "on this computer" (full paths) that
@@ -56,18 +58,20 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  * `connections`: the saved connections (FilePilotAPI.connections());
  * `proxies`: ports where a SOCKS5 proxy answers (probeProxy);
  * `programOutput`: the lines a background program writes (programStatus).
+ * `git`: what git answers (ctx.git), e.g. by its first argument;
+ * `confirmGit: false`: the person declines git commands that change things.
  */
-export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {}, programs = [], platform = 'windows', launch, allowPrograms = true, connections = [], proxies = [], programOutput } = {}) {
+export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {}, programs = [], platform = 'windows', launch, allowPrograms = true, connections = [], proxies = [], programOutput, git, confirmGit = true } = {}) {
   // `dir`: another plugin folder (a URL or a path), e.g. a test fixture.
   const base = dir ? (dir instanceof URL ? dir : pathToFileURL(String(dir))) : root;
   const folder = base.href.endsWith('/') ? base : new URL(`${base.href}/`);
   const manifest = JSON.parse(await readFile(new URL('manifest.json', folder), 'utf8'));
   const code = await readFile(new URL(manifest.entry || 'index.js', folder), 'utf8');
   const permissions = new Set(manifest.permissions || []);
-  const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), settings: new Map(), protocol: null, check: null, onUpload: null };
+  const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), folderViews: new Map(), settings: new Map(), protocol: null, check: null, onUpload: null };
   // Settings listed in manifest.json come first; the code may add more.
   for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
-  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {} };
+  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {}, git: [], diffs: [], tabs: [] };
   const store = new Map(Object.entries(files).map(([p, d]) => [norm(p), typeof d === 'string' ? new TextEncoder().encode(d) : d]));
   const need = (p, what) => {
     if (!permissions.has(p)) throw new Error(`${manifest.name} has no permission to ${what} (it needs "${p}" in manifest.json)`);
@@ -84,6 +88,10 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     registerStep: (id, fn) => registered.steps.set(id, fn),
     registerCommand: (id, fn) => registered.commands.set(id, fn),
     registerPreview: (id, fn) => registered.previews.set(id, fn),
+    registerFolderView: (id, view) => {
+      if (!view || typeof view.render !== 'function') throw new Error('registerFolderView needs render(ctx)');
+      registered.folderViews.set(id, view);
+    },
     registerPanel: (id, options) => registered.panels.set(id, options),
     registerProtocol: (scheme, handler) => (registered.protocol = { scheme, handler }),
     registerSetting: (key, options) => registered.settings.set(key, options),
@@ -199,6 +207,7 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     ['contributes.steps', c.steps, registered.steps],
     ['contributes.commands', c.commands, registered.commands],
     ['contributes.previews', c.previews, registered.previews],
+    ['contributes.folderViews', c.folderViews, registered.folderViews],
     ['panels', manifest.panels, registered.panels],
   ];
   for (const [kind, list, map] of lists) {
@@ -351,6 +360,35 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
         const r = launch ? await launch(found, words, options) : {};
         return { code: 0, stdout: '', stderr: '', ...r };
       },
+      git: async (args = [], options = {}) => {
+        notStopped();
+        need('git', 'run git');
+        const list = Array.isArray(args) ? args.map(String) : [];
+        const sub = list[0] || '';
+        const forbidden = ['-c', '-C', '--output', '--no-index', '--upload-pack', '--exec-path', '--git-dir', '--work-tree', '-F', '--file'];
+        if (list.some((a) => forbidden.some((f) => a === f || a.startsWith(`${f}=`)))) throw new Error(`git ${sub} is not allowed for plugins`);
+        const change = ['fetch', 'pull', 'checkout', 'switch', 'commit', 'add', 'push', 'merge', 'restore'].includes(sub);
+        const known = change || ['log', 'show', 'diff', 'status', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'cat-file', 'for-each-ref', 'merge-base', 'name-rev', 'show-ref', 'branch', 'tag', 'remote', 'stash', 'symbolic-ref', 'reflog', 'grep'].includes(sub);
+        if (!known) throw new Error(`git ${sub} is not one of the commands plugins may run`);
+        const cwd = options.cwd || (run.folder && run.folder.root) || (places[0] && (places[0].kind === 'folder' ? places[0].path : parentOf(places[0].path)));
+        if (!cwd || !places.some((p) => within(p.kind === 'folder' ? p.path : parentOf(p.path), cwd) || within(cwd, p.path))) {
+          throw new Error(`${manifest.name} may only run git in folders it was given`);
+        }
+        if (change && !confirmGit) throw new Error('You did not allow that git command');
+        const server = (run.folder && run.folder.server) || run.server || null;
+        record.git.push({ args: list, cwd, server, confirmed: change });
+        const r = git ? await git(list, cwd, server) : '';
+        const o = typeof r === 'string' ? { stdout: r } : r || {};
+        return { code: o.code ?? 0, stdout: o.stdout ?? '', stderr: o.stderr ?? '', kind: change ? 'change' : 'read' };
+      },
+      showDiff: async (diff = {}) => {
+        record.diffs.push(JSON.parse(JSON.stringify(diff)));
+      },
+      openTab: async (panelId, options = {}) => {
+        if (!(manifest.panels || []).some((p) => p.id === panelId)) throw new Error(`${manifest.name} has no panel “${panelId}” (manifest "panels")`);
+        const folder = options.folder ? { root: String(options.folder), path: String(options.folder), pane: run.folder ? run.folder.pane : 'local', server: run.folder ? run.folder.server : run.server || null, connection: null } : run.folder || null;
+        record.tabs.push({ panelId, title: options.title, state: options.state === undefined ? null : JSON.parse(JSON.stringify(options.state)), folder });
+      },
       ssh: async (command) => {
         notStopped();
         need('ssh', 'run SSH commands');
@@ -362,6 +400,13 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     return { ctx, log, progress, asked };
   };
 
+  /** The ctx of a folder view, or of a panel shown for a folder or in a tab. */
+  const folderCtx = (place = {}) => {
+    const f = place.folder || null;
+    const folder = f ? { root: f.root, path: f.path || f.root, pane: f.server ? 'remote' : 'local', server: f.server || null, connection: f.server ? { id: `profile-${f.server}`, name: f.server, production: !!f.production } : null } : null;
+    const places = folder ? [{ path: folder.root, kind: 'folder' }] : [];
+    return context(places, { folder, state: place.state === undefined ? null : place.state }, folder?.server || null, { folder, server: folder?.server || null }).ctx;
+  };
   const message = (r) => (r === undefined || r === null ? undefined : typeof r === 'string' ? r : (r.message ?? r.title));
   /** What FilePilot keeps of a result (a plain copy: the plugin's objects come from its sandbox). */
   const outcome = (r) => (r === undefined || r === null ? undefined : typeof r === 'string' ? { message: r } : JSON.parse(JSON.stringify(r)));
@@ -509,12 +554,16 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     /** Fill in a setting, as the user does on the plugin's page. */
     setSetting: (key, value) => void (record.settings[key] = String(value)),
 
-    /** The HTML a panel shows now. */
-    async renderPanel(id) {
+    /**
+     * The HTML a panel shows now. `place`: { folder, state } for a panel
+     * that follows a folder view or a tab opened with ctx.openTab; folder:
+     * { root, path?, server? } (server: null for this computer).
+     */
+    async renderPanel(id, place) {
       const panel = registered.panels.get(id);
       if (!panel) throw new Error(`No panel ${id}`);
       if (typeof panel.render !== 'function') throw new Error(`The panel ${id} has no render()`);
-      const html = await panel.render();
+      const html = await panel.render(place === undefined ? undefined : folderCtx(place));
       if (typeof html !== 'string') throw new Error('render() must return an HTML string');
       return html;
     },
@@ -523,12 +572,30 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
      * Click a button with data-action="<action>" in a panel, with the
      * panel's inputs by name. { redraw, html }: the panel as drawn after.
      */
-    async panelAction(id, action, values = {}) {
+    async panelAction(id, action, values = {}, place) {
       const panel = registered.panels.get(id);
       if (!panel) throw new Error(`No panel ${id}`);
-      const r = typeof panel.onAction === 'function' ? await panel.onAction(action, values) : false;
+      const r = typeof panel.onAction === 'function' ? await panel.onAction(action, values, place === undefined ? undefined : folderCtx(place)) : false;
       const redraw = typeof panel.onAction === 'function' && r !== false;
-      return { redraw, html: redraw ? await this.renderPanel(id) : undefined };
+      return { redraw, html: redraw ? await this.renderPanel(id, place) : undefined };
+    },
+
+    /** The bar a folder view shows above the file list for `folder` ({ root, path?, server? }). */
+    async renderFolderView(id, folder) {
+      const view = registered.folderViews.get(id);
+      if (!view) throw new Error(`No folder view ${id}`);
+      const html = await view.render(folderCtx({ folder }));
+      if (typeof html !== 'string') throw new Error('A folder view must return an HTML string');
+      return html;
+    },
+
+    /** Click a button of a folder view's bar. { redraw, html }. */
+    async folderViewAction(id, action, values = {}, folder) {
+      const view = registered.folderViews.get(id);
+      if (!view) throw new Error(`No folder view ${id}`);
+      const r = typeof view.onAction === 'function' ? await view.onAction(action, values, folderCtx({ folder })) : false;
+      const redraw = typeof view.onAction === 'function' && r !== false;
+      return { redraw, html: redraw ? await this.renderFolderView(id, folder) : undefined };
     },
 
     /**

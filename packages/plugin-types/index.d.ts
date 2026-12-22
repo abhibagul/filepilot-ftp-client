@@ -60,6 +60,25 @@ interface PluginContext {
   launch(program: string, args?: LaunchArg[], options?: LaunchOptions): Promise<LaunchResult | null>;
   /** "windows", "mac" or "linux". */
   platform: 'windows' | 'mac' | 'linux';
+  /**
+   * Run git (needs "git") in the folder: by default the run's folder (a
+   * repository's top) or the folder of what it was given; `cwd` another
+   * folder inside them. On a server it runs over SSH. Reading (log, show,
+   * diff, status, blame, branch…) runs at once; changing (pull, fetch,
+   * commit, checkout, push, add, merge, stash) is shown to the person, who
+   * confirms each time. Options that point git at other files or programs
+   * are refused. Resolves even when git fails: look at `code`.
+   */
+  git(args: string[], options?: { cwd?: string; pane?: 'this' | 'other' }): Promise<{ code: number; stdout: string; stderr: string; kind: 'read' | 'change' }>;
+  /** Show two texts side by side in FilePilot's compare view (e.g. a file before and after a commit). */
+  showDiff(diff: { title?: string; fileName?: string; left: { title: string; text: string }; right: { title: string; text: string } }): Promise<void>;
+  /**
+   * Open one of your panels (manifest "panels") in a tab, for this folder
+   * (or `folder`, a repository's top above what you were given), with a
+   * state of yours its render(ctx) gets as ctx.state. The same panel,
+   * folder and state: the tab that is open already.
+   */
+  openTab(panelId: string, options?: { title?: string; state?: unknown; folder?: string }): Promise<void>;
   /** Run a shell command on the server you were given (needs "ssh"; the user allows it once per server). */
   ssh(command: string): Promise<string>;
   /**
@@ -301,9 +320,39 @@ interface PanelOptions {
    * icons (<i data-icon="Cloud"></i>). Buttons with data-action="…" call
    * onAction; data-confirm="Clear everything?" asks first.
    */
-  render(): Promise<string> | string;
-  /** A button was clicked; `values` has the panel's inputs by name. Return false to keep the panel as it is (it is drawn again otherwise). */
-  onAction?(action: string, values: Record<string, string | boolean>): unknown;
+  render(ctx?: FolderContext): Promise<string> | string;
+  /**
+   * A button was clicked; `values` has the panel's inputs by name. Return
+   * false to keep the panel as it is (it is drawn again otherwise). `ctx`:
+   * for a panel that follows a folder view (manifest panel "folderView"),
+   * or one opened in a tab with ctx.openTab.
+   */
+  onAction?(action: string, values: Record<string, string | boolean>, ctx?: FolderContext): unknown;
+}
+
+/**
+ * What a folder view, a panel following one, or a tab opened with
+ * ctx.openTab gets: the folder, and what it may do there.
+ */
+interface FolderContext extends PluginContext {
+  /** The folder: `root` holds the name the view looks for (a repository's top), `path` is the one open in the pane. null: none (a panel while no such folder is open). */
+  folder: {
+    root: string;
+    path: string;
+    pane: 'local' | 'remote';
+    /** The server's name, or null for this computer. */
+    server: string | null;
+    connection: { id: string | null; name: string; production: boolean } | null;
+  } | null;
+  /** A tab's state, as given to ctx.openTab (e.g. the commit it shows); null otherwise. */
+  state: any;
+}
+
+/** A bar above the file list (FilePilotAPI.registerFolderView). */
+interface FolderViewOptions {
+  /** One compact row of HTML, like a panel's (buttons with data-action, icons, badges). */
+  render(ctx: FolderContext): Promise<string> | string;
+  onAction?(action: string, values: Record<string, string | boolean>, ctx: FolderContext): unknown;
 }
 
 interface SettingOptions {
@@ -401,6 +450,12 @@ declare const FilePilotAPI: {
   onChange(handler: (files: ChangedFile[]) => Promise<Outcome> | Outcome): void;
   /** A file preview listed in "contributes.previews": return HTML (no scripts). */
   registerPreview(id: string, render: (file: PreviewFile) => Promise<string> | string): void;
+  /**
+   * A bar above the file list (manifest "contributes.folderViews") in the
+   * folders it names, e.g. those with .git, and the folders inside them.
+   * FilePilot finds them itself: the plugin hears only of those.
+   */
+  registerFolderView(id: string, view: FolderViewOptions): void;
   /** A connection type (manifest "protocol"). */
   registerProtocol(scheme: string, handler: ProtocolHandler): void;
   /** A panel (manifest "panels"). */

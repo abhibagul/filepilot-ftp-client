@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState, useEffect, useRef } from 'react';
+import { FolderViewWatcher, TextDiffHost } from '../plugins/FolderViews';
 import { settle } from '../../lib/motion';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { installServerLinks, OPEN_URL_EVENT } from '../../lib/serverLinks';
@@ -433,6 +434,8 @@ export function AppShell() {
 
         {/* Status bar */}
         <StatusBar />
+        <FolderViewWatcher />
+        <TextDiffHost />
       </main>
 
       {/* Connection modal */}

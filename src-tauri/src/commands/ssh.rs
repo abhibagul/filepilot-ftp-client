@@ -116,7 +116,7 @@ pub(crate) async fn get_or_create_ssh_session(
 
 /// Run `command` on the kept connection for `credentials`; a connection that
 /// went away (network, server restart) is replaced once.
-async fn run_on_session(
+pub(crate) async fn run_on_session(
     state: &AppState,
     credentials: &SshCredentials,
     command: String,

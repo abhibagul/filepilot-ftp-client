@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { FolderBars } from '../plugins/FolderViews';
 import { createPortal } from 'react-dom';
 import { formatBytes } from '../../lib/formatters';
 import { useBookmarkStore } from '../../stores/bookmarkStore';
@@ -464,6 +465,9 @@ export function FileBrowser({
       })()}
 
       <PaneConnectionBanner connectionId={currentConnId} />
+
+      {/* Plugins' bars for this folder (e.g. Git: branch, last commit, History) */}
+      <FolderBars pane={icon} />
 
       {/* File list & Preview sidebar */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">

@@ -17,6 +17,7 @@ import {
   Upload,
   AppWindow,
   Waypoints,
+  GitBranch,
   Workflow,
   type LucideIcon,
 } from 'lucide-react';
@@ -236,7 +237,7 @@ export function FeatureGroups({
   );
 }
 
-const PERMISSION_ICON: Record<Permission, LucideIcon> = { network: Globe, 'files:read': FileText, 'files:write': FileOutput, ssh: SquareTerminal, uploads: Upload, programs: AppWindow, proxy: Waypoints };
+const PERMISSION_ICON: Record<Permission, LucideIcon> = { network: Globe, 'files:read': FileText, 'files:write': FileOutput, ssh: SquareTerminal, uploads: Upload, programs: AppWindow, proxy: Waypoints, git: GitBranch };
 const PERMISSION_MORE: Record<Permission, string> = {
   network: 'Internet addresses only, never this computer or your local network.',
   'files:read': 'Only the files you run it on, or that a workflow step gives it.',
@@ -244,6 +245,7 @@ const PERMISSION_MORE: Record<Permission, string> = {
   ssh: 'Only on the server it is given; FilePilot asks you once per server.',
   uploads: 'Paths, server and web addresses of what you upload, delete or rename on servers, after the change; never the files themselves.',
   programs: 'Only programs you allow, one by one. Passwords and keys go to the program in files deleted soon after, never to the plugin.',
+  git: 'In Git folders only. Reading runs freely; pull, commit, checkout or push only after you confirm the exact command each time.',
   proxy: 'Only the connections you choose (or all). They are marked with its name; while it is not running they do not connect at all, rather than without it.',
 };
 
@@ -258,6 +260,7 @@ export function PermissionList({ permissions, bare = false }: { permissions: str
     ...(perms.includes('ssh') ? [] : ['Run commands on your servers']),
     ...(perms.includes('programs') ? [] : ['Open programs on this computer']),
     ...(perms.includes('proxy') ? [] : ['Change how your connections reach servers']),
+    ...(perms.includes('git') ? [] : ['Run git in your repositories']),
   ];
   if (bare) {
     return (

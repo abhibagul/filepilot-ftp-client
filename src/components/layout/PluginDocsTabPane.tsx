@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow, Waypoints } from 'lucide-react';
+import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow, Waypoints, GitBranch } from 'lucide-react';
 import { PERMISSIONS, PERMISSION_TEXT } from '../../lib/pluginContributions';
 import { PLUGIN_TYPES, starterFiles } from '../../lib/pluginStarter';
 import { PANEL_ICON_NAMES } from '../plugins/PluginParts';
@@ -30,6 +30,7 @@ const PARTS = [
       { id: 'web', label: 'Calling the internet', icon: Globe },
       { id: 'programs', label: 'Opening programs', icon: AppWindow },
       { id: 'routes', label: 'Routing connections', icon: Waypoints },
+      { id: 'folders', label: 'Folder views and Git', icon: GitBranch },
       { id: 'settings', label: 'Settings', icon: KeyRound },
       { id: 'debug', label: 'Testing and debugging', icon: Bug },
       { id: 'publish', label: 'Publishing', icon: Send },
@@ -556,6 +557,31 @@ await FilePilotAPI.setRoute({ label: 'Tor', host: '127.0.0.1', port: 9350, usern
 const st = await FilePilotAPI.programStatus('tor');   // { running, lines: ['… Bootstrapped 100% (done): Done'] }
 const r = await FilePilotAPI.http('https://check.torproject.org/api/ip', { viaRoute: true });
 JSON.parse(r.body);                                      // { IsTor: true, IP: '185.…' }`}</Code>
+          </Section>
+
+          <Section id="folders" title="Folder views and Git">
+            <P>
+              A folder view is a bar above the file list in the folders your manifest names:{' '}
+              <code className={c}>{'"folderViews": [{ "id": "bar", "title": "Git", "has": ".git" }]'}</code> shows it in every folder that
+              holds <code className={c}>.git</code> and in the folders inside it, on this computer and on SFTP servers. FilePilot finds those
+              folders itself, so the plugin hears only of them. Draw it with{' '}
+              <code className={c}>{'FilePilotAPI.registerFolderView(id, { render(ctx), onAction(action, values, ctx) })'}</code>: one compact
+              row, like a panel's HTML. <code className={c}>ctx.folder</code> is <code className={c}>{'{ root, path, pane, server, connection }'}</code>.
+            </P>
+            <P>
+              A panel with <code className={c}>{'"folderView": "bar"'}</code> in the manifest follows that folder: its render(ctx) gets the folder
+              of the pane in front (or <code className={c}>ctx.folder</code> null). <code className={c}>{"ctx.openTab('history', { title, state })"}</code>{' '}
+              opens a panel in a full-width tab for the folder, with a state of yours (<code className={c}>ctx.state</code>, e.g. the commit it shows).{' '}
+              <code className={c}>{'ctx.showDiff({ title, fileName, left: { title, text }, right: { title, text } })'}</code> shows two texts in
+              FilePilot's compare view.
+            </P>
+            <P>
+              With the <code className={c}>git</code> permission, <code className={c}>{"ctx.git(['log', '-n', '50', '--format=%H%x1f%s'])"}</code> runs
+              git in the folder (over SSH on a server) and gives <code className={c}>{'{ code, stdout, stderr }'}</code>. Reading (log, show, diff,
+              status, blame, branch…) runs at once; pull, fetch, commit, checkout, push, add, merge and stash are shown to the person, who
+              confirms each one. Options that point git at other files or programs (<code className={c}>-c</code>, <code className={c}>--output</code>,{' '}
+              <code className={c}>--no-index</code>…) are refused, and tokens in remote addresses are left out of what git prints.
+            </P>
           </Section>
 
           <Section id="settings" title="Settings">

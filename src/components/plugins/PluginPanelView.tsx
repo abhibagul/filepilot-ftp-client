@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import DOMPurify from 'dompurify';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
-import { usePluginStore, renderPluginPanel, sendPluginPanelAction } from '../../stores/pluginStore';
+import { usePluginStore, renderPluginPanel, sendPluginPanelAction, type PanelPlace } from '../../stores/pluginStore';
 import { useModalStore } from '../../stores/modalStore';
 import { PANEL_KIT_CSS } from './panelKit';
 import { PanelIcon } from './PluginParts';
@@ -35,9 +35,9 @@ export function collectValues(root: ParentNode): Record<string, string | boolean
 }
 
 /** The plugin's HTML, cleaned, in the app's look. */
-export function panelMarkup(html: string): string {
+export function panelMarkup(html: string, bar = false): string {
   const clean = DOMPurify.sanitize(html, PURIFY_CONFIG) as string;
-  return `<style>${PANEL_KIT_CSS}${APP_MOTION_OFF}</style><div class="fp-root">${clean}</div>`;
+  return `<style>${PANEL_KIT_CSS}${APP_MOTION_OFF}</style><div class="fp-root${bar ? ' fp-bar' : ''}">${clean}</div>`;
 }
 
 /**
@@ -45,7 +45,19 @@ export function panelMarkup(html: string): string {
  * the app's theme, with its buttons, links and icons working. Shown in the
  * sidebar, or in a tab.
  */
-export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panelId: string }) {
+export function PluginPanelView({
+  pluginId,
+  panelId,
+  place,
+  kind = 'panel',
+}: {
+  pluginId: string;
+  panelId: string;
+  /** Shown for a folder (a Git repository), with the plugin's state (a tab). */
+  place?: PanelPlace;
+  /** "folderView": a bar above the file list, drawn compact. */
+  kind?: 'panel' | 'folderView';
+}) {
   const hostRef = useRef<HTMLDivElement>(null);
   const shadowRef = useRef<ShadowRoot | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -57,16 +69,20 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
   // What was typed in filter boxes: kept when the panel is drawn again.
   const filters = useRef<Record<string, string>>({});
 
-  const panel = usePluginStore((s) => s.registeredPanels.find((p) => p.pluginId === pluginId && p.id === panelId));
+  const registeredPanel = usePluginStore((s) => s.registeredPanels.find((p) => p.pluginId === pluginId && p.id === panelId));
+  const view = usePluginStore((s) => (kind === 'folderView' ? s.registeredFolderViews.find((v) => v.pluginId === pluginId && v.id === panelId) : undefined));
+  const panel = kind === 'folderView' ? (view ? { title: view.title } : undefined) : registeredPanel;
   const revision = usePluginStore((s) => s.panelRevisions[`${pluginId}:${panelId}`] || 0);
+  // Drawn again when the folder (or the tab's state) changes.
+  const placeKey = JSON.stringify(place ?? null);
 
   const draw = useCallback(async () => {
     const host = hostRef.current;
     if (!host || !panel) return;
     if (!shadowRef.current) shadowRef.current = host.attachShadow({ mode: 'open' });
     try {
-      const html = await renderPluginPanel(pluginId, panelId);
-      shadowRef.current.innerHTML = panelMarkup(html);
+      const html = await renderPluginPanel(pluginId, panelId, place, kind);
+      shadowRef.current.innerHTML = panelMarkup(html, kind === 'folderView');
       for (const input of Array.from(shadowRef.current.querySelectorAll<HTMLInputElement>('input[data-filter]'))) {
         const group = input.dataset.filter || '';
         const q = filters.current[group];
@@ -83,7 +99,8 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
       setError(err?.message || String(err));
       setStatus('error');
     }
-  }, [panel, pluginId, panelId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- place by its key
+  }, [!!panel, pluginId, panelId, placeKey, kind]);
 
   useEffect(() => {
     void draw();
@@ -139,7 +156,7 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
       const wasDisabled = buttons.map((b) => b.hasAttribute('disabled'));
       buttons.forEach((b) => b.setAttribute('disabled', ''));
       try {
-        const redraw = await sendPluginPanelAction(pluginId, panelId, target.dataset.action!, collectValues(root));
+        const redraw = await sendPluginPanelAction(pluginId, panelId, target.dataset.action!, collectValues(root), place, kind);
         if (redraw) await draw();
         else {
           target.removeAttribute('data-busy');
@@ -161,12 +178,33 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
       host.removeEventListener('change', onChange);
       host.removeEventListener('input', onInput);
     };
-  }, [status, draw, pluginId, panelId, panel?.title]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- place by its key
+  }, [status, draw, pluginId, panelId, panel?.title, placeKey, kind]);
 
+  if (!panel && kind === 'folderView') return null;
   if (!panel) {
     return (
       <div className="flex-1 flex items-center justify-center p-8 text-text-muted text-[12px] text-center">
         This plugin panel is not available. The plugin may be off or failed to load (see Plugins in the sidebar).
+      </div>
+    );
+  }
+
+  if (kind === 'folderView') {
+    // A bar: as tall as its content, no loading line; a problem in one line.
+    return (
+      <div className="shrink-0 border-b border-border">
+        {status === 'error' && (
+          <div role="alert" className="px-3 py-1.5 text-[11px] text-text-secondary flex items-center gap-2">
+            <AlertTriangle size={12} className="shrink-0 text-accent-red" />
+            <span className="truncate">{panel?.title}: {error}</span>
+            <button type="button" onClick={() => { setStatus('loading'); void draw(); }} className="ml-auto shrink-0 text-[11px] font-semibold text-text-primary hover:underline bg-transparent border-none cursor-pointer">
+              Try again
+            </button>
+          </div>
+        )}
+        <div ref={hostRef} aria-busy={busy} data-folder-view={panelId} />
+        {icons.map(({ el, name }, i) => createPortal(<PanelIcon name={name} size={14} fallback={NoIcon} />, el, `${i}-${name}`))}
       </div>
     );
   }
@@ -177,7 +215,7 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
         <div role="alert" className="m-3 p-3 rounded-lg border border-accent-red/30 bg-accent-red/10 text-text-primary text-[12px] flex items-start gap-2">
           <AlertTriangle size={14} className="mt-0.5 shrink-0 text-accent-red" />
           <div className="flex-1 min-w-0">
-            <div className="font-semibold">{panel.title} could not be shown</div>
+            <div className="font-semibold">{panel?.title} could not be shown</div>
             <div className="mt-0.5 break-words text-text-secondary">{error}</div>
           </div>
           <button
@@ -194,7 +232,7 @@ export function PluginPanelView({ pluginId, panelId }: { pluginId: string; panel
       )}
       {status === 'loading' && (
         <div className="flex items-center gap-2 p-4 text-[12px] text-text-muted">
-          <Loader2 size={14} className="animate-spin" /> Loading {panel.title}…
+          <Loader2 size={14} className="animate-spin" /> Loading {panel?.title}…
         </div>
       )}
       <div ref={hostRef} className="flex-1 overflow-auto" aria-busy={busy} />

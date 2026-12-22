@@ -41,7 +41,7 @@ export interface PluginHostEvents {
   onRegisterUploads(kind: 'uploads' | 'changes'): void;
   onRefreshPanel(id: string): void;
   /** A step, command or preview of the manifest got its code. */
-  onRegisterContribution(kind: 'step' | 'command' | 'preview', id: string): void;
+  onRegisterContribution(kind: 'step' | 'command' | 'preview' | 'folderView', id: string): void;
   onLog(level: string, message: string): void;
   /** A call the plugin waits on (settings, notifications, pushing file data). */
   onCall(method: string, args: unknown[]): Promise<unknown>;
@@ -92,6 +92,7 @@ const __panels = new Map();
 const __steps = new Map();
 const __commands = new Map();
 const __previews = new Map();
+const __folderViews = new Map();
 const __settingOptions = new Map();
 let __check = null;
 let __onUpload = null;
@@ -122,6 +123,12 @@ function __context(invocation, extra) {
     progress: (done, total, text) => c('progress', [Number(done) || 0, Number(total) || 0, __text(text)]),
     /** FilePilot asks the person for the website of this command's connection (and saves it there). */
     askWebsite: (suggestion) => c('askWebsite', [__plain(suggestion || {})]),
+    /** Run git in the folder (needs "git"): { code, stdout, stderr }; changes are confirmed by the person first. */
+    git: (args, options) => c('git', [Array.isArray(args) ? args.map(__text) : [], __plain(options || {})]),
+    /** Show two texts side by side in FilePilot's compare view. */
+    showDiff: (diff) => c('showDiff', [__plain(diff || {})]),
+    /** Open one of your panels in a tab, for this folder, with a state of yours (e.g. a commit). */
+    openTab: (panelId, options) => c('openTab', [__text(panelId), __plain(options || {})]),
   }));
 }
 const __pane = (o) => (o && o.pane === 'other' ? { pane: 'other' } : null);
@@ -188,6 +195,13 @@ const FilePilotAPI = Object.freeze({
     if (typeof handler !== 'function') throw new Error('registerCommand needs a function');
     __commands.set(__text(id), handler);
     __post({ type: 'registerContribution', kind: 'command', id: __text(id) });
+  },
+  /** A bar above the file list in folders your manifest's "folderViews" name (e.g. with .git): { render(ctx), onAction(action, values, ctx) }. */
+  registerFolderView(id, view) {
+    view = view || {};
+    if (typeof view.render !== 'function') throw new Error('registerFolderView needs render(ctx)');
+    __folderViews.set(__text(id), view);
+    __post({ type: 'registerContribution', kind: 'folderView', id: __text(id) });
   },
   registerPreview(id, handler) {
     if (typeof handler !== 'function') throw new Error('registerPreview needs a function');
@@ -299,14 +313,30 @@ async function __handle(method, p) {
     case 'panel_render': {
       const panel = __panels.get(p.id);
       if (!panel || typeof panel.render !== 'function') throw new Error('Unknown panel ' + p.id);
-      const html = await panel.render();
+      // A panel shown for a folder (or in a tab with a state) gets them in ctx.
+      const ctx = p.invocation ? __context(p.invocation, { folder: p.folder || null, state: p.state === undefined ? null : p.state, platform: __platform }) : undefined;
+      const html = await panel.render(ctx);
       if (typeof html !== 'string') throw new Error('render() must return an HTML string');
       return html;
     }
     case 'panel_action': {
       const panel = __panels.get(p.id);
       if (!panel || typeof panel.onAction !== 'function') return { rerender: false };
-      const r = await panel.onAction(p.action, p.values || {});
+      const ctx = p.invocation ? __context(p.invocation, { folder: p.folder || null, state: p.state === undefined ? null : p.state, platform: __platform }) : undefined;
+      const r = await panel.onAction(p.action, p.values || {}, ctx);
+      return { rerender: r !== false };
+    }
+    case 'folder_view_render': {
+      const view = __folderViews.get(p.id);
+      if (!view) throw new Error('This plugin has no folder view ' + p.id);
+      const html = await view.render(__context(p.invocation, { folder: p.folder, state: null, platform: __platform }));
+      if (typeof html !== 'string') throw new Error('A folder view must return an HTML string');
+      return html;
+    }
+    case 'folder_view_action': {
+      const view = __folderViews.get(p.id);
+      if (!view || typeof view.onAction !== 'function') return { rerender: false };
+      const r = await view.onAction(p.action, p.values || {}, __context(p.invocation, { folder: p.folder, state: null, platform: __platform }));
       return { rerender: r !== false };
     }
     case 'step_run': {
@@ -394,6 +424,7 @@ export function startPlugin(
     step: new Set((manifest.contributes?.steps ?? []).map((s) => s.id)),
     command: new Set((manifest.contributes?.commands ?? []).map((s) => s.id)),
     preview: new Set((manifest.contributes?.previews ?? []).map((s) => s.id)),
+    folderView: new Set((manifest.contributes?.folderViews ?? []).map((s) => s.id)),
   };
   const allowedScheme = manifest.protocol?.scheme;
 
@@ -472,13 +503,13 @@ export function startPlugin(
           else events.onLog('error', `Ignored ${m.kind === 'changes' ? 'onChange' : 'onUpload'}: the manifest does not ask for "uploads"`);
           return;
         case 'registerContribution': {
-          const kind = m.kind as 'step' | 'command' | 'preview';
+          const kind = m.kind as 'step' | 'command' | 'preview' | 'folderView';
           if (allowed[kind]?.has(m.id)) events.onRegisterContribution(kind, m.id);
           else events.onLog('error', `Ignored ${kind} "${m.id}": it is not listed in the manifest's "contributes"`);
           return;
         }
         case 'refreshPanel':
-          if (allowedPanels.has(m.id)) events.onRefreshPanel(m.id);
+          if (allowedPanels.has(m.id) || allowed.folderView.has(m.id)) events.onRefreshPanel(m.id);
           return;
         case 'log':
           events.onLog(String(m.level), String(m.message).slice(0, 4000));

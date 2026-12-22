@@ -34,6 +34,8 @@ export const PANEL_KIT_CSS = `
 }
 *, *::before, *::after { box-sizing: border-box; }
 .fp-root { padding: 12px; display: flex; flex-direction: column; gap: 12px; container-type: inline-size; container-name: fp; }
+/* A bar above the file list (folder views): one compact row. */
+.fp-root.fp-bar { padding: 5px 12px; gap: 6px; }
 
 /* Wide and narrow: the panel in the side bar, or opened in a tab (600 px and up). */
 @container fp (min-width: 600px) { .fp-narrow { display: none !important; } }
