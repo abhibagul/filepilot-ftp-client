@@ -306,7 +306,17 @@ FilePilotAPI.registerPanel("vault-stats", {
           ['e8f1a2b4c6d8e0f1a3b5c7d9e9f2c1e4b7a0d3c5', 'e8f1a2b', 'Priya', 'priya@example.com', now - 86400 * 12, '', 'First version of the shop'],
         ];
         const out = (stdout: string) => ({ code: 0, stdout, stderr: '', kind: 'read' });
-        if (a[0] === 'status') return out('## main...origin/main [ahead 1]\n M index.php\n M assets/app.js\n?? notes.txt\n');
+        if (a[0] === 'status') return out('## main...origin/main [ahead 1, behind 2]\n M index.php\n M assets/app.js\n?? notes.txt\n');
+        if (a[0] === 'for-each-ref') {
+          const b = (ref: string, name: string, at: number, subject: string, head: string, up: string, track: string) => [ref, name, 'abc1234', now - at, subject, head, up, track].join(S);
+          return out([
+            b('refs/heads/main', 'main', 7200, 'Speed up image uploads on slow links', '*', 'origin/main', '[ahead 1, behind 2]'),
+            b('refs/heads/checkout-redesign', 'checkout-redesign', 86400 * 2, 'New checkout layout', ' ', 'origin/checkout-redesign', ''),
+            b('refs/remotes/origin/main', 'origin/main', 3600, 'Hotfix: coupon rounding', ' ', '', ''),
+            b('refs/remotes/origin/checkout-redesign', 'origin/checkout-redesign', 86400 * 2, 'New checkout layout', ' ', '', ''),
+            b('refs/remotes/origin/blog', 'origin/blog', 86400 * 9, 'Blog section', ' ', '', ''),
+          ].join('\n'));
+        }
         if (a[0] === 'remote') return out('git@github.com:abhibagul/shop.git\n');
         if (a[0] === 'rev-parse') return out('C:/Users/abbyb/Projects\n');
         if (a[0] === 'log') {
