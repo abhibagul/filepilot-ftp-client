@@ -291,6 +291,37 @@ FilePilotAPI.registerPanel("vault-stats", {
         return null;
       }
       if (cmd === 'list_routes') return routes;
+      // Git (plugins): a pretend repository in "Projects".
+      if (cmd === 'find_upward') return /Projects/i.test(args?.path ?? '') && args?.name === '.git' ? String(args.path).replace(/([\\/]Projects).*$/i, '$1') : null;
+      if (cmd === 'git_command_kind') return ['pull', 'commit', 'push', 'checkout', 'fetch'].includes(args?.args?.[0]) ? 'change' : 'read';
+      if (cmd === 'run_git' || cmd === 'run_git_remote') {
+        const a: string[] = args?.args ?? [];
+        const now = Math.floor(Date.now() / 1000);
+        const S = String.fromCharCode(31);
+        const log = [
+          ['9f2c1e4b7a0d3c5e8f1a2b4c6d8e0f1a3b5c7d9e', '9f2c1e4', 'Abhishek', 'abhi@example.com', now - 3600 * 2, 'HEAD -> main, origin/main', 'Speed up image uploads on slow links'],
+          ['4b7a0d3c5e8f1a2b4c6d8e0f1a3b5c7d9e9f2c1e', '4b7a0d3', 'Priya', 'priya@example.com', now - 86400, 'tag: v1.4.0', 'Release 1.4.0'],
+          ['0d3c5e8f1a2b4c6d8e0f1a3b5c7d9e9f2c1e4b7a', '0d3c5e8', 'Abhishek', 'abhi@example.com', now - 86400 * 3, '', 'Fix the cart total when a coupon is removed'],
+          ['c5e8f1a2b4c6d8e0f1a3b5c7d9e9f2c1e4b7a0d3', 'c5e8f1a', 'Sam', 'sam@example.com', now - 86400 * 6, '', 'Move checkout styles into their own file'],
+          ['e8f1a2b4c6d8e0f1a3b5c7d9e9f2c1e4b7a0d3c5', 'e8f1a2b', 'Priya', 'priya@example.com', now - 86400 * 12, '', 'First version of the shop'],
+        ];
+        const out = (stdout: string) => ({ code: 0, stdout, stderr: '', kind: 'read' });
+        if (a[0] === 'status') return out('## main...origin/main [ahead 1]\n M index.php\n M assets/app.js\n?? notes.txt\n');
+        if (a[0] === 'remote') return out('git@github.com:abhibagul/shop.git\n');
+        if (a[0] === 'rev-parse') return out('C:/Users/abbyb/Projects\n');
+        if (a[0] === 'log') {
+          const n = Number(a[a.indexOf('-n') + 1]) || (a.includes('-1') ? 1 : 50);
+          return out(log.slice(0, n).map((r) => r.join(S)).join('\n') + '\n');
+        }
+        if (a[0] === 'show' && a.includes('--no-patch')) {
+          const r = log.find((x) => x[0] === a[a.length - 1]) ?? log[0];
+          return out([r[0], 'abc1234', r[2], r[3], r[4], r[5], `${r[6]}\n\nUploads now resume after a dropped connection,\nand large images are sent in parts.`].join(S));
+        }
+        if (a[0] === 'show' && a.includes('--name-status')) return out('M\tsrc/upload.ts\nA\tsrc/resume.ts\nR087\tsrc/old-chunks.ts\tsrc/chunks.ts\nD\tassets/legacy.js\nM\tassets/logo.png\n');
+        if (a[0] === 'show' && a.includes('--numstat')) return out('42\t17\tsrc/upload.ts\n88\t0\tsrc/resume.ts\n6\t3\tsrc/{old-chunks.ts => chunks.ts}\n0\t120\tassets/legacy.js\n-\t-\tassets/logo.png\n');
+        if (a[0] === 'show') return out('export function upload() {\n  return send();\n}\n');
+        return out('');
+      }
       if (cmd === 'probe_local_socks') return args?.port === 9150;
       if (cmd === 'plugin_data_folder') return `C:\\Users\\me\\AppData\\Roaming\\FilePilot\\plugin-data\\${args?.pluginId}`;
       if (cmd === 'background_program_status') return null;

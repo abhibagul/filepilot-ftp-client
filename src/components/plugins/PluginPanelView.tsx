@@ -16,6 +16,8 @@ const PURIFY_CONFIG = {
   FORBID_ATTR: ['action', 'formaction', 'target', 'srcset', 'ping'],
   ALLOW_DATA_ATTR: true,
   ADD_TAGS: ['style'],
+  // A <style> at the very start would otherwise be dropped (it is parsed into the head).
+  FORCE_BODY: true,
 };
 
 /** Turned off in Settings → Appearance: the app's own switch reaches in here too. */

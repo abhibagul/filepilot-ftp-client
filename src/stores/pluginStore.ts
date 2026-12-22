@@ -51,6 +51,8 @@ export interface PluginManifest {
     icon?: string;
     /** It follows this folder view's folder (e.g. the Git repository you are in). */
     folderView?: string;
+    /** Opened only in tabs (ctx.openTab): no button in the activity bar. */
+    tabOnly?: boolean;
   }>;
   /** Workflow steps, commands and previews it adds. */
   contributes?: Contributions;
@@ -61,6 +63,8 @@ export interface RegisteredPanel {
   id: string;
   title: string;
   icon?: string;
+  /** Opened only in tabs (ctx.openTab): no button in the activity bar. */
+  tabOnly?: boolean;
 }
 
 export interface PluginDetails {
@@ -530,7 +534,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
                 set((s) => ({
                   registeredPanels: [
                     ...s.registeredPanels.filter((p) => p.pluginId !== manifest.id || p.id !== id),
-                    { pluginId: manifest.id, id, title, icon },
+                    { pluginId: manifest.id, id, title, icon, tabOnly: !!manifest.panels?.find((p) => p.id === id)?.tabOnly },
                   ],
                 })),
               onRegisterSetting: (raw) => {

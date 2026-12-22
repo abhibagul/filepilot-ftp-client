@@ -101,7 +101,9 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
   const lock = useSecurityStore((s) => s.lock);
   const workflowCount = useWorkflowStore((s) => s.workflows.length);
   const loadScripts = useMacroStore((s) => s.loadScripts);
-  const panels = usePluginStore((s) => s.registeredPanels);
+  const allPanels = usePluginStore((s) => s.registeredPanels);
+  // Panels a plugin opens only in tabs (manifest "tabOnly") get no button.
+  const panels = allPanels.filter((p) => !p.tabOnly);
   const plugins = usePluginStore((s) => s.plugins);
   const pluginUpdates = usePluginCatalogStore((s) => updatable(s.catalog, s.appVersion).length);
   const { navigateLocal, navigateRemote, setActivePane } = useFileSystemStore(useShallow((s) => ({ navigateLocal: s.navigateLocal, navigateRemote: s.navigateRemote, setActivePane: s.setActivePane })));
