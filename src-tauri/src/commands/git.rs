@@ -149,10 +149,12 @@ pub enum GitKind {
 const READ_COMMANDS: &[&str] = &[
     "log", "show", "diff", "status", "rev-parse", "rev-list", "ls-files", "ls-tree", "blame", "describe", "shortlog", "cat-file",
     "for-each-ref", "merge-base", "name-rev", "show-ref", "count-objects", "whatchanged", "cherry", "range-diff", "grep",
+    // Only what is known of the remote changes, never the files: no question.
+    "fetch",
 ];
 /// Read when used only to list, change otherwise.
 const LISTING_COMMANDS: &[&str] = &["branch", "tag", "remote", "stash", "symbolic-ref", "reflog"];
-const CHANGE_COMMANDS: &[&str] = &["fetch", "pull", "checkout", "switch", "commit", "add", "push", "merge", "restore", "stash", "branch", "tag"];
+const CHANGE_COMMANDS: &[&str] = &["pull", "checkout", "switch", "commit", "add", "push", "merge", "restore", "stash", "branch", "tag"];
 
 /// Options no plugin may pass: they point git at other files or programs,
 /// write files of their choosing, or read files outside the repository.
@@ -330,6 +332,7 @@ mod plugin_git_tests {
         assert_eq!(kind(&["stash", "list"]), Ok(GitKind::Read));
         assert_eq!(kind(&["stash", "pop"]), Ok(GitKind::Change));
         assert_eq!(kind(&["pull", "--ff-only"]), Ok(GitKind::Change));
+        assert_eq!(kind(&["fetch", "--quiet"]), Ok(GitKind::Read));
         assert_eq!(kind(&["commit", "-m", "Fix"]), Ok(GitKind::Change));
         for bad in [
             vec!["log", "--output=/tmp/x"],

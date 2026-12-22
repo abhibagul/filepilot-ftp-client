@@ -367,16 +367,17 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
         const sub = list[0] || '';
         const forbidden = ['-c', '-C', '--output', '--no-index', '--upload-pack', '--exec-path', '--git-dir', '--work-tree', '-F', '--file'];
         if (list.some((a) => forbidden.some((f) => a === f || a.startsWith(`${f}=`)))) throw new Error(`git ${sub} is not allowed for plugins`);
-        const change = ['fetch', 'pull', 'checkout', 'switch', 'commit', 'add', 'push', 'merge', 'restore'].includes(sub);
-        const known = change || ['log', 'show', 'diff', 'status', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'cat-file', 'for-each-ref', 'merge-base', 'name-rev', 'show-ref', 'branch', 'tag', 'remote', 'stash', 'symbolic-ref', 'reflog', 'grep'].includes(sub);
+        const change = ['pull', 'checkout', 'switch', 'commit', 'add', 'push', 'merge', 'restore'].includes(sub) || (['branch', 'tag'].includes(sub) && list.slice(1).some((a) => !a.startsWith('-') || ['-d', '-D', '-m', '-M', '-a'].includes(a)));
+        const known = change || ['fetch', 'log', 'show', 'diff', 'status', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'cat-file', 'for-each-ref', 'merge-base', 'name-rev', 'show-ref', 'branch', 'tag', 'remote', 'stash', 'symbolic-ref', 'reflog', 'grep'].includes(sub);
         if (!known) throw new Error(`git ${sub} is not one of the commands plugins may run`);
         const cwd = options.cwd || (run.folder && run.folder.root) || (places[0] && (places[0].kind === 'folder' ? places[0].path : parentOf(places[0].path)));
         if (!cwd || !places.some((p) => within(p.kind === 'folder' ? p.path : parentOf(p.path), cwd) || within(cwd, p.path))) {
           throw new Error(`${manifest.name} may only run git in folders it was given`);
         }
-        if (change && !confirmGit) throw new Error('You did not allow that git command');
+        // In a workflow step the step is the consent; elsewhere the person confirms.
+        if (change && !run.step && !confirmGit) throw new Error('You did not allow that git command');
         const server = (run.folder && run.folder.server) || run.server || null;
-        record.git.push({ args: list, cwd, server, confirmed: change });
+        record.git.push({ args: list, cwd, server, confirmed: change && !run.step, change });
         const r = git ? await git(list, cwd, server) : '';
         const o = typeof r === 'string' ? { stdout: r } : r || {};
         return { code: o.code ?? 0, stdout: o.stdout ?? '', stderr: o.stderr ?? '', kind: change ? 'change' : 'read' };
@@ -432,9 +433,16 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
         }
         if (f.type === 'connection' && v) sshServer ??= v;
       }
-      const { ctx, log, progress } = context(places, { testRun, changed: permissions.has('uploads') ? changed : [] }, sshServer, { connection: null });
+      const { ctx, log, progress } = context(places, { testRun, changed: permissions.has('uploads') ? changed : [] }, sshServer, { connection: null, step: true });
       const r = await registered.steps.get(id)(params, ctx);
-      return { message: message(r), outcome: outcome(r), log, progress };
+      // Values for later steps: only those manifest.json declares ("outputs").
+      const declared = (def?.outputs || []).map((o) => o.key);
+      const given = r && typeof r === 'object' && r.values && typeof r.values === 'object' ? r.values : {};
+      for (const k of Object.keys(given)) {
+        if (!declared.includes(k)) throw new Error(`The step “${id}” gives {${k}}, which its "outputs" in manifest.json do not list`);
+      }
+      const values = Object.fromEntries(declared.filter((k) => given[k] !== undefined && given[k] !== null).map((k) => [k, String(given[k])]));
+      return { message: message(r), outcome: outcome(r), log, progress, values };
     },
 
     /**

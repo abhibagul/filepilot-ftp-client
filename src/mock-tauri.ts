@@ -293,7 +293,7 @@ FilePilotAPI.registerPanel("vault-stats", {
       if (cmd === 'list_routes') return routes;
       // Git (plugins): a pretend repository in "Projects".
       if (cmd === 'find_upward') return /Projects/i.test(args?.path ?? '') && args?.name === '.git' ? String(args.path).replace(/([\\/]Projects).*$/i, '$1') : null;
-      if (cmd === 'git_command_kind') return ['pull', 'commit', 'push', 'checkout', 'fetch'].includes(args?.args?.[0]) ? 'change' : 'read';
+      if (cmd === 'git_command_kind') return ['pull', 'commit', 'push', 'checkout'].includes(args?.args?.[0]) ? 'change' : 'read';
       if (cmd === 'run_git' || cmd === 'run_git_remote') {
         const a: string[] = args?.args ?? [];
         const now = Math.floor(Date.now() / 1000);

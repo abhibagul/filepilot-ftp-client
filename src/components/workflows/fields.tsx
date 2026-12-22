@@ -76,6 +76,8 @@ export interface TokenContext {
   /** Inside a "For each". */
   inLoop: boolean;
   inputs: Workflow['inputs'];
+  /** Values the workflow's steps give later ones (plugin steps' outputs). */
+  outputs?: { key: string; label: string }[];
 }
 
 const FIELD_LABELS: Record<string, string> = {
@@ -129,6 +131,7 @@ export function tokenGroups(ctx: TokenContext): { title: string; tokens: { token
       { token: '{archive}', label: 'Archive made by "Pack"' },
       { token: '{link}', label: 'Download link made by "Share link"' },
       { token: '{output}', label: 'What the last SSH command printed' },
+      ...(ctx.outputs ?? []).map((o) => ({ token: `{${o.key}}`, label: o.label })),
     ],
   });
   return groups;

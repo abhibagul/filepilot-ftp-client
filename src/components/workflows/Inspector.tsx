@@ -40,7 +40,20 @@ export function Inspector({
   const step = found.step;
   const def = stepDef(step.kind);
   const inLoop = found.ancestors.some((a) => a.kind === 'for-each');
-  const ctx: TokenContext = { trigger: workflow.trigger, inLoop, inputs: workflow.inputs };
+  // Values steps give later ones ({gitCommit} and the like): those of every step of the workflow.
+  const outputs = (() => {
+    const out: { key: string; label: string }[] = [];
+    const walk = (list: Step[] | undefined) => {
+      for (const st of list ?? []) {
+        for (const o of stepDef(st.kind)?.outputs ?? []) if (!out.some((x) => x.key === o.key)) out.push(o);
+        walk(st.children);
+        walk(st.elseChildren);
+      }
+    };
+    walk(workflow.steps);
+    return out;
+  })();
+  const ctx: TokenContext = { trigger: workflow.trigger, inLoop, inputs: workflow.inputs, outputs };
   const place: PlaceContext = { hasTriggerConnection: triggerHasConnection(workflow.trigger), inLoop };
   const setParam = (key: string, value: unknown) => onChangeStep(step.id, (s) => ({ ...s, params: { ...s.params, [key]: value } }));
   const codeField = def?.fields.find((f) => f.type === 'code');

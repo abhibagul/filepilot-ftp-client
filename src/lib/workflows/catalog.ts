@@ -115,6 +115,8 @@ export interface StepDef {
   container?: 'loop' | 'if';
   /** Changes files or servers: checked against production servers, test runs report it. */
   changes?: boolean;
+  /** Values it gives later steps, as {key} (plugin steps: manifest "outputs"). */
+  outputs?: { key: string; label: string }[];
   summary(p: Record<string, unknown>, names: Names): string;
   run(p: Record<string, unknown>, ctx: StepContext): Promise<StepOutcome | void>;
 }

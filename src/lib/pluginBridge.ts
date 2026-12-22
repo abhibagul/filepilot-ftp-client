@@ -222,8 +222,11 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       const kind = await api.gitCommandKind(args);
       const remote = place.connectionId !== 'local' ? place.connectionId : null;
       if (kind === 'change') {
-        if (!inv.interactive) throw new Error(`${name} may only change a repository when you are there to confirm it`);
-        await confirmGitChange(name, args, place.cwd, remote);
+        // In a workflow, the step you added is the consent (the run's log lists the command);
+        // elsewhere the person confirms each command.
+        if (inv.signal) inv.log(`Changes the repository: git ${args.join(' ')}`);
+        else if (!inv.interactive) throw new Error(`${name} may only change a repository when you are there to confirm it`);
+        else await confirmGitChange(name, args, place.cwd, remote);
       }
       if (!remote) {
         inv.log(`git ${args.join(' ')}`);
@@ -404,6 +407,7 @@ export function pluginStepDef(plugin: PluginInfo, step: PluginStep): StepDef {
     icon: step.icon ?? 'Puzzle',
     fields,
     changes: step.changes !== false,
+    outputs: (step.outputs ?? []).map((o) => ({ key: o.key, label: o.label })),
     summary: (p, names) =>
       step.summary
         ? step.summary.replace(/\{(\w+)\}/g, (_whole, key: string) => {
@@ -460,6 +464,14 @@ export function pluginStepDef(plugin: PluginInfo, step: PluginStep): StepDef {
           })
       );
       const outcome = cleanOutcome(r);
+      // Values for later steps: only those the manifest declares, as text.
+      const given = r && typeof r === 'object' && (r as { values?: unknown }).values;
+      if (given && typeof given === 'object') {
+        for (const o of step.outputs ?? []) {
+          const v = (given as Record<string, unknown>)[o.key];
+          if (v !== undefined && v !== null) ctx.vars[o.key] = String(v).slice(0, 64 * 1024);
+        }
+      }
       // Figures and details go to the run's log, under the message.
       for (const s of outcome.stats ?? []) ctx.log(`${s.label}: ${s.value}`);
       for (const d of outcome.details ?? []) ctx.log(`${d.status === 'error' ? '✗ ' : d.status === 'warn' ? '! ' : ''}${d.text}`);

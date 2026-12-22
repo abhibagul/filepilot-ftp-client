@@ -70,6 +70,8 @@ export interface PluginStep {
   fields?: PluginStepField[];
   /** Whether it changes something (default true): a test run then only says it would. */
   changes?: boolean;
+  /** Values it gives later steps as {key}, e.g. [{ "key": "gitCommit", "label": "The commit after pulling" }]. */
+  outputs?: { key: string; label: string }[];
 }
 
 export const COMMAND_PLACES = ['file-menu', 'palette', 'toolbar'] as const;
@@ -152,6 +154,9 @@ export interface ContributingManifest {
 
 const ID = /^[a-zA-Z0-9][\w.-]{0,63}$/;
 
+/** Names FilePilot's own tokens use: plugin steps cannot give values under them. */
+const RESERVED_TOKENS = ['date', 'time', 'datetime', 'weekday', 'item', 'input', 'workflow', 'archive', 'link', 'output', 'response', 'encrypted', 'file', 'path', 'folder', 'size', 'server', 'connection'];
+
 /** Problems with what a manifest declares (the plugin is not loaded if any). */
 export function checkContributions(m: ContributingManifest): string[] {
   const out: string[] = [];
@@ -183,6 +188,13 @@ export function checkContributions(m: ContributingManifest): string[] {
     if (cmd?.count !== undefined && (!Number.isInteger(cmd.count) || cmd.count < 1)) out.push(`The command “${cmd.id}” has a wrong "count" (a whole number, 1 or more)`);
   }
   for (const s of c.steps ?? []) {
+    for (const o of Array.isArray(s.outputs) ? s.outputs : s.outputs === undefined ? [] : [null]) {
+      if (!o || typeof o.key !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(o.key) || !o.label) {
+        out.push(`An output of the step “${s.id}” needs a key (letters and digits, e.g. "gitCommit") and a label`);
+      } else if (RESERVED_TOKENS.includes(o.key)) {
+        out.push(`The step “${s.id}” cannot give {${o.key}}: FilePilot uses that name`);
+      }
+    }
     for (const f of s.fields ?? []) {
       if (!f?.key || !f.label) out.push(`A field of the step “${s.id}” has no key or label`);
       if (!['text', 'textarea', 'number', 'select', 'toggle', 'secret', 'location', 'connection'].includes(f?.type)) out.push(`The field “${f?.key}” of “${s.id}” has an unknown type “${f?.type}”`);

@@ -116,3 +116,41 @@ describe('git, comparisons and tabs in a folder', () => {
     expect(tab?.pluginPanelContext).toEqual({ folder: local, state: { commit: 'abc123' } });
   });
 });
+
+describe('workflow steps of plugins', () => {
+  it('give values to later steps, and may change a repository (the step is the consent)', async () => {
+    const { pluginStepDef } = await import('./pluginBridge');
+    const { registerStep, unregisterSteps } = await import('./workflows/catalog');
+    const { runWorkflow } = await import('./workflows/engine');
+    const manifest = { id: 'com.filepilot.git', name: 'Git - FilePilot', permissions: ['git'] };
+    const seen: string[] = [];
+    const request = vi.fn(async (_m: string, p: any) => {
+      if (p.id === 'pull') {
+        await handleContextCall(manifest.id, [p.invocation, 'git', [['pull', '--ff-only']]]);
+        return { message: 'Pulled', values: { gitCommit: 'abc1234', notDeclared: 'x' } };
+      }
+      seen.push(String(p.params.text));
+      return 'ok';
+    });
+    connectBridge(() => ({ runtime: { pluginId: manifest.id, request, terminate() {} } as never, manifest }), () => {});
+    unregisterSteps((k) => k.startsWith('plugin:'));
+    registerStep(pluginStepDef(manifest, { id: 'pull', title: 'Git: pull', fields: [{ key: 'repo', label: 'Repository', type: 'location', pick: 'folder' }], outputs: [{ key: 'gitCommit', label: 'The commit' }] }));
+    registerStep(pluginStepDef(manifest, { id: 'say', title: 'Say', fields: [{ key: 'text', label: 'Text', type: 'text' }], changes: false }));
+    const confirm = vi.spyOn(useModalStore.getState(), 'confirm');
+    ran.length = 0;
+    const run = await runWorkflow({
+      id: 'w', name: 'W', enabled: true, trigger: { type: 'manual' }, mode: 'blocks', createdAt: '', updatedAt: '',
+      steps: [
+        { id: 's1', kind: 'plugin:com.filepilot.git/pull', params: { repo: { connection: 'local', path: 'D:/work/site' } }, enabled: true, onError: 'stop' },
+        { id: 's2', kind: 'plugin:com.filepilot.git/say', params: { text: 'Deployed {gitCommit} {notDeclared}' }, enabled: true, onError: 'stop' },
+      ],
+    } as never);
+    expect(run.status).toBe('success');
+    expect(seen).toEqual(['Deployed abc1234 {notDeclared}']);
+    expect(ran.map((r) => r.args)).toEqual([['pull', '--ff-only']]);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(run.log.some((l) => l.includes('Changes the repository: git pull --ff-only'))).toBe(true);
+    confirm.mockRestore();
+    unregisterSteps((k) => k.startsWith('plugin:'));
+  });
+});

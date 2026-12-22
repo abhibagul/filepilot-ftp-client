@@ -278,6 +278,13 @@ export function PluginDocsTabPane() {
   return 'Done';            // shown as the step's result
 });`}</Code>
             <P>Throw an error to make the step fail; the message shows in the workflow.</P>
+                      <P>
+              A step can give values to later steps: list them in the manifest as{' '}
+              <code className={c}>{'"outputs": [{ "key": "gitCommit", "label": "The commit after pulling" }]'}</code> and return{' '}
+              <code className={c}>{"{ message, values: { gitCommit: 'abc1234' } }"}</code>; later steps use <code className={c}>{'{gitCommit}'}</code>,
+              and the token picker offers it. With <code className={c}>git</code>, a step may also change a repository (pull, commit, push):
+              the step the person added is the consent, and the run's log lists each command.
+            </P>
           </Section>
 
           <Section id="commands" title="Commands">

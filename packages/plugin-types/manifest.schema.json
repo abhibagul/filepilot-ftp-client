@@ -141,6 +141,11 @@
         "icon": { "description": "A lucide icon name.", "type": "string" },
         "summary": { "description": "How it reads in a workflow, with {field} for values, e.g. \"Clear the cache of {zone}\".", "type": "string" },
         "changes": { "description": "Whether it changes something (default true). Test runs only say what such steps would do.", "type": "boolean" },
+        "outputs": {
+          "description": "Values it gives later steps as {key}: return them as { values: { key: … } }.",
+          "type": "array",
+          "items": { "type": "object", "required": ["key", "label"], "properties": { "key": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,39}$" }, "label": { "type": "string" } } }
+        },
         "fields": { "type": "array", "items": { "$ref": "#/definitions/field" } }
       }
     },

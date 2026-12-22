@@ -300,6 +300,8 @@ type Outcome =
       details?: Array<string | { text: string; status?: ResultStatus }>;
       /** A button that opens an https address. */
       link?: { label: string; url: string };
+      /** A workflow step's values for later steps, as {key}: only the keys its manifest "outputs" list. */
+      values?: Record<string, string | number | boolean>;
     };
 
 interface HttpResponse {
