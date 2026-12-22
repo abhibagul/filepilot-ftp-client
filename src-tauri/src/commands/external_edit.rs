@@ -89,7 +89,7 @@ pub(crate) async fn download(app: &tauri::AppHandle, connection_id: &str, remote
     tokio::fs::write(local, bytes).await.map_err(|e| e.to_string())
 }
 
-async fn upload(app: &tauri::AppHandle, connection_id: &str, remote: &str, local: &Path) -> Result<(), String> {
+pub(crate) async fn upload(app: &tauri::AppHandle, connection_id: &str, remote: &str, local: &Path) -> Result<(), String> {
     let state = app.state::<AppState>();
     crate::commands::file_ops::check_write_freeze(&state, connection_id).await?;
     let bytes = tokio::fs::read(local).await.map_err(|e| e.to_string())?;

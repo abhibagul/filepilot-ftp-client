@@ -78,9 +78,30 @@ interface PluginContext {
    * state of yours its render(ctx) gets as ctx.state. The same panel,
    * folder and state: the tab that is open already.
    */
-  openTab(panelId: string, options?: { title?: string; state?: unknown; folder?: string }): Promise<void>;
+  openTab(panelId: string, options?: { title?: string; state?: unknown; folder?: string; server?: boolean }): Promise<void>;
   /** Run a shell command on the server you were given (needs "ssh"; the user allows it once per server). */
   ssh(command: string): Promise<string>;
+  /**
+   * Open FilePilot's SSH terminal on that server in a new tab, and type this
+   * command once the shell is ready (needs "ssh"), e.g.
+   * `docker exec -it web sh`. One line; only while the person is there.
+   */
+  terminal(command: string, options?: { title?: string }): Promise<void>;
+  /** Show this folder of that server in the file pane (needs "ssh"; only while the person is there), e.g. a container's data. */
+  openFolder(path: string): Promise<void>;
+  /**
+   * Open a database (needs "database"), as FilePilotAPI.db.open. A SQLite
+   * file this command was given may be opened without being chosen first.
+   */
+  openDatabase(spec: DatabaseSpec): Promise<DatabaseInfo>;
+  /**
+   * Back up a database you opened (FilePilotAPI.db.open) into `to`, a file
+   * (.sql or .sql.gz) in a folder on this computer you were given, without
+   * asking (needs "files:write"), e.g. a workflow step's folder.
+   */
+  dumpDatabase(handle: string, options: { to: string; tables?: string[]; data?: boolean }): Promise<{ path: string; tables: number; rows: number; views: number; notes: string[] }>;
+  /** The rows of `sql` into `to` (.csv, .json, .sql; .gz gzips), in a folder on this computer you were given (needs "files:write"). */
+  exportRows(handle: string, options: { to: string; sql: string; params?: DatabaseValue[]; format?: 'csv' | 'json' | 'sql'; table?: string }): Promise<{ path: string; rows: number }>;
   /**
    * Say how far it got: a card with a bar and Stop for commands, a line in
    * the run log for steps. Resolves to false once the person pressed Stop:
@@ -348,6 +369,115 @@ interface FolderContext extends PluginContext {
   } | null;
   /** A tab's state, as given to ctx.openTab (e.g. the commit it shows); null otherwise. */
   state: any;
+  /**
+   * The server a panel follows (manifest panel "server") or a tab was opened
+   * for (openTab with server: true): ctx.ssh and ctx.terminal run there.
+   * null when no SSH server is open.
+   */
+  connection: { id: string | null; name: string; production: boolean } | null;
+}
+
+/** What to open (FilePilotAPI.db.open). */
+interface DatabaseSpec {
+  engine: 'mysql' | 'mariadb' | 'postgres' | 'sqlite';
+  /** The database server, as this computer sees it, or (with via) as the SSH server sees it: often 127.0.0.1. */
+  host?: string;
+  /** Default 3306 (MySQL / MariaDB) or 5432 (PostgreSQL). */
+  port?: number;
+  user?: string;
+  password?: string;
+  /** Instead of password: the name of a secret of yours (saveSecret), read by FilePilot, not by you. */
+  secret?: string;
+  /** The database (schema) to use; MySQL may open without one. */
+  database?: string;
+  /** Encryption: "prefer" (default), "off", "require", "verify" (the certificate too). */
+  tls?: 'off' | 'prefer' | 'require' | 'verify';
+  /**
+   * A saved SSH connection's id (db.servers()) to reach the database through
+   * (port forwarding): the database need not be reachable from here. The
+   * person allows each connection once.
+   */
+  via?: string;
+  /** SQLite: the file (one the person chose: db.pickFile(), db.files()). */
+  file?: string;
+  /** SQLite: the saved connection the file is on (null: this computer). FilePilot works on a copy; saveBack() puts it back. */
+  connection?: string | null;
+  readOnly?: boolean;
+}
+
+interface DatabaseInfo {
+  /** Give it to query(), close() and the others. */
+  handle: string;
+  engine: 'mysql' | 'postgres' | 'sqlite';
+  /** "MySQL 8.0.36", "MariaDB 10.11.6", "PostgreSQL 16.2", "SQLite 3.45.0". */
+  server: string;
+  version: string;
+  database: string | null;
+  /** Reached through an SSH connection. */
+  tunnel: boolean;
+  /** Its server is marked as production: ask before changing data. */
+  production: boolean;
+  /** In words, e.g. "shop on Live server". */
+  name: string;
+}
+
+/**
+ * A value in a result: numbers JSON holds exactly as numbers (others, and
+ * DECIMAL, as text), dates and times as the database writes them, binary
+ * data as { $bytes: base64, size }, text over 256 KB cut as { $text, size }.
+ */
+type DatabaseValue = null | boolean | number | string | { $bytes: string; size: number } | { $text: string; size: number };
+
+/** One statement's result. */
+interface DatabaseResult {
+  columns: Array<{ name: string; type: string }>;
+  rows: DatabaseValue[][];
+  /** Rows the statement gave, also those past maxRows (counted up to 20 × maxRows). */
+  rowCount: number;
+  truncated: boolean;
+  rowsAffected: number;
+  lastInsertId: number | null;
+}
+
+interface DatabaseAPI {
+  /** Saved SSH connections a database can be reached through (names, never addresses). */
+  servers(): Promise<Array<{ id: string; name: string; production: boolean }>>;
+  /** SQLite files the person chose for this plugin, newest first. */
+  files(): Promise<Array<{ connection: string | null; path: string }>>;
+  forgetFile(file: { connection: string | null; path: string }): Promise<void>;
+  /** Let the person choose a SQLite file on this computer: it is yours to open from now on (null: cancelled). */
+  pickFile(): Promise<{ connection: null; path: string } | null>;
+  open(spec: DatabaseSpec): Promise<DatabaseInfo>;
+  /**
+   * Run SQL: one or more statements, a result each. Each ? outside strings,
+   * names and comments is filled with the next of `params` as a literal
+   * (strings can never break out). Without params the text runs as it is.
+   * maxRows: rows returned per result (default 1000, at most 50 000).
+   */
+  query(handle: string, sql: string, params?: DatabaseValue[] | null, options?: { maxRows?: number }): Promise<DatabaseResult[]>;
+  /** Stop what it is doing (a query, an export…); true when the server took it. */
+  cancel(handle: string): Promise<boolean>;
+  close(handle: string): Promise<void>;
+  /**
+   * The rows of `sql` to a file the person picks (csv, json, or sql INSERTs
+   * into `table`; a name ending .gz is gzipped), with a progress card and
+   * Stop. null when they cancelled.
+   */
+  export(handle: string, options: { sql: string; params?: DatabaseValue[]; format?: 'csv' | 'json' | 'sql'; table?: string; name?: string }): Promise<{ path: string; rows: number } | null>;
+  /**
+   * The whole database (or some tables) as SQL to a file the person picks:
+   * structure, data (data: false for none), views, MySQL triggers. `notes`
+   * say what is not in it (e.g. stored procedures).
+   */
+  dump(handle: string, options?: { tables?: string[]; data?: boolean; name?: string }): Promise<{ path: string; tables: number; rows: number; views: number; notes: string[] } | null>;
+  /**
+   * Run a .sql or .sql.gz file the person picks (MySQL DELIMITER, pg_dump's
+   * COPY too); FilePilot asks them first. keepGoing: go on past failing
+   * statements (they are listed). null when they cancelled.
+   */
+  import(handle: string, options?: { keepGoing?: boolean }): Promise<{ path: string; statements: number; failed: number; errors: Array<{ line: number; message: string; statement: string }> } | null>;
+  /** A SQLite file from a server: put the changed copy back on the server. */
+  saveBack(handle: string): Promise<string>;
 }
 
 /** A bar above the file list (FilePilotAPI.registerFolderView). */
@@ -525,4 +655,6 @@ declare const FilePilotAPI: {
   reconnect(options?: { renew?: boolean }): Promise<{ reconnected: number; failed: string[] }>;
   /** Is a SOCKS5 proxy answering on this computer at this port (Tor Browser: 9150, a Tor service: 9050; needs "proxy")? */
   probeProxy(port: number): Promise<boolean>;
+  /** Databases (needs "database"): MySQL / MariaDB, PostgreSQL, SQLite. */
+  db: DatabaseAPI;
 };

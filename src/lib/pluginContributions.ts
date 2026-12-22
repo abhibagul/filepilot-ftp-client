@@ -6,7 +6,7 @@
 
 // ── Permissions ───────────────────────────────────────────────────────────
 
-export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh', 'uploads', 'programs', 'proxy', 'git'] as const;
+export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh', 'uploads', 'programs', 'proxy', 'git', 'database'] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 /** In plain words, as shown before installing. */
@@ -25,6 +25,11 @@ export const PERMISSION_TEXT: Record<Permission, { title: string; detail: string
     title: 'Read the Git history of folders you open',
     detail:
       'It runs git in Git folders you open or give it, on this computer and on SSH servers: history and changes freely; anything that changes a repository (pull, commit, checkout, push) only after you confirm the exact command.',
+  },
+  database: {
+    title: 'Open databases',
+    detail:
+      'MySQL, MariaDB, PostgreSQL and SQLite databases you open in it: it reads and changes their data. It reaches a database through a saved SSH connection only after you allow that connection, and opens SQLite files only when you choose them. It sees the database passwords you type into it; exports, backups and imports go to and from files you pick.',
   },
   proxy: {
     title: 'Send your connections through a proxy',

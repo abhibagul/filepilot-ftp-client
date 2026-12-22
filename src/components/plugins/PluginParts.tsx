@@ -13,6 +13,7 @@ import {
   LogIn, LogOut, Undo2, Save, Filter, ArrowRight, ArrowUpRight, Mailbox, Webhook, Wifi, WifiOff, Power, Ban, Scaling, Ruler, Shrink, FileImage,
   AppWindow, GitCompareArrows, FileDiff, FolderOpen, Columns2, FolderGit2, ScreenShare, Waypoints, Globe2, Fingerprint, EyeOff as Hidden,
   GitCommitHorizontal, GitPullRequest, GitMerge, GitFork, History, CloudUpload,
+  Container, Square, PowerOff, PanelRight, Replace,
   type LucideIcon,
 } from 'lucide-react';
 import { type PluginManifest } from '../../stores/pluginStore';
@@ -28,6 +29,7 @@ const PERMISSION_ICON: Record<Permission, typeof Globe> = {
   programs: AppWindow,
   proxy: Waypoints,
   git: GitBranch,
+  database: Database,
 };
 
 /** Icons plugins may name (manifest "icon", panels, steps). Others show a default icon. */
@@ -48,6 +50,8 @@ const PANEL_ICONS: Record<string, LucideIcon> = {
   Waypoints, Globe2, Fingerprint, Hidden,
   // For Git.
   GitCommitHorizontal, GitPullRequest, GitMerge, GitFork, History, CloudUpload,
+  // For databases and containers.
+  Container, Square, PowerOff, PanelRight, Replace, FileOutput,
 };
 export const PANEL_ICON_NAMES = Object.keys(PANEL_ICONS);
 

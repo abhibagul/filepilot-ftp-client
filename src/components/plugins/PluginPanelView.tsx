@@ -18,6 +18,9 @@ const PURIFY_CONFIG = {
   ADD_TAGS: ['style'],
   // A <style> at the very start would otherwise be dropped (it is parsed into the head).
   FORCE_BODY: true,
+  // Inputs keep any name (name="name", name="size"): the HTML lives in a
+  // shadow root, out of the page's document, and has no forms to clobber.
+  SANITIZE_DOM: false,
 };
 
 /** Turned off in Settings → Appearance: the app's own switch reaches in here too. */

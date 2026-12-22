@@ -75,7 +75,8 @@ function snapshot(): SavedSession {
       sshMacroId: t.sshMacroId,
       pluginId: t.pluginId,
       pluginPanelId: t.pluginPanelId,
-      pluginPanelContext: t.pluginPanelContext && !t.pluginPanelContext.folder?.connectionId ? (t.pluginPanelContext as FileSystemTabContext) : undefined,
+      // Only tabs of this computer: a server's connection is new next time.
+      pluginPanelContext: t.pluginPanelContext && !t.pluginPanelContext.folder?.connectionId && !t.pluginPanelContext.server ? (t.pluginPanelContext as FileSystemTabContext) : undefined,
     };
   });
   return { tabs, active: Math.max(0, fs.tabs.findIndex((t) => t.id === fs.activeTabId)) };

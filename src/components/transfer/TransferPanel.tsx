@@ -6,7 +6,7 @@
  * queue, the audit log, clearing the history).
  */
 import { settle } from '../../lib/motion';
-import { TERMINAL_HERE_EVENT } from '../../lib/terminalHere';
+import { TERMINAL_HERE_EVENT, TERMINAL_RUN_EVENT } from '../../lib/terminalHere';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   ChevronUp,
@@ -135,7 +135,11 @@ export function TransferPanel({ expanded: expandedProp, onExpandedChange }: Tran
   useEffect(() => {
     const show = () => open('ssh');
     window.addEventListener(TERMINAL_HERE_EVENT, show);
-    return () => window.removeEventListener(TERMINAL_HERE_EVENT, show);
+    window.addEventListener(TERMINAL_RUN_EVENT, show);
+    return () => {
+      window.removeEventListener(TERMINAL_HERE_EVENT, show);
+      window.removeEventListener(TERMINAL_RUN_EVENT, show);
+    };
   });
 
   const exportAudit = async () => {

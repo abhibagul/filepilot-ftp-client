@@ -70,6 +70,11 @@ export interface TerminalTab {
   activePaneId?: string;
   splitSizes?: number[];
   maximizedPaneId?: string;
+  /** Its own login's key options and saved connection (a tab a plugin opened for a server). */
+  options?: Record<string, string>;
+  profileId?: string;
+  /** Typed once the shell is ready (a plugin's command, e.g. docker exec). */
+  runOnConnect?: string;
 }
 
 export interface MacroSnippet {

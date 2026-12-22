@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow, Waypoints, GitBranch } from 'lucide-react';
+import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow, Waypoints, GitBranch, SquareTerminal, Database } from 'lucide-react';
 import { PERMISSIONS, PERMISSION_TEXT } from '../../lib/pluginContributions';
 import { PLUGIN_TYPES, starterFiles } from '../../lib/pluginStarter';
 import { PANEL_ICON_NAMES } from '../plugins/PluginParts';
@@ -31,6 +31,8 @@ const PARTS = [
       { id: 'programs', label: 'Opening programs', icon: AppWindow },
       { id: 'routes', label: 'Routing connections', icon: Waypoints },
       { id: 'folders', label: 'Folder views and Git', icon: GitBranch },
+      { id: 'servers', label: 'Server panels and the terminal', icon: SquareTerminal },
+      { id: 'databases', label: 'Databases', icon: Database },
       { id: 'settings', label: 'Settings', icon: KeyRound },
       { id: 'debug', label: 'Testing and debugging', icon: Bug },
       { id: 'publish', label: 'Publishing', icon: Send },
@@ -589,6 +591,52 @@ JSON.parse(r.body);                                      // { IsTor: true, IP: '
               confirms each one. Options that point git at other files or programs (<code className={c}>-c</code>, <code className={c}>--output</code>,{' '}
               <code className={c}>--no-index</code>…) are refused, and tokens in remote addresses are left out of what git prints.
             </P>
+          </Section>
+
+          <Section id="servers" title="Server panels and the terminal">
+            <P>
+              A panel with <code className={c}>{'"server": true'}</code> in the manifest follows the SSH server open in the pane in front (else
+              in the other pane): its render(ctx) gets <code className={c}>{'ctx.connection'}</code> (<code className={c}>{'{ id, name, production }'}</code>,
+              or null when no SSH server is open), and <code className={c}>ctx.ssh(command)</code> runs there. That is how a plugin shows what
+              runs on a server, such as its Docker containers. <code className={c}>{"ctx.openTab('logs', { title, state, server: true })"}</code>{' '}
+              opens a tab that stays with that server.
+            </P>
+            <P>
+              <code className={c}>{"ctx.terminal('docker exec -it web sh', { title: 'web' })"}</code> opens FilePilot's own SSH terminal on the
+              server in a new tab and types the command once the shell is ready (needs <code className={c}>ssh</code>, only while the person is
+              there). The terminal signs in with the connection's password or key; the plugin never sees them.
+            </P>
+          </Section>
+
+          <Section id="databases" title="Databases">
+            <P>
+              With the <code className={c}>database</code> permission a plugin opens MySQL, MariaDB, PostgreSQL and SQLite databases through{' '}
+              <code className={c}>FilePilotAPI.db</code>. <code className={c}>{"open({ engine, host, port, user, password, database, via })"}</code>{' '}
+              connects directly, or with <code className={c}>via</code> (a saved SSH connection's id from <code className={c}>db.servers()</code>)
+              through that server, so a database only the server can reach (127.0.0.1:3306) works from here. The person allows each server once.
+              Keep passwords with <code className={c}>saveSecret</code> and open with <code className={c}>{"{ secret: 'name' }"}</code>: FilePilot
+              reads the keychain, not the plugin.
+            </P>
+            <P>
+              <code className={c}>{'query(handle, sql, params, { maxRows })'}</code> runs one or more statements and gives a result each:{' '}
+              <code className={c}>{'{ columns, rows, rowCount, truncated, rowsAffected, lastInsertId }'}</code>. Each <code className={c}>?</code>{' '}
+              outside strings and comments takes the next value of <code className={c}>params</code>, written as a literal nothing can break
+              out of. Binary values come as <code className={c}>{'{ $bytes, size }'}</code>, very long text cut as{' '}
+              <code className={c}>{'{ $text, size }'}</code>. <code className={c}>cancel(handle)</code> stops a running query on the server.
+            </P>
+            <P>
+              <code className={c}>export</code> (CSV, JSON or INSERTs), <code className={c}>dump</code> (structure and data as SQL, .sql.gz) and{' '}
+              <code className={c}>import</code> (a .sql file, MySQL DELIMITER and pg_dump COPY included) read and write files the person picks,
+              with a progress card and Stop; FilePilot asks before an import. SQLite files are those the person chose (
+              <code className={c}>db.pickFile()</code>, or a command run on the file with <code className={c}>ctx.openDatabase</code>); a file on
+              a server is opened as a copy that <code className={c}>saveBack(handle)</code> puts back.
+            </P>
+            <Code copy>{`const [server] = await FilePilotAPI.db.servers();
+const db = await FilePilotAPI.db.open({ engine: 'mysql', via: server.id, host: '127.0.0.1', user: 'shop', secret: 'shop-db', database: 'shop' });
+const [r] = await FilePilotAPI.db.query(db.handle, 'SELECT id, email FROM customers WHERE country = ? LIMIT 50', ['DE']);
+r.columns;   // [{ name: 'id', type: 'INT' }, { name: 'email', type: 'VARCHAR' }]
+r.rows;      // [[1, 'a@example.com'], …]
+await FilePilotAPI.db.dump(db.handle, { name: 'shop' });   // the person picks where`}</Code>
           </Section>
 
           <Section id="settings" title="Settings">

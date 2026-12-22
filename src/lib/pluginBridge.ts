@@ -248,7 +248,7 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       const manifest = lookup(pluginId)?.manifest as (PluginInfo & { panels?: { id: string; title: string }[] }) | undefined;
       const panel = manifest?.panels?.find((p) => p.id === panelId);
       if (!panel) throw new Error(`${name} has no panel “${panelId}” (manifest "panels")`);
-      const o = (a[1] && typeof a[1] === 'object' ? a[1] : {}) as { title?: unknown; state?: unknown; folder?: unknown };
+      const o = (a[1] && typeof a[1] === 'object' ? a[1] : {}) as { title?: unknown; state?: unknown; folder?: unknown; server?: unknown };
       // For a folder it was given: its own, or a folder above what it was given (a repository's top).
       let folder = inv.folder;
       if (typeof o.folder === 'string' && o.folder) {
@@ -258,7 +258,78 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       }
       const state = o.state === undefined ? null : JSON.parse(JSON.stringify(o.state));
       if (JSON.stringify(state ?? null).length > 64 * 1024) throw new Error('openTab: the state is limited to 64 KB');
-      useFileSystemStore.getState().addPluginPanelTab(pluginId, panelId, String(o.title ?? panel.title).slice(0, 80), folder ? { folder, state } : { folder: null, state });
+      // { server: true }: the tab stays with the server this runs for (e.g. a container's log).
+      const server = o.server === true && !folder ? inv.grants.sshServer : undefined;
+      if (o.server === true && !server) throw new Error(`${name} has no server here to open a tab for`);
+      useFileSystemStore.getState().addPluginPanelTab(pluginId, panelId, String(o.title ?? panel.title).slice(0, 80), folder ? { folder, state } : server ? { folder: null, state, server } : { folder: null, state });
+      return null;
+    }
+    case 'openDatabase': {
+      if (!has(pluginId, 'database')) throw new Error(`${name} has no permission to open databases (it needs "database")`);
+      const spec = (a[0] && typeof a[0] === 'object' ? a[0] : {}) as Record<string, unknown>;
+      const { openDatabase } = await import('./pluginDatabase');
+      // A SQLite file this run was given (a command on the file).
+      let given: { connection: string | null; path: string } | undefined;
+      if (String(spec.engine).toLowerCase() === 'sqlite' && typeof spec.file === 'string') {
+        const grant = readGrant(inv.grants, spec.file, 'this');
+        if (grant && grant.kind === 'file') {
+          const profileId = grant.connectionId === 'local' ? null : (useConnectionStore.getState().sessions[grant.connectionId]?.profileId ?? null);
+          if (grant.connectionId === 'local' || profileId) {
+            given = { connection: profileId, path: spec.file };
+            spec.connection = profileId;
+          }
+        }
+      }
+      return openDatabase(pluginId, name, spec, given);
+    }
+    case 'dumpDatabase':
+    case 'exportRows': {
+      if (!has(pluginId, 'database')) throw new Error(`${name} has no permission to open databases (it needs "database")`);
+      if (!has(pluginId, 'files:write')) throw new Error(`${name} has no permission to save files (it needs "files:write")`);
+      const handle = String(a[0] ?? '');
+      const o = (a[1] && typeof a[1] === 'object' ? a[1] : {}) as Record<string, unknown>;
+      const to = String(o.to ?? '');
+      // Only a file on this computer, in a folder this run was given.
+      const grant = writeGrant(inv.grants, to, 'this');
+      if (!grant || grant.connectionId !== 'local') throw new Error(`${name} may only save into a folder on this computer it was given, not ${to}`);
+      if (!/\.(sql|sql\.gz|gz|csv|json)$/i.test(to)) throw new Error('Save as .sql, .sql.gz, .csv or .json');
+      const { writeDatabaseFile } = await import('./pluginDatabase');
+      const r = await writeDatabaseFile(pluginId, method === 'dumpDatabase' ? 'dump' : 'export', handle, to, o);
+      inv.log(`Saved ${to}`);
+      return r;
+    }
+    case 'openFolder': {
+      // A folder of the server this runs for, shown in the file pane (e.g. a container's data).
+      if (!has(pluginId, 'ssh')) throw new Error(`${name} has no permission to work on servers (it needs "ssh")`);
+      if (!inv.interactive) throw new Error(`${name} can only open a folder while you are there`);
+      const server = inv.grants.sshServer;
+      if (!server) throw new Error(`${name} has no server here to open a folder on`);
+      const folderPath = String(a[0] ?? '');
+      if (!folderPath.startsWith('/') || folderPath.includes('\0')) throw new Error('openFolder: give a full path on the server, e.g. /var/www');
+      const fs = useFileSystemStore.getState();
+      const front = fs.tabs.find((t) => t.id === fs.activeTabId);
+      if (front?.connectionId !== server || (front.type ?? 'file-browser') !== 'file-browser') {
+        const tab = fs.tabs.find((t) => t.connectionId === server && (t.type ?? 'file-browser') === 'file-browser');
+        if (tab) fs.setActiveTabId(tab.id);
+        else fs.addTab(undefined, server);
+      }
+      await useFileSystemStore.getState().navigateRemote(server, folderPath);
+      return null;
+    }
+    case 'terminal': {
+      if (!has(pluginId, 'ssh')) throw new Error(`${name} has no permission to run SSH commands (it needs "ssh")`);
+      if (!inv.interactive) throw new Error(`${name} can only open a terminal while you are there`);
+      const server = inv.grants.sshServer;
+      if (!server) throw new Error(`${name} was given no server to open a terminal on`);
+      await sshConsent(pluginId, name, server, true);
+      const credentials = useConnectionStore.getState().sshCredentials(server);
+      if (!credentials) throw new Error('That server is not an SFTP (SSH) connection');
+      const command = String(a[0] ?? '');
+      if (!command.trim() || command.includes('\n') || command.includes('\r')) throw new Error('terminal(): give one command line');
+      const o = (a[1] && typeof a[1] === 'object' ? a[1] : {}) as { title?: unknown };
+      inv.log(`Terminal: $ ${command}`);
+      const { runInTerminal } = await import('./terminalHere');
+      runInTerminal({ title: String(o.title ?? name).slice(0, 60), command, credentials });
       return null;
     }
     case 'ssh': {
@@ -343,18 +414,38 @@ async function sshConsent(pluginId: string, name: string, server: string, intera
  * A bar, panel or tab of a plugin shown for a folder: what it may use while
  * it is drawn or a button of it runs (read in the folder, git there).
  */
-export function runInFolder<T>(pluginId: string, folder: FolderContext | null, run: (invocation: string, info: ReturnType<typeof folderInfo> | null) => Promise<T>): Promise<T> {
+export function runInFolder<T>(
+  pluginId: string,
+  folder: FolderContext | null,
+  run: (invocation: string, info: ReturnType<typeof folderInfo> | null, connection: PanelConnection | null) => Promise<T>,
+  server?: string | null,
+): Promise<T> {
   const conn = folder?.connectionId ?? 'local';
+  // A panel that follows a server (no folder): SSH commands there, no files.
+  const sshServer = folder?.connectionId ?? server ?? undefined;
   const inv: Invocation = {
     pluginId,
-    grants: { places: folder ? [{ connectionId: conn, path: folder.root, kind: 'folder' }] : [], sshServer: folder?.connectionId ?? undefined },
+    grants: { places: folder ? [{ connectionId: conn, path: folder.root, kind: 'folder' }] : [], sshServer },
     interactive: true,
     allowProduction: false,
     log: (line) => logTo(pluginId, 'info', line),
-    connectionId: folder?.connectionId ?? undefined,
+    connectionId: sshServer,
     folder: folder ?? undefined,
   };
-  return withInvocation(inv, (id) => run(id, folder ? folderInfo(folder) : null));
+  return withInvocation(inv, (id) => run(id, folder ? folderInfo(folder) : null, sshServer ? panelConnection(sshServer) : null));
+}
+
+/** The server a panel is shown for, as the plugin sees it (its name, never its address). */
+export interface PanelConnection {
+  id: string | null;
+  name: string;
+  production: boolean;
+}
+
+function panelConnection(connectionId: string): PanelConnection {
+  const profile = profileOf(connectionId);
+  const session = useConnectionStore.getState().sessions[connectionId];
+  return { id: profile?.id ?? null, name: profile?.name ?? session?.info.host ?? connectionId, production: !!(profile && isProduction(profile)) };
 }
 
 async function withInvocation<T>(inv: Invocation, run: (id: string) => Promise<T>): Promise<T> {

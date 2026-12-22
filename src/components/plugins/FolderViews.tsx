@@ -136,7 +136,28 @@ export function TextDiffHost() {
 
 /** A plugin's side panel; one that follows a folder view (manifest panel "folderView") gets the folder. */
 export function SidebarPluginPanel({ pluginId, panelId }: { pluginId: string; panelId: string }) {
-  const viewId = usePluginStore((s) => s.plugins.find((p) => p.manifest.id === pluginId)?.manifest.panels?.find((p) => p.id === panelId)?.folderView);
-  const place = usePanelFolder(pluginId, viewId);
+  const spec = usePluginStore(
+    useShallow((s) => {
+      const p = s.plugins.find((x) => x.manifest.id === pluginId)?.manifest.panels?.find((x) => x.id === panelId);
+      return { viewId: p?.folderView, server: !!p?.server };
+    }),
+  );
+  const folderPlace = usePanelFolder(pluginId, spec.viewId);
+  const server = usePanelServer();
+  const place = spec.viewId ? folderPlace : spec.server ? { folder: null, server } : undefined;
   return <PluginPanelView pluginId={pluginId} panelId={panelId} place={place} />;
+}
+
+/**
+ * The SSH server a panel follows (manifest panel "server"): the one open in
+ * the pane in front, else in the other pane; null when neither is SSH.
+ */
+export function usePanelServer(): string | null {
+  const activePane = useFileSystemStore((s) => s.activePane);
+  const left = useFileSystemStore((s) => s.leftConnectionId);
+  const right = useConnectionStore((s) => s.activeConnection?.connection_id ?? null);
+  const sessions = useConnectionStore((s) => s.sessions);
+  const ssh = (id: string | null | undefined) => (id && String(sessions[id]?.info.protocol ?? '').toLowerCase() === 'sftp' ? id : null);
+  const front = activePane === 'local' ? ssh(left) : ssh(right);
+  return front ?? (activePane === 'local' ? ssh(right) : ssh(left));
 }

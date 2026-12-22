@@ -285,7 +285,7 @@ pub async fn load_plugin_script(
 
 /// Permissions a plugin may ask for. Anything else is refused at install:
 /// an unknown permission could be one a newer FilePilot gives meaning to.
-pub const KNOWN_PERMISSIONS: [&str; 8] = ["network", "files:read", "files:write", "ssh", "uploads", "programs", "proxy", "git"];
+pub const KNOWN_PERMISSIONS: [&str; 9] = ["network", "files:read", "files:write", "ssh", "uploads", "programs", "proxy", "git", "database"];
 
 fn check_known_permissions(manifest: &Value) -> Result<(), String> {
     let unknown: Vec<String> = manifest

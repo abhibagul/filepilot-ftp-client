@@ -12,6 +12,30 @@ export function openTerminalHere(path: string) {
   window.dispatchEvent(new CustomEvent(TERMINAL_HERE_EVENT, { detail: { path } }));
 }
 
+/**
+ * A command to run in a new SSH tab (a plugin's "shell into this
+ * container"): the server's login and the command, taken once by the terminal.
+ */
+export interface TerminalRun {
+  title: string;
+  command: string;
+  credentials: { host: string; port?: number; username?: string; password?: string; options?: Record<string, string>; profile_id?: string };
+}
+
+let pendingRuns: TerminalRun[] = [];
+export const TERMINAL_RUN_EVENT = 'filepilot:terminal-run';
+
+export function runInTerminal(run: TerminalRun) {
+  pendingRuns.push(run);
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(TERMINAL_RUN_EVENT));
+}
+
+export function takeTerminalRuns(): TerminalRun[] {
+  const r = pendingRuns;
+  pendingRuns = [];
+  return r;
+}
+
 /** The folder asked for, once (null when there is none). */
 export function takeTerminalDir(): string | null {
   const p = pending;

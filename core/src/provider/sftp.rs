@@ -59,6 +59,19 @@ impl SftpProvider {
         self.sftp.as_ref().ok_or(ProviderError::NotConnected)
     }
 
+    /// A TCP connection from the server to `host`:`port` (SSH port forwarding),
+    /// e.g. to a database only the server can reach. Servers with forwarding
+    /// turned off (AllowTcpForwarding no) refuse it.
+    pub async fn open_direct_tcpip(&self, host: &str, port: u16) -> Result<russh::ChannelStream<client::Msg>, ProviderError> {
+        let session = self.session.as_ref().ok_or(ProviderError::NotConnected)?.clone();
+        let handle = session.lock().await;
+        let channel = handle
+            .channel_open_direct_tcpip(host, port as u32, "127.0.0.1", 0u32)
+            .await
+            .map_err(|e| ProviderError::ConnectionFailed(format!("the server did not open a connection to {}:{} ({})", host, port, e)))?;
+        Ok(channel.into_stream())
+    }
+
     /// An interactive shell with a terminal of `cols` × `rows` (xterm-256color).
     pub async fn open_shell(&self, cols: u32, rows: u32) -> Result<russh::Channel<client::Msg>, ProviderError> {
         let session = self.session.as_ref().ok_or(ProviderError::NotConnected)?.clone();

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { takeTerminalDir, cdCommand, shellWord, TERMINAL_HERE_EVENT, looksLikePrompt, quietCdCommand } from '../../lib/terminalHere';
+import { takeTerminalDir, cdCommand, shellWord, TERMINAL_HERE_EVENT, TERMINAL_RUN_EVENT, takeTerminalRuns, looksLikePrompt, quietCdCommand } from '../../lib/terminalHere';
 import { Terminal } from 'xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import { SearchAddon } from 'xterm-addon-search';
@@ -901,6 +901,41 @@ export function SshTerminalPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTabId, tabs]);
 
+  // A plugin's command (e.g. a shell in a Docker container): a new tab for
+  // its server, which types the command once the shell is ready.
+  useEffect(() => {
+    const open = () => {
+      const runs = takeTerminalRuns();
+      if (!runs.length) return;
+      const added: TerminalTab[] = runs.map((r) => {
+        const id = crypto.randomUUID();
+        return {
+          id,
+          name: r.title.slice(0, 60),
+          host: r.credentials.host,
+          port: String(r.credentials.port || 22),
+          user: r.credentials.username || 'root',
+          pass: r.credentials.password || '',
+          options: r.credentials.options,
+          profileId: r.credentials.profile_id,
+          runOnConnect: r.command,
+          connectionStatus: 'disconnected',
+          currentDir: '~',
+          layout: 'single',
+          panes: [id],
+          activePaneId: id,
+        };
+      });
+      setTabs((prev) => [...prev, ...added]);
+      setActiveTabId(added[added.length - 1].id);
+      setShowSettings(false);
+    };
+    open();
+    window.addEventListener(TERMINAL_RUN_EVENT, open);
+    return () => window.removeEventListener(TERMINAL_RUN_EVENT, open);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Sync directory from SFTP panel to active SSH terminal PTY (Bi-directional follow)
   useEffect(() => {
     if (!syncSftpToSsh || !activeTabId || !remotePath) return;
@@ -1352,8 +1387,9 @@ export function SshTerminalPanel() {
       port,
       username: tab.user,
       password: tab.pass || undefined,
-      options: sameServer ? lastConnectRequest?.options || undefined : undefined,
-      profile_id: sameServer ? useConnectionStore.getState().activeProfileId || undefined : undefined,
+      // A tab opened for a server (a plugin's) has its own key options.
+      options: tab.options ?? (sameServer ? lastConnectRequest?.options || undefined : undefined),
+      profile_id: tab.profileId ?? (sameServer ? useConnectionStore.getState().activeProfileId || undefined : undefined),
     };
 
     invoke('start_ssh_pty_session', {
@@ -1370,8 +1406,9 @@ export function SshTerminalPanel() {
 
         // Auto-align directory on connection and force shell profile and color aliases
         setTimeout(() => {
-          // "Open terminal here" wins over the folder the pane shows.
-          const currentRemotePath = takeTerminalDir() ?? useFileSystemStore.getState().remotePath;
+          // "Open terminal here" wins over the folder the pane shows. A plugin's
+          // tab runs its command where the login starts.
+          const currentRemotePath = tab.runOnConnect ? '' : (takeTerminalDir() ?? useFileSystemStore.getState().remotePath);
           const tabSftpHome = currentRemotePath || '/';
           setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, sftpHomeDir: tabSftpHome } : t));
 
@@ -1386,6 +1423,12 @@ export function SshTerminalPanel() {
             const initCmd = `export TERM=xterm-256color; [ -f /etc/profile ] && . /etc/profile; [ -f ~/.bashrc ] && . ~/.bashrc; alias ls='ls --color=auto' 2>/dev/null; alias grep='grep --color=auto' 2>/dev/null; export LS_COLORS="di=1;32"; echo "===FP_HOME:\$HOME==="; clear\n`;
             const initBytes = Array.from(new TextEncoder().encode(initCmd));
             invoke('write_ssh_input', { tabId: paneId, data: initBytes }).catch(() => {});
+          }
+          // Once: a reconnect of this tab does not run it again.
+          if (tab.runOnConnect && paneId === tab.id) {
+            const run = `${tab.runOnConnect}\n`;
+            setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, runOnConnect: undefined } : t)));
+            invoke('write_ssh_input', { tabId: paneId, data: Array.from(new TextEncoder().encode(run)) }).catch(() => {});
           }
         }, 800);
 

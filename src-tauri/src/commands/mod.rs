@@ -37,3 +37,4 @@ pub mod programs;
 pub mod routes;
 pub mod mcp;
 pub mod web;
+pub mod database;

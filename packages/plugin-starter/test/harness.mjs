@@ -50,6 +50,13 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  *   programOutput?: (name: string, program: string, args: string[]) => string[],
  *   git?: (args: string[], cwd: string, server: string | null) => { code?: number, stdout?: string, stderr?: string } | string,
  *   confirmGit?: boolean,
+ *   database?: {
+ *     query?: (sql: string, params: unknown[] | null, spec: object) => object[] | object,
+ *     open?: (spec: object) => object | void,
+ *     files?: Array<{ connection: string | null, path: string }>,
+ *     pick?: { file?: string | null, export?: string | null, dump?: string | null, import?: string | null },
+ *     confirmImport?: boolean,
+ *   },
  * }} [options]
  *
  * `programs`: the programs "on this computer" (full paths) that
@@ -60,8 +67,12 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  * `programOutput`: the lines a background program writes (programStatus).
  * `git`: what git answers (ctx.git), e.g. by its first argument;
  * `confirmGit: false`: the person declines git commands that change things.
+ * `database`: what databases answer (FilePilotAPI.db): `query` gives the
+ * results of SQL (a list of { columns, rows, rowsAffected } or one), `open`
+ * may throw to fail a connection, `pick` is what the person picks in the
+ * file dialogs (null: cancels), `confirmImport: false` declines imports.
  */
-export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {}, programs = [], platform = 'windows', launch, allowPrograms = true, connections = [], proxies = [], programOutput, git, confirmGit = true } = {}) {
+export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {}, programs = [], platform = 'windows', launch, allowPrograms = true, connections = [], proxies = [], programOutput, git, confirmGit = true, database = {} } = {}) {
   // `dir`: another plugin folder (a URL or a path), e.g. a test fixture.
   const base = dir ? (dir instanceof URL ? dir : pathToFileURL(String(dir))) : root;
   const folder = base.href.endsWith('/') ? base : new URL(`${base.href}/`);
@@ -71,7 +82,7 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
   const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), folderViews: new Map(), settings: new Map(), protocol: null, check: null, onUpload: null };
   // Settings listed in manifest.json come first; the code may add more.
   for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
-  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {}, git: [], diffs: [], tabs: [] };
+  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {}, git: [], diffs: [], tabs: [], terminals: [], folders: [], db: { opened: [], queries: [], exports: [], dumps: [], imports: [], closed: [], savedBack: [] } };
   const store = new Map(Object.entries(files).map(([p, d]) => [norm(p), typeof d === 'string' ? new TextEncoder().encode(d) : d]));
   const need = (p, what) => {
     if (!permissions.has(p)) throw new Error(`${manifest.name} has no permission to ${what} (it needs "${p}" in manifest.json)`);
@@ -84,7 +95,41 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     if (/[\\/]/.test(want)) return programs.find((p) => norm(p).toLowerCase() === norm(want).toLowerCase()) ?? null;
     return programs.find((p) => programName(p).toLowerCase() === programName(want).toLowerCase()) ?? null;
   };
-  const FilePilotAPI = Object.freeze({
+    // Databases the plugin opened (FilePilotAPI.db), as FilePilot keeps them.
+  let dbFiles = (database.files || []).map((f) => ({ connection: f.connection ?? null, path: String(f.path) }));
+  const dbOpenHandles = new Map();
+  let dbSeq = 0;
+  const dbHandle = (handle) => {
+    const h = dbOpenHandles.get(String(handle));
+    if (!h) throw new Error('That database is not open (open it again)');
+    return h;
+  };
+  const dbOpen = async (spec, given = null) => {
+    const engine = String(spec.engine || '').toLowerCase();
+    if (!['mysql', 'mariadb', 'postgres', 'sqlite'].includes(engine)) throw new Error(`Open a mysql, mariadb, postgres or sqlite database (not "${engine}")`);
+    let production = false;
+    if (engine === 'sqlite') {
+      const file = { connection: spec.connection ?? null, path: String(spec.file || '') };
+      const same = (f) => f.path === file.path && (f.connection ?? null) === file.connection;
+      if (!(given && same(given)) && !dbFiles.some(same)) throw new Error(`${manifest.name} may only open SQLite files you chose (pick one, or run it on the file)`);
+      if (!dbFiles.some(same)) dbFiles.unshift(file);
+    } else if (spec.via) {
+      const c = connections.find((x) => x.id === spec.via);
+      if (!c) throw new Error('That saved connection is not there anymore');
+      production = !!c.production;
+    } else if (!spec.host) {
+      throw new Error('Give the database server (host), or a saved SSH connection to reach it through (via)');
+    }
+    if (database.open) await database.open(JSON.parse(JSON.stringify(spec)));
+    const handle = `db-${++dbSeq}`;
+    const kind = engine === 'mariadb' ? 'mysql' : engine;
+    dbOpenHandles.set(handle, { spec: JSON.parse(JSON.stringify(spec)) });
+    record.db.opened.push({ handle, ...JSON.parse(JSON.stringify(spec)) });
+    const server = { mysql: engine === 'mariadb' ? 'MariaDB 10.11' : 'MySQL 8.0', postgres: 'PostgreSQL 16', sqlite: 'SQLite 3.45' }[kind];
+    return { handle, engine: kind, server, version: server.split(' ')[1], database: engine === 'sqlite' ? spec.file : spec.database ?? null, tunnel: !!spec.via, production, name: `${spec.database || spec.file || engine}` };
+  };
+
+const FilePilotAPI = Object.freeze({
     registerStep: (id, fn) => registered.steps.set(id, fn),
     registerCommand: (id, fn) => registered.commands.set(id, fn),
     registerPreview: (id, fn) => registered.previews.set(id, fn),
@@ -183,6 +228,84 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
       need('proxy', 'route your connections');
       return proxies.includes(Number(port));
     },
+    db: Object.freeze({
+      servers: async () => {
+        need('database', 'open databases');
+        return connections.filter((c) => (c.protocol || 'sftp') === 'sftp').map((c) => ({ id: c.id, name: c.name, production: !!c.production }));
+      },
+      files: async () => {
+        need('database', 'open databases');
+        return dbFiles.map((f) => ({ ...f }));
+      },
+      forgetFile: async (f = {}) => {
+        need('database', 'open databases');
+        dbFiles = dbFiles.filter((x) => !(x.path === f.path && (x.connection ?? null) === (f.connection ?? null)));
+      },
+      pickFile: async () => {
+        need('database', 'open databases');
+        const path = database.pick?.file ?? null;
+        if (!path) return null;
+        dbFiles.unshift({ connection: null, path });
+        return { connection: null, path };
+      },
+      open: async (spec = {}) => {
+        need('database', 'open databases');
+        return dbOpen(spec);
+      },
+      query: async (handle, sql, params, options = {}) => {
+        need('database', 'open databases');
+        const h = dbHandle(handle);
+        record.db.queries.push({ handle, sql: String(sql), params: params ?? null });
+        const r = database.query ? await database.query(String(sql), params ?? null, h.spec) : [];
+        const list = Array.isArray(r) ? r : [r];
+        const max = Number(options.maxRows) > 0 ? Number(options.maxRows) : 1000;
+        return list.map((x) => {
+          const rows = x.rows || [];
+          return { columns: x.columns || [], rows: rows.slice(0, max), rowCount: x.rowCount ?? rows.length, truncated: rows.length > max, rowsAffected: x.rowsAffected ?? 0, lastInsertId: x.lastInsertId ?? null };
+        });
+      },
+      cancel: async (handle) => {
+        dbHandle(handle);
+        return false;
+      },
+      close: async (handle) => {
+        need('database', 'open databases');
+        record.db.closed.push(handle);
+        dbOpenHandles.delete(handle);
+      },
+      export: async (handle, options = {}) => {
+        need('database', 'open databases');
+        dbHandle(handle);
+        const path = database.pick?.export === undefined ? `/picked/${options.name || 'export'}.${options.format || 'csv'}` : database.pick.export;
+        if (!path) return null;
+        if ((options.format || 'csv') === 'sql' && !options.table) throw new Error('An SQL export needs the table its rows go into');
+        record.db.exports.push({ handle, path, ...JSON.parse(JSON.stringify(options)) });
+        return { path, rows: 0 };
+      },
+      dump: async (handle, options = {}) => {
+        need('database', 'open databases');
+        dbHandle(handle);
+        const path = database.pick?.dump === undefined ? `/picked/${options.name || 'database'}.sql.gz` : database.pick.dump;
+        if (!path) return null;
+        record.db.dumps.push({ handle, path, ...JSON.parse(JSON.stringify(options)) });
+        return { path, tables: 0, rows: 0, views: 0, notes: [] };
+      },
+      import: async (handle, options = {}) => {
+        need('database', 'open databases');
+        dbHandle(handle);
+        const path = database.pick?.import === undefined ? '/picked/import.sql' : database.pick.import;
+        if (!path || database.confirmImport === false) return null;
+        record.db.imports.push({ handle, path, keepGoing: options.keepGoing === true });
+        return { path, statements: 0, failed: 0, errors: [] };
+      },
+      saveBack: async (handle) => {
+        need('database', 'open databases');
+        const h = dbHandle(handle);
+        if (!h.spec.connection) throw new Error('This database is not a copy of a file on a server');
+        record.db.savedBack.push(handle);
+        return h.spec.file;
+      },
+    }),
     http: async (url, options = {}) => {
       need('network', 'use the internet');
       if (options.viaRoute) {
@@ -238,6 +361,20 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     let stopped = false;
     const notStopped = () => {
       if (stopped) throw new Error('Stopped');
+    };
+    // A backup or export into a folder this run was given (a step's folder on this computer).
+    const dbToFile = async (kind, handle, options) => {
+      need('database', 'open databases');
+      need('files:write', 'save files');
+      dbHandle(handle);
+      const to = String(options.to || '');
+      const ok = places.some((p) => (p.side ?? 'this') === 'this' && !p.connection && (p.kind === 'folder' ? within(p.path, to) : norm(parentOf(p.path)) === norm(parentOf(to))));
+      if (!ok) throw new Error(`${manifest.name} may only save into a folder on this computer it was given, not ${to}`);
+      if (!/\.(sql|sql\.gz|gz|csv|json)$/i.test(to)) throw new Error('Save as .sql, .sql.gz, .csv or .json');
+      if (kind === 'export' && (options.format || 'csv') === 'sql' && !options.table) throw new Error('An SQL export needs the table its rows go into');
+      record.db[kind === 'dump' ? 'dumps' : 'exports'].push({ handle, path: to, ...JSON.parse(JSON.stringify(options)) });
+      record.written[to] = `<${kind} of ${handle}>`;
+      return kind === 'dump' ? { path: to, tables: 0, rows: 0, views: 0, notes: [] } : { path: to, rows: 0 };
     };
     const ctx = Object.freeze({
       ...extra,
@@ -388,7 +525,8 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
       openTab: async (panelId, options = {}) => {
         if (!(manifest.panels || []).some((p) => p.id === panelId)) throw new Error(`${manifest.name} has no panel “${panelId}” (manifest "panels")`);
         const folder = options.folder ? { root: String(options.folder), path: String(options.folder), pane: run.folder ? run.folder.pane : 'local', server: run.folder ? run.folder.server : run.server || null, connection: null } : run.folder || null;
-        record.tabs.push({ panelId, title: options.title, state: options.state === undefined ? null : JSON.parse(JSON.stringify(options.state)), folder });
+        if (options.server === true && !sshServer) throw new Error(`${manifest.name} has no server here to open a tab for`);
+        record.tabs.push({ panelId, title: options.title, state: options.state === undefined ? null : JSON.parse(JSON.stringify(options.state)), folder, ...(options.server === true && !options.folder ? { server: sshServer } : {}) });
       },
       ssh: async (command) => {
         notStopped();
@@ -396,6 +534,29 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
         if (!sshServer) throw new Error(`${manifest.name} was given no server to run commands on`);
         record.commands.push(command);
         return ssh ? ssh(command) : '';
+      },
+      terminal: async (command, options = {}) => {
+        need('ssh', 'run SSH commands');
+        if (run.step) throw new Error(`${manifest.name} can only open a terminal while you are there`);
+        if (!sshServer) throw new Error(`${manifest.name} was given no server to open a terminal on`);
+        const c = String(command);
+        if (!c.trim() || /[\r\n]/.test(c)) throw new Error('terminal(): give one command line');
+        record.terminals.push({ server: sshServer, command: c, title: options.title ?? manifest.name });
+      },
+      openFolder: async (path) => {
+        need('ssh', 'work on servers');
+        if (run.step) throw new Error(`${manifest.name} can only open a folder while you are there`);
+        if (!sshServer) throw new Error(`${manifest.name} has no server here to open a folder on`);
+        if (!String(path).startsWith('/')) throw new Error('openFolder: give a full path on the server, e.g. /var/www');
+        record.folders.push({ server: sshServer, path: String(path) });
+      },
+      dumpDatabase: async (handle, options = {}) => dbToFile('dump', handle, options),
+      exportRows: async (handle, options = {}) => dbToFile('export', handle, options),
+      openDatabase: async (spec = {}) => {
+        need('database', 'open databases');
+        const own = places.find((p) => p.kind === 'file' && spec.file && norm(p.path) === norm(String(spec.file)));
+        const given = String(spec.engine).toLowerCase() === 'sqlite' && own ? { connection: sshServer ? `profile-${sshServer}` : null, path: String(spec.file) } : null;
+        return dbOpen(given ? { ...spec, connection: given.connection } : spec, given);
       },
     });
     return { ctx, log, progress, asked };
@@ -406,7 +567,10 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     const f = place.folder || null;
     const folder = f ? { root: f.root, path: f.path || f.root, pane: f.server ? 'remote' : 'local', server: f.server || null, connection: f.server ? { id: `profile-${f.server}`, name: f.server, production: !!f.production } : null } : null;
     const places = folder ? [{ path: folder.root, kind: 'folder' }] : [];
-    return context(places, { folder, state: place.state === undefined ? null : place.state }, folder?.server || null, { folder, server: folder?.server || null }).ctx;
+    // A panel that follows a server (manifest panel "server"): { server: 'Live' }.
+    const server = folder?.server || place.server || null;
+    const connection = folder ? folder.connection : place.server ? { id: `profile-${place.server}`, name: place.server, production: !!place.production } : null;
+    return context(places, { folder, state: place.state === undefined ? null : place.state, connection }, server, { folder, server }).ctx;
   };
   const message = (r) => (r === undefined || r === null ? undefined : typeof r === 'string' ? r : (r.message ?? r.title));
   /** What FilePilot keeps of a result (a plain copy: the plugin's objects come from its sandbox). */
@@ -428,8 +592,8 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
       for (const f of def?.fields || []) {
         const v = params[f.key];
         if (f.type === 'location' && v) {
-          if (f.pick !== 'folder') places.push({ path: v.path, kind: 'file' });
-          if (f.pick !== 'file') places.push({ path: v.path, kind: 'folder' });
+          if (f.pick !== 'folder') places.push({ path: v.path, kind: 'file', connection: v.server || null });
+          if (f.pick !== 'file') places.push({ path: v.path, kind: 'folder', connection: v.server || null });
         }
         if (f.type === 'connection' && v) sshServer ??= v;
       }
@@ -565,7 +729,8 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     /**
      * The HTML a panel shows now. `place`: { folder, state } for a panel
      * that follows a folder view or a tab opened with ctx.openTab; folder:
-     * { root, path?, server? } (server: null for this computer).
+     * { root, path?, server? } (server: null for this computer); { server,
+     * production?, state? } for a panel that follows a server.
      */
     async renderPanel(id, place) {
       const panel = registered.panels.get(id);

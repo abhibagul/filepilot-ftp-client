@@ -117,6 +117,10 @@ function __context(invocation, extra) {
     /** Start a program (needs "programs"; the person allows each program once). */
     launch: (program, args, options) => c('launch', [__text(program), __plain(Array.isArray(args) ? args : []), __plain(options || {})]),
     ssh: (command) => c('ssh', [__text(command)]),
+    /** Show a folder of the server this runs for in the file pane (needs "ssh"), e.g. where a container keeps its data. */
+    openFolder: (path) => c('openFolder', [__text(path)]),
+    /** Open FilePilot's SSH terminal on the server in a new tab and type this command there (needs "ssh"), e.g. a shell in a container. */
+    terminal: (command, options) => c('terminal', [__text(command), __plain(options || {})]),
     /** Ask the person before going on (commands only); null when they cancel. */
     ask: (form) => c('ask', [__plain(form)]),
     /** Say how far it got; false once the person pressed Stop. */
@@ -129,6 +133,12 @@ function __context(invocation, extra) {
     showDiff: (diff) => c('showDiff', [__plain(diff || {})]),
     /** Open one of your panels in a tab, for this folder, with a state of yours (e.g. a commit). */
     openTab: (panelId, options) => c('openTab', [__text(panelId), __plain(options || {})]),
+    /** Open a database (needs "database"), as FilePilotAPI.db.open; a SQLite file you were given here may be opened too. */
+    openDatabase: (spec) => c('openDatabase', [__plain(spec || {})]),
+    /** Back up a database you opened into a file in a folder on this computer you were given ({ to, tables?, data? }; needs "files:write"), e.g. a workflow step's folder. */
+    dumpDatabase: (handle, options) => c('dumpDatabase', [__text(handle), __plain(options || {})]),
+    /** The rows of { sql } into a file in a folder on this computer you were given ({ to, format, table? }; needs "files:write"). */
+    exportRows: (handle, options) => c('exportRows', [__text(handle), __plain(options || {})]),
   }));
 }
 const __pane = (o) => (o && o.pane === 'other' ? { pane: 'other' } : null);
@@ -234,6 +244,31 @@ const FilePilotAPI = Object.freeze({
   saveSecret(name, value) { return __call('saveSecret', [__text(name), __text(value)]); },
   saveSetting(key, value) { return __call('saveSetting', [__text(key), __text(value)]); },
   notify(title, body) { return __call('notify', [__text(title), __text(body)]); },
+  /**
+   * Databases (needs "database"): MySQL / MariaDB, PostgreSQL, SQLite.
+   * open({ engine, host, port, user, password | secret, database, tls, via }) → { handle, server, … };
+   * via: a saved SSH connection's id (servers()) to reach the database through (the person allows it once).
+   * SQLite: open({ engine: 'sqlite', file, connection? }) for a file the person chose (pickFile(), files()).
+   */
+  db: Object.freeze({
+    servers() { return __call('dbServers', []); },
+    files() { return __call('dbFiles', []); },
+    forgetFile(file) { return __call('dbForgetFile', [__plain(file || {})]); },
+    pickFile() { return __call('dbPickFile', []); },
+    open(spec) { return __call('dbOpen', [__plain(spec || {})]); },
+    /** [{ columns, rows, rowCount, truncated, rowsAffected, lastInsertId }], one per statement; ? are filled with params. */
+    query(handle, sql, params, options) { return __call('dbQuery', [__text(handle), __text(sql), Array.isArray(params) ? __plain(params) : null, __plain(options || {})]); },
+    cancel(handle) { return __call('dbCancel', [__text(handle)]); },
+    close(handle) { return __call('dbClose', [__text(handle)]); },
+    /** Rows of { sql } to a file the person picks: { format: 'csv' | 'json' | 'sql', table?, name? } → { path, rows } or null. */
+    export(handle, options) { return __call('dbExport', [__text(handle), __plain(options || {})]); },
+    /** The database (or { tables }) as SQL to a file the person picks → { path, tables, rows, views, notes } or null. */
+    dump(handle, options) { return __call('dbDump', [__text(handle), __plain(options || {})]); },
+    /** Run a .sql file the person picks (FilePilot asks first) → { path, statements, failed, errors } or null. */
+    import(handle, options) { return __call('dbImport', [__text(handle), __plain(options || {})]); },
+    /** A SQLite file from a server: put the changed copy back there. */
+    saveBack(handle) { return __call('dbSaveBack', [__text(handle)]); },
+  }),
   /** A web request through FilePilot (needs "network"; internet addresses only). */
   http(url, options) {
     options = options || {};
@@ -314,7 +349,7 @@ async function __handle(method, p) {
       const panel = __panels.get(p.id);
       if (!panel || typeof panel.render !== 'function') throw new Error('Unknown panel ' + p.id);
       // A panel shown for a folder (or in a tab with a state) gets them in ctx.
-      const ctx = p.invocation ? __context(p.invocation, { folder: p.folder || null, state: p.state === undefined ? null : p.state, platform: __platform }) : undefined;
+      const ctx = p.invocation ? __context(p.invocation, { folder: p.folder || null, state: p.state === undefined ? null : p.state, connection: p.connection || null, platform: __platform }) : undefined;
       const html = await panel.render(ctx);
       if (typeof html !== 'string') throw new Error('render() must return an HTML string');
       return html;
@@ -322,7 +357,7 @@ async function __handle(method, p) {
     case 'panel_action': {
       const panel = __panels.get(p.id);
       if (!panel || typeof panel.onAction !== 'function') return { rerender: false };
-      const ctx = p.invocation ? __context(p.invocation, { folder: p.folder || null, state: p.state === undefined ? null : p.state, platform: __platform }) : undefined;
+      const ctx = p.invocation ? __context(p.invocation, { folder: p.folder || null, state: p.state === undefined ? null : p.state, connection: p.connection || null, platform: __platform }) : undefined;
       const r = await panel.onAction(p.action, p.values || {}, ctx);
       return { rerender: r !== false };
     }

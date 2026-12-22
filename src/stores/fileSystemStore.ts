@@ -28,7 +28,7 @@ export interface FileSystemTab {
   pluginId?: string;
   pluginPanelId?: string;
   /** A plugin panel opened for a folder (a Git repository) and with the plugin's own state, e.g. a commit. */
-  pluginPanelContext?: { folder: { root: string; path: string; connectionId: string | null; pane: 'local' | 'remote' } | null; state: unknown };
+  pluginPanelContext?: { folder: { root: string; path: string; connectionId: string | null; pane: 'local' | 'remote' } | null; state: unknown; server?: string };
   sshMacroId?: string;
 }
 

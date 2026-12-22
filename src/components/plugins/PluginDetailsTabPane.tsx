@@ -69,6 +69,7 @@ const MAY: Record<Permission, string> = {
   programs: 'Open programs you allow',
   proxy: 'Route your connections',
   git: 'Read Git history',
+  database: 'Open databases',
 };
 
 const btn =

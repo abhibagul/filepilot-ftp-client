@@ -291,6 +291,56 @@ FilePilotAPI.registerPanel("vault-stats", {
         return null;
       }
       if (cmd === 'list_routes') return routes;
+      // Databases (plugins): a pretend MySQL "shop" with a few tables.
+      if (cmd === 'db_connect') return { handle: `db-${Date.now().toString(36)}`, engine: 'mysql', server: 'MySQL 8.0.36', version: '8.0.36', database: args?.spec?.database ?? 'shop', tunnel: !!args?.ssh };
+      if (cmd === 'db_close' || cmd === 'db_close_owner' || cmd === 'db_cancel') return null;
+      if (cmd === 'db_pick_file') return args?.save ? `C:\\Users\\abbyb\\Downloads\\${args?.name ?? 'export.csv'}` : 'C:\\Users\\abbyb\\Downloads\\shop-backup.sql.gz';
+      if (cmd === 'db_export') return 1284;
+      if (cmd === 'db_dump') return { tables: 6, rows: 18342, views: 1, notes: [] };
+      if (cmd === 'db_import') return { statements: 412, failed: 0, errors: [] };
+      if (cmd === 'db_query') {
+        const q = String(args?.sql ?? '');
+        const C = (...names: string[]) => names.map((n) => { const [name, type] = n.split(':'); return { name, type: type ?? 'VARCHAR' }; });
+        const R = (columns: any[], rows: any[][]) => [{ columns, rows, rowCount: rows.length, truncated: false, rowsAffected: 0, lastInsertId: null }];
+        if (/^SHOW DATABASES/i.test(q)) return R(C('Database'), [['information_schema'], ['shop'], ['shop_staging'], ['mysql']]);
+        if (/information_schema\.TABLES/i.test(q)) return R(C('TABLE_NAME', 'TABLE_TYPE', 'TABLE_ROWS:BIGINT', 'SIZE:BIGINT'), [['customers', 'BASE TABLE', 1284, 245760], ['order_items', 'BASE TABLE', 9120, 1048576], ['orders', 'BASE TABLE', 3418, 524288], ['products', 'BASE TABLE', 212, 81920], ['recent_orders', 'VIEW', null, null], ['settings', 'BASE TABLE', 38, 16384], ['wp_options', 'BASE TABLE', 410, 2097152]]);
+        if (/information_schema\.COLUMNS/i.test(q)) return R(C('c', 't', 'n', 'd', 'k', 'e'), [['id', 'int unsigned', 'NO', null, 'PRI', 'auto_increment'], ['name', 'varchar(80)', 'NO', null, '', ''], ['email', 'varchar(120)', 'YES', null, 'UNI', ''], ['country', 'char(2)', 'YES', 'DE', '', ''], ['orders', 'int', 'NO', '0', '', ''], ['created_at', 'datetime', 'NO', 'CURRENT_TIMESTAMP', '', 'DEFAULT_GENERATED']]);
+        if (/^SHOW INDEX/i.test(q)) return R(C('Table', 'Non_unique:INT', 'Key_name', 'Seq:INT', 'Column_name'), [['customers', 0, 'PRIMARY', 1, 'id'], ['customers', 0, 'email', 1, 'email'], ['customers', 1, 'country_idx', 1, 'country']]);
+        if (/^SHOW CREATE/i.test(q)) return R(C('Table', 'Create Table'), [['customers', "CREATE TABLE `customers` (\n  `id` int unsigned NOT NULL AUTO_INCREMENT,\n  `name` varchar(80) NOT NULL,\n  `email` varchar(120) DEFAULT NULL,\n  `country` char(2) DEFAULT 'DE',\n  `orders` int NOT NULL DEFAULT '0',\n  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `email` (`email`),\n  KEY `country_idx` (`country`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"]]);
+        if (/^SELECT \* FROM `shop`\.`/i.test(q)) {
+          const names = ['Ana Weber', 'Ben Okafor', 'Chloé Martin', 'Dev Patel', 'Emma Rossi', 'Farid Haddad', 'Grace Kim', 'Hugo Silva', 'Ines García', 'Jonas Berg', 'Keiko Tanaka', 'Liam O’Brien'];
+          const rows = names.map((n, i) => [i + 1, n, i === 4 ? null : `${n.split(' ')[0].toLowerCase()}@example.com`, ['DE', 'NG', 'FR', 'IN', 'IT', 'AE', 'KR', 'BR', 'ES', 'SE', 'JP', 'IE'][i], (i * 7) % 23, `2026-${String((i % 11) + 1).padStart(2, '0')}-${String((i * 3) % 27 + 1).padStart(2, '0')} 10:${String(i * 4).padStart(2, '0')}:00`]);
+          return R(C('id:INT', 'name', 'email', 'country:CHAR', 'orders:INT', 'created_at:DATETIME'), rows);
+        }
+        if (/^\s*SELECT/i.test(q)) return R(C('country:CHAR', 'customers:BIGINT', 'revenue:DECIMAL'), [['DE', 412, '58210.40'], ['FR', 233, '31002.15'], ['IN', 198, '12880.00'], ['BR', 91, '9050.75']]);
+        return [{ columns: [], rows: [], rowCount: 0, truncated: false, rowsAffected: 1, lastInsertId: null }];
+      }
+      // Docker (plugins): a pretend server's containers, over SSH.
+      if (cmd === 'execute_ssh_command' && /docker /.test(String(args?.command ?? ''))) {
+        const c = String(args.command).replace(/^sudo -n /, '');
+        const J = (o: any) => JSON.stringify(o);
+        const lab = (p: string, s: string) => `com.docker.compose.project=${p},com.docker.compose.service=${s},com.docker.compose.project.config_files=/srv/${p}/compose.yaml`;
+        const ps = [
+          { ID: 'a1', Names: 'shop-web-1', Image: 'nginx:1.27-alpine', Status: 'Up 3 days (healthy)', State: 'running', Ports: '0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp', Labels: lab('shop', 'web') },
+          { ID: 'a2', Names: 'shop-app-1', Image: 'ghcr.io/acme/shop:2.4.1', Status: 'Up 3 days', State: 'running', Ports: '9000/tcp', Labels: lab('shop', 'app') },
+          { ID: 'a3', Names: 'shop-db-1', Image: 'mysql:8.0', Status: 'Up 3 days (healthy)', State: 'running', Ports: '3306/tcp', Labels: lab('shop', 'db') },
+          { ID: 'a4', Names: 'shop-redis-1', Image: 'redis:7', Status: 'Up 3 days', State: 'running', Ports: '6379/tcp', Labels: lab('shop', 'redis') },
+          { ID: 'b1', Names: 'uptime-kuma', Image: 'louislam/uptime-kuma:1', Status: 'Up 12 hours (unhealthy)', State: 'running', Ports: '0.0.0.0:3001->3001/tcp', Labels: '' },
+          { ID: 'c1', Names: 'backup-job', Image: 'alpine:3.20', Status: 'Exited (0) 5 hours ago', State: 'exited', Ports: '', Labels: '' },
+        ];
+        if (c.startsWith('docker ps')) return ps.map(J).join('\n');
+        if (c.startsWith('docker compose ls')) return J([{ Name: 'shop', Status: 'running(4)', ConfigFiles: '/srv/shop/compose.yaml' }]);
+        if (c.startsWith('docker stats')) return ps.filter((p) => p.State === 'running').map((p, i) => J({ Name: p.Names, CPUPerc: `${(i * 1.7 + 0.3).toFixed(2)}%`, MemUsage: `${40 + i * 55}MiB / 3.8GiB`, MemPerc: '2%' })).join('\n');
+        if (c.startsWith('docker logs')) return Array.from({ length: 40 }, (_, i) => `2026-12-22T10:${String(i).padStart(2, '0')}:0${i % 10}.000Z 172.18.0.${(i % 5) + 2} - - "GET /${['', 'shop', 'cart', 'api/products', 'missing'][i % 5]} HTTP/1.1" ${i % 5 === 4 ? 404 : 200} ${512 + i * 31}`).join('\n');
+        if (c.startsWith('docker inspect')) return J([{ Mounts: [{ Type: 'bind', Source: '/srv/shop/html', Destination: '/usr/share/nginx/html', RW: false }, { Type: 'bind', Source: '/srv/shop/nginx.conf', Destination: '/etc/nginx/nginx.conf', RW: false }, { Type: 'volume', Name: 'shop_certs', Source: '/var/lib/docker/volumes/shop_certs/_data', Destination: '/etc/letsencrypt', RW: true }], Config: { Env: ['NGINX_HOST=shop.example.com', 'API_TOKEN=abc', 'TZ=Europe/Berlin'] } }]);
+        if (c.startsWith('docker images')) return [['nginx', '1.27-alpine', 'sha256:11aa22bb33cc', '3 weeks ago', '48.3MB'], ['ghcr.io/acme/shop', '2.4.1', 'sha256:44dd55ee66ff', '5 days ago', '312MB'], ['ghcr.io/acme/shop', '2.3.9', 'sha256:77aa88bb99cc', '3 weeks ago', '309MB'], ['mysql', '8.0', 'sha256:aa11bb22cc33', '2 months ago', '590MB'], ['<none>', '<none>', 'sha256:dd44ee55ff66', '2 months ago', '301MB']].map(([Repository, Tag, ID, CreatedSince, Size]) => J({ Repository, Tag, ID, CreatedSince, Size })).join('\n');
+        if (c.startsWith('docker volume ls')) return [J({ Name: 'shop_dbdata', Driver: 'local', Labels: 'com.docker.compose.project=shop' }), J({ Name: 'shop_certs', Driver: 'local', Labels: 'com.docker.compose.project=shop' }), J({ Name: 'kuma_data', Driver: 'local', Labels: '' })].join('\n');
+        if (c.startsWith('docker network ls')) return [J({ Name: 'bridge', Driver: 'bridge', Scope: 'local', ID: 'n1n1n1n1n1n1' }), J({ Name: 'shop_default', Driver: 'bridge', Scope: 'local', ID: 'n2n2n2n2n2n2' }), J({ Name: 'host', Driver: 'host', Scope: 'local', ID: 'n3n3n3n3n3n3' })].join('\n');
+        if (c.startsWith('docker system df')) return [J({ Type: 'Images', TotalCount: '5', Active: '3', Size: '1.56GB', Reclaimable: '610MB (39%)' }), J({ Type: 'Containers', TotalCount: '6', Active: '5', Size: '12.4MB', Reclaimable: '2.1kB (0%)' }), J({ Type: 'Local Volumes', TotalCount: '3', Active: '2', Size: '1.2GB', Reclaimable: '88MB (7%)' }), J({ Type: 'Build Cache', TotalCount: '14', Active: '0', Size: '420MB', Reclaimable: '420MB' })].join('\n');
+        if (/prune/.test(c)) return 'Total reclaimed space: 301MB';
+        if (/compose .* logs/.test(c)) return 'web-1  | 2026-12-22T10:00:00Z start worker process 29\napp-1  | 2026-12-22T10:00:01Z [info] Ready on :9000';
+        return '';
+      }
       // Git (plugins): a pretend repository in "Projects".
       if (cmd === 'find_upward') return /Projects/i.test(args?.path ?? '') && args?.name === '.git' ? String(args.path).replace(/([\\/]Projects).*$/i, '$1') : null;
       if (cmd === 'git_command_kind') return ['pull', 'commit', 'push', 'checkout'].includes(args?.args?.[0]) ? 'change' : 'read';

@@ -51,6 +51,8 @@ export interface PluginManifest {
     icon?: string;
     /** It follows this folder view's folder (e.g. the Git repository you are in). */
     folderView?: string;
+    /** It follows the SSH server open in the pane in front (e.g. its Docker containers). */
+    server?: boolean;
     /** Opened only in tabs (ctx.openTab): no button in the activity bar. */
     tabOnly?: boolean;
   }>;
@@ -202,6 +204,8 @@ function base64ToUint8Array(b64: string): Uint8Array {
 export interface PanelPlace {
   folder: FolderContext | null;
   state?: unknown;
+  /** A panel that follows a server: the connection (its SSH commands run there). */
+  server?: string | null;
 }
 
 /** Ask a plugin for the HTML of one of its panels (or with `kind` "folderView", of a bar above the file list). */
@@ -210,8 +214,11 @@ export async function renderPluginPanel(pluginId: string, panelId: string, place
   if (!rt) throw new Error('The plugin is not running');
   if (!place) return rt.request('panel_render', { id: panelId });
   const { runInFolder } = await import('../lib/pluginBridge');
-  return runInFolder(pluginId, place.folder, (invocation, folder) =>
-    rt.request(kind === 'folderView' ? 'folder_view_render' : 'panel_render', { id: panelId, invocation, folder, state: place.state ?? null }),
+  return runInFolder(
+    pluginId,
+    place.folder,
+    (invocation, folder, connection) => rt.request(kind === 'folderView' ? 'folder_view_render' : 'panel_render', { id: panelId, invocation, folder, state: place.state ?? null, connection }),
+    place.server,
   );
 }
 
@@ -228,8 +235,11 @@ export async function sendPluginPanelAction(
   if (!rt) throw new Error('The plugin is not running');
   if (!place) return !!(await rt.request('panel_action', { id: panelId, action, values }))?.rerender;
   const { runInFolder } = await import('../lib/pluginBridge');
-  const r = await runInFolder(pluginId, place.folder, (invocation, folder) =>
-    rt.request(kind === 'folderView' ? 'folder_view_action' : 'panel_action', { id: panelId, action, values, invocation, folder, state: place.state ?? null }),
+  const r = await runInFolder(
+    pluginId,
+    place.folder,
+    (invocation, folder, connection) => rt.request(kind === 'folderView' ? 'folder_view_action' : 'panel_action', { id: panelId, action, values, invocation, folder, state: place.state ?? null, connection }),
+    place.server,
   );
   return !!r?.rerender;
 }
@@ -266,6 +276,8 @@ const streamChains = new Map<string, Promise<unknown>>();
 async function letGo(pluginId: string) {
   const { letGoOf } = await import('../lib/pluginRoutes');
   await letGoOf(pluginId).catch(() => {});
+  const { closeDatabasesOf } = await import('../lib/pluginDatabase');
+  await closeDatabasesOf(pluginId).catch(() => {});
 }
 
 export async function handlePluginCall(pluginId: string, pluginName: string, method: string, args: unknown[]): Promise<unknown> {
@@ -283,6 +295,21 @@ export async function handlePluginCall(pluginId: string, pluginName: string, met
     case 'probeProxy': {
       const { handleRouteCall } = await import('../lib/pluginRoutes');
       return handleRouteCall(pluginId, pluginName, manifests.get(pluginId)?.permissions ?? [], method, args);
+    }
+    case 'dbServers':
+    case 'dbFiles':
+    case 'dbForgetFile':
+    case 'dbPickFile':
+    case 'dbOpen':
+    case 'dbQuery':
+    case 'dbCancel':
+    case 'dbClose':
+    case 'dbExport':
+    case 'dbDump':
+    case 'dbImport':
+    case 'dbSaveBack': {
+      const { handleDatabaseCall } = await import('../lib/pluginDatabase');
+      return handleDatabaseCall(pluginId, pluginName, manifests.get(pluginId)?.permissions ?? [], method, args);
     }
     case 'findProgram': {
       if (!manifests.get(pluginId)?.permissions?.includes('programs')) throw new Error(`${pluginName} has no permission to open programs (it needs "programs")`);
