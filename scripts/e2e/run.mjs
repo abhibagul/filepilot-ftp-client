@@ -597,7 +597,11 @@ async function wordpressTests(pluginDir) {
     await run(workflow('Maintenance on', [wpStep('maintenance', { site, mode: 'on' })]));
     assert(await exists(id, `${wp}/.maintenance`), 'No .maintenance file after switching it on');
     await run(workflow('Maintenance off', [wpStep('maintenance', { site, mode: 'off' })]));
-    assert(!(await exists(id, `${wp}/.maintenance`)), '.maintenance is still there after switching it off');
+    // Off: no file, or one whose time has long passed ($upgrading = 0), which WordPress ignores.
+    if (await exists(id, `${wp}/.maintenance`)) {
+      const text = String(await app('fp', 'readText', [id, `${wp}/.maintenance`]));
+      assert(/\$upgrading\s*=\s*0\s*;/.test(text), `Maintenance mode is still on after switching it off: ${text.slice(0, 200)}`);
+    }
   });
 
   await test('WordPress: clear caches', async () => {
