@@ -106,7 +106,9 @@ describe('allowing programs', () => {
   it('asks once, then remembers, where the plugin cannot write', async () => {
     const confirm = vi.spyOn(useModalStore.getState(), 'confirm').mockResolvedValue(true);
     await programConsent('com.x', 'X', putty, ['-ssh', 'host'], true);
-    await programConsent('com.x', 'X', { ...putty, path: 'c:\\putty\\PUTTY.EXE' }, [], true);
+    // The same program again (on Windows, also when written in other letters).
+    const { platformName } = await import('./platform');
+    await programConsent('com.x', 'X', { ...putty, path: platformName() === 'windows' ? 'c:\\putty\\PUTTY.EXE' : putty.path }, [], true);
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(Object.keys(settings)).toEqual(['plugin-consent:com.x:programs']);
     confirm.mockRestore();

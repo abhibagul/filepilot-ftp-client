@@ -579,7 +579,8 @@ async function wordpressTests(pluginDir) {
     const r = await run(workflow('WordPress without consent', [wpStep('clear-cache')]), 'failed');
     assert(/has not been allowed/.test(r.message), `Refused for another reason: ${r.message}`);
     // What "Allow" in the consent question saves.
-    await app('setSetting', `plugin:${P}:ssh-ok:${id}`, 'true');
+    // (Kept where a plugin cannot write its own settings.)
+    await app('setSetting', `plugin-consent:${P}:ssh-ok:${id}`, 'true');
   });
 
   await test('WordPress: back up the database', async () => {
@@ -591,9 +592,11 @@ async function wordpressTests(pluginDir) {
   });
 
   await test('WordPress: maintenance mode on and off', async () => {
-    await run(workflow('Maintenance on', [wpStep('maintenance', { mode: 'on' })]));
+    // WordPress helper 1.1: the site is a folder (on any connection, FTP too).
+    const site = { connection: id, path: wp };
+    await run(workflow('Maintenance on', [wpStep('maintenance', { site, mode: 'on' })]));
     assert(await exists(id, `${wp}/.maintenance`), 'No .maintenance file after switching it on');
-    await run(workflow('Maintenance off', [wpStep('maintenance', { mode: 'off' })]));
+    await run(workflow('Maintenance off', [wpStep('maintenance', { site, mode: 'off' })]));
     assert(!(await exists(id, `${wp}/.maintenance`)), '.maintenance is still there after switching it off');
   });
 
@@ -603,8 +606,8 @@ async function wordpressTests(pluginDir) {
 
   await sshTests(id);
 
-  await test('WordPress: right-click "version and updates"', async () => {
-    const message = await app('pluginCommand', P, 'status', [{ name: 'wp-config.php', path: `${wp}/wp-config.php`, isDir: false }], id);
+  await test('WordPress: right-click "Check this site"', async () => {
+    const message = await app('pluginCommand', P, 'check', [{ name: 'wp-config.php', path: `${wp}/wp-config.php`, isDir: false }], id);
     assert(/^WordPress 6\.7\.1/.test(message ?? ''), `The command said: ${message}`);
   });
 }
