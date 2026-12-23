@@ -341,9 +341,12 @@ interface PanelOptions {
    * headings, buttons, inputs and tables already match; the guide lists the
    * fp- classes (cards, badges, notices, figures, lists, empty states) and
    * icons (<i data-icon="Cloud"></i>). Buttons with data-action="…" call
-   * onAction; data-confirm="Clear everything?" asks first.
+   * onAction; data-confirm="Clear everything?" asks first; a text box with
+   * data-submit="run" runs that action on Enter (Ctrl+Enter in a text area).
+   * <div class="fp-fill"> as the first element fills the tab edge to edge.
+   * Return { html, grids } for spreadsheets: see PanelGrid.
    */
-  render(ctx?: FolderContext): Promise<string> | string;
+  render(ctx?: FolderContext): Promise<string | PanelDrawing> | string | PanelDrawing;
   /**
    * A button was clicked; `values` has the panel's inputs by name. Return
    * false to keep the panel as it is (it is drawn again otherwise). `ctx`:
@@ -375,6 +378,49 @@ interface FolderContext extends PluginContext {
    * null when no SSH server is open.
    */
   connection: { id: string | null; name: string; production: boolean } | null;
+}
+
+/** A panel with spreadsheets: its HTML has <fp-grid data-grid="rows"></fp-grid> where each goes. */
+interface PanelDrawing {
+  html: string;
+  grids?: Record<string, PanelGrid>;
+}
+
+/**
+ * A spreadsheet FilePilot draws and runs in a panel: select, drag a range,
+ * type or double-click to edit (Enter, Tab, Esc), drag the corner square to
+ * fill down, copy and paste (also with Excel), Ctrl+Z, a right-click menu,
+ * column widths, the whole value of a cell. Changes wait until Save; then
+ * onAction gets them:
+ * - "grid-save": values.grid, values.changes = JSON of { updates: [{ row,
+ *   values: { [column]: value } }], inserts: [{ values: { [column]: value } }],
+ *   deletes: [row] }, rows by their index in `rows`. Draw it again with a new
+ *   `version` once saved (what still waits is kept while the version stays).
+ * - "grid-preview" (Show SQL): the same changes; draw it again with `preview`.
+ * - "grid-sort": values.column (index), values.name, values.dir ("asc" | "desc").
+ * - "grid-filter" (Show only rows like this): values.column, values.name, values.value, values.isNull.
+ */
+interface PanelGrid {
+  columns: Array<{ name: string; type?: string; key?: boolean; align?: 'left' | 'right'; mono?: boolean; width?: number; readOnly?: boolean }>;
+  rows: DatabaseValue[][];
+  version: string;
+  editable?: boolean;
+  /** Rows may be added (Add a row, Duplicate row). */
+  insert?: boolean;
+  delete?: boolean;
+  sort?: { column: number; dir: 'asc' | 'desc' } | null;
+  /** The number of the first row, e.g. 101 on the second page of 100. */
+  firstRow?: number;
+  /** Shown when there are no rows. */
+  empty?: string;
+  /** What the changes waiting will do (after "grid-preview"). */
+  preview?: string | null;
+  /** Asked before saving, e.g. on a production server. */
+  confirmSave?: string | null;
+  /** Offer "Show only rows like this" (action "grid-filter"). */
+  filterable?: boolean;
+  /** The status line when nothing is selected, e.g. "~806 rows". */
+  status?: string;
 }
 
 /** What to open (FilePilotAPI.db.open). */
@@ -478,6 +524,13 @@ interface DatabaseAPI {
   import(handle: string, options?: { keepGoing?: boolean }): Promise<{ path: string; statements: number; failed: number; errors: Array<{ line: number; message: string; statement: string }> } | null>;
   /** A SQLite file from a server: put the changed copy back on the server. */
   saveBack(handle: string): Promise<string>;
+  /**
+   * The sites' database settings files on a saved SSH server (servers()):
+   * wp-config.php, .env and configuration.php in the login's home, up to 40,
+   * each up to 64 KB, e.g. to offer every site's database. The person allows
+   * the server once, as for open({ via }).
+   */
+  findConfigs(server: string): Promise<Array<{ path: string; text: string }>>;
 }
 
 /** A bar above the file list (FilePilotAPI.registerFolderView). */

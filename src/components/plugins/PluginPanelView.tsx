@@ -8,6 +8,7 @@ import { useModalStore } from '../../stores/modalStore';
 import { PANEL_KIT_CSS } from './panelKit';
 import { PanelIcon } from './PluginParts';
 import { applyFilter } from './panelFilter';
+import { PluginGrid, cleanGridSpec, type GridSpec } from './PluginGrid';
 
 // Plugin HTML is shown only after this: no scripts, event handlers, frames,
 // forms or embedded objects. Buttons work through data-action (see the docs).
@@ -15,7 +16,7 @@ const PURIFY_CONFIG = {
   FORBID_TAGS: ['form', 'iframe', 'frame', 'object', 'embed', 'base', 'meta', 'link', 'script'],
   FORBID_ATTR: ['action', 'formaction', 'target', 'srcset', 'ping'],
   ALLOW_DATA_ATTR: true,
-  ADD_TAGS: ['style'],
+  ADD_TAGS: ['style', 'fp-grid'],
   // A <style> at the very start would otherwise be dropped (it is parsed into the head).
   FORCE_BODY: true,
   // Inputs keep any name (name="name", name="size"): the HTML lives in a
@@ -73,6 +74,9 @@ export function PluginPanelView({
   const [icons, setIcons] = useState<{ el: Element; name: string }[]>([]);
   // What was typed in filter boxes: kept when the panel is drawn again.
   const filters = useRef<Record<string, string>>({});
+  // <fp-grid data-grid="id">: spreadsheets the app draws there, with render()'s grids.
+  const [grids, setGrids] = useState<{ el: Element; id: string; spec: GridSpec }[]>([]);
+  const performRef = useRef<(action: string, extra: Record<string, string>, target?: HTMLElement) => Promise<void>>(async () => {});
 
   const registeredPanel = usePluginStore((s) => s.registeredPanels.find((p) => p.pluginId === pluginId && p.id === panelId));
   const view = usePluginStore((s) => (kind === 'folderView' ? s.registeredFolderViews.find((v) => v.pluginId === pluginId && v.id === panelId) : undefined));
@@ -86,8 +90,13 @@ export function PluginPanelView({
     if (!host || !panel) return;
     if (!shadowRef.current) shadowRef.current = host.attachShadow({ mode: 'open' });
     try {
-      const html = await renderPluginPanel(pluginId, panelId, place, kind);
+      const drawn = await renderPluginPanel(pluginId, panelId, place, kind);
+      const html = typeof drawn === 'string' ? drawn : String((drawn as { html?: unknown })?.html ?? '');
+      const gridSpecs = typeof drawn === 'object' && drawn && typeof (drawn as { grids?: unknown }).grids === 'object' ? ((drawn as { grids: Record<string, unknown> }).grids ?? {}) : {};
+      // Keep a text box's place while the panel is drawn again (an SQL editor).
+      const focusedName = (shadowRef.current.activeElement as HTMLInputElement | null)?.name;
       shadowRef.current.innerHTML = panelMarkup(html, kind === 'folderView');
+      if (focusedName) shadowRef.current.querySelector<HTMLElement>(`[name="${CSS.escape(focusedName)}"]`)?.focus();
       for (const input of Array.from(shadowRef.current.querySelectorAll<HTMLInputElement>('input[data-filter]'))) {
         const group = input.dataset.filter || '';
         const q = filters.current[group];
@@ -99,6 +108,14 @@ export function PluginPanelView({
         if (!filters.current[el.dataset.filterEmpty || '']) el.setAttribute('data-filter-hidden', '');
       });
       setIcons(Array.from(shadowRef.current.querySelectorAll('i[data-icon]')).map((el) => ({ el, name: el.getAttribute('data-icon') || '' })));
+      setGrids(
+        kind === 'folderView'
+          ? []
+          : Array.from(shadowRef.current.querySelectorAll('fp-grid[data-grid]'))
+              .map((el) => ({ el, id: el.getAttribute('data-grid') || '', spec: gridSpecs[el.getAttribute('data-grid') || ''] }))
+              .filter((g) => g.id && g.spec)
+              .map((g) => ({ el: g.el, id: g.id, spec: cleanGridSpec(g.spec) })),
+      );
       setStatus('ready');
     } catch (err: any) {
       setError(err?.message || String(err));
@@ -110,6 +127,33 @@ export function PluginPanelView({
   useEffect(() => {
     void draw();
   }, [draw, revision]);
+
+  // An action of a button, a text box (data-submit) or a grid, with the panel's inputs.
+  performRef.current = async (action, extra, target) => {
+    const root = shadowRef.current;
+    if (!root || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    // The clicked button turns into a spinner; the others wait.
+    const buttons = Array.from(root.querySelectorAll<HTMLElement>('[data-action]'));
+    target?.setAttribute('data-busy', '');
+    const wasDisabled = buttons.map((b) => b.hasAttribute('disabled'));
+    buttons.forEach((b) => b.setAttribute('disabled', ''));
+    try {
+      const redraw = await sendPluginPanelAction(pluginId, panelId, action, { ...collectValues(root), ...extra }, place, kind);
+      if (redraw) await draw();
+      else {
+        target?.removeAttribute('data-busy');
+        buttons.forEach((b, i) => !wasDisabled[i] && b.removeAttribute('disabled'));
+      }
+    } catch (err: any) {
+      setError(err?.message || String(err));
+      setStatus('error');
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
 
   // Buttons with data-action go to the plugin; links open in the browser.
   useEffect(() => {
@@ -153,35 +197,25 @@ export function PluginPanelView({
         });
         if (!ok) return;
       }
-      busyRef.current = true;
-      setBusy(true);
-      // The clicked button turns into a spinner; the others wait.
-      const buttons = Array.from(root.querySelectorAll<HTMLElement>('[data-action]'));
-      target.setAttribute('data-busy', '');
-      const wasDisabled = buttons.map((b) => b.hasAttribute('disabled'));
-      buttons.forEach((b) => b.setAttribute('disabled', ''));
-      try {
-        const redraw = await sendPluginPanelAction(pluginId, panelId, target.dataset.action!, collectValues(root), place, kind);
-        if (redraw) await draw();
-        else {
-          target.removeAttribute('data-busy');
-          buttons.forEach((b, i) => !wasDisabled[i] && b.removeAttribute('disabled'));
-        }
-      } catch (err: any) {
-        setError(err?.message || String(err));
-        setStatus('error');
-      } finally {
-        busyRef.current = false;
-        setBusy(false);
-      }
+      await performRef.current(target.dataset.action!, {}, target);
+    };
+    // data-submit="run" on a text box: Enter in an input, Ctrl+Enter in a text area runs that action.
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.composedPath()[0];
+      if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) || !target.dataset.submit || e.key !== 'Enter') return;
+      if (target instanceof HTMLTextAreaElement && !(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      void performRef.current(target.dataset.submit, {});
     };
     host.addEventListener('click', onClick);
     host.addEventListener('change', onChange);
     host.addEventListener('input', onInput);
+    host.addEventListener('keydown', onKeyDown);
     return () => {
       host.removeEventListener('click', onClick);
       host.removeEventListener('change', onChange);
       host.removeEventListener('input', onInput);
+      host.removeEventListener('keydown', onKeyDown);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- place by its key
   }, [status, draw, pluginId, panelId, panel?.title, placeKey, kind]);
@@ -242,6 +276,18 @@ export function PluginPanelView({
       )}
       <div ref={hostRef} className="flex-1 overflow-auto" aria-busy={busy} />
       {icons.map(({ el, name }, i) => createPortal(<PanelIcon name={name} size={16} fallback={NoIcon} />, el, `${i}-${name}`))}
+      {grids.map(({ el, id, spec }) =>
+        createPortal(
+          <PluginGrid
+            spec={spec}
+            storeKey={`${pluginId}:${panelId}:${placeKey}:${id}`}
+            title={panel?.title || 'Plugin'}
+            onAction={(action, values) => performRef.current(action, { ...values, grid: id })}
+          />,
+          el,
+          `grid-${id}`,
+        ),
+      )}
     </div>
   );
 }

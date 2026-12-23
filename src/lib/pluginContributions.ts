@@ -29,7 +29,7 @@ export const PERMISSION_TEXT: Record<Permission, { title: string; detail: string
   database: {
     title: 'Open databases',
     detail:
-      'MySQL, MariaDB, PostgreSQL and SQLite databases you open in it: it reads and changes their data. It reaches a database through a saved SSH connection only after you allow that connection, and opens SQLite files only when you choose them. It sees the database passwords you type into it; exports, backups and imports go to and from files you pick.',
+      'MySQL, MariaDB, PostgreSQL and SQLite databases you open in it: it reads and changes their data. It reaches a database through a saved SSH connection only after you allow that connection, and can then read the sites’ database settings there (wp-config.php, .env) to offer their databases. It opens SQLite files only when you choose them, and sees the database passwords you type into it; exports, backups and imports go to and from files you pick.',
   },
   proxy: {
     title: 'Send your connections through a proxy',

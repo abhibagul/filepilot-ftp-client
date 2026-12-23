@@ -8,6 +8,7 @@ vi.mock('./tauri-api', () => ({
     settings[k] = v;
   }),
   localCopy: vi.fn(async (_c: string, p: string) => `C:\\Temp\\copies\\${p.split('/').pop()}`),
+  executeSshCommand: vi.fn(async () => "\n@@FILEPILOT@@/home/u/public_html/wp-config.php\n<?php define('DB_NAME','shop');\n@@FILEPILOT@@/home/u/app/.env\nDB_DATABASE=app\n"),
 }));
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (cmd: string, args: any) => {
@@ -25,7 +26,8 @@ vi.mock('./macroSandbox', () => ({ resolveConnection: vi.fn(async (id: string) =
 vi.mock('../stores/transferStore', () => ({ waitForTransfer: vi.fn(), useTransferStore: { getState: () => ({ reports: {} }) } }));
 vi.mock('./notifications', () => ({ notifyDesktop: vi.fn() }));
 
-import { handleDatabaseCall, openDatabase, rememberedFiles } from './pluginDatabase';
+import { handleDatabaseCall, openDatabase, rememberedFiles, parseConfigs } from './pluginDatabase';
+import * as api from './tauri-api';
 import { connectBridge, handleContextCall, runPluginCommandOutcome, runInFolder } from './pluginBridge';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useModalStore } from '../stores/modalStore';
@@ -101,6 +103,30 @@ describe('opening databases', () => {
     const e = invoked.find((x) => x.cmd === 'db_export')!;
     expect(e.args).toMatchObject({ owner: ID, handle: 'db-1', params: ['x'], format: 'csv', path: 'C:\\Users\\me\\Downloads\\out.csv' });
     expect(invoked.find((x) => x.cmd === 'db_pick_file')!.args.save).toBe(true);
+  });
+});
+
+describe('sites’ database settings on a server', () => {
+  it('are read only on a server the person allowed, and only those files', async () => {
+    const confirm = vi.spyOn(useModalStore.getState(), 'confirm').mockResolvedValueOnce(false);
+    await expect(call('dbFindConfigs', 'p1')).rejects.toThrow(/did not allow/);
+    expect(api.executeSshCommand).not.toHaveBeenCalled();
+    confirm.mockResolvedValueOnce(true);
+    const found = await call('dbFindConfigs', 'p1');
+    expect(found).toEqual([
+      { path: '/home/u/public_html/wp-config.php', text: "<?php define('DB_NAME','shop');" },
+      { path: '/home/u/app/.env', text: 'DB_DATABASE=app\n' },
+    ]);
+    const cmd = (api.executeSshCommand as any).mock.calls[0][1] as string;
+    expect(cmd).toContain('-name wp-config.php -o -name .env -o -name configuration.php');
+    expect(cmd).toContain('head -c 65536');
+    await expect(call('dbFindConfigs', 'p2')).rejects.toThrow(/not an SSH/);
+    confirm.mockRestore();
+  });
+
+  it('are split by their marker, paths with spaces kept', () => {
+    expect(parseConfigs('\n@@FILEPILOT@@/home/u/My Site/.env\nA=1\n')).toEqual([{ path: '/home/u/My Site/.env', text: 'A=1\n' }]);
+    expect(parseConfigs('')).toEqual([]);
   });
 });
 

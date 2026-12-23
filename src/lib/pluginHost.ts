@@ -266,6 +266,8 @@ const FilePilotAPI = Object.freeze({
     dump(handle, options) { return __call('dbDump', [__text(handle), __plain(options || {})]); },
     /** Run a .sql file the person picks (FilePilot asks first) → { path, statements, failed, errors } or null. */
     import(handle, options) { return __call('dbImport', [__text(handle), __plain(options || {})]); },
+    /** Sites' database settings on a saved SSH server you may reach databases through: [{ path, text }] of wp-config.php, .env, configuration.php. */
+    findConfigs(server) { return __call('dbFindConfigs', [__text(server)]); },
     /** A SQLite file from a server: put the changed copy back there. */
     saveBack(handle) { return __call('dbSaveBack', [__text(handle)]); },
   }),
@@ -351,7 +353,9 @@ async function __handle(method, p) {
       // A panel shown for a folder (or in a tab with a state) gets them in ctx.
       const ctx = p.invocation ? __context(p.invocation, { folder: p.folder || null, state: p.state === undefined ? null : p.state, connection: p.connection || null, platform: __platform }) : undefined;
       const html = await panel.render(ctx);
-      if (typeof html !== 'string') throw new Error('render() must return an HTML string');
+      // An HTML string, or { html, grids } with the spreadsheets of its <fp-grid data-grid="…"> elements.
+      if (html && typeof html === 'object' && typeof html.html === 'string') return { html: html.html, grids: __plain(html.grids || {}) };
+      if (typeof html !== 'string') throw new Error('render() must return an HTML string, or { html, grids }');
       return html;
     }
     case 'panel_action': {

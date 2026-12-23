@@ -209,7 +209,7 @@ export interface PanelPlace {
 }
 
 /** Ask a plugin for the HTML of one of its panels (or with `kind` "folderView", of a bar above the file list). */
-export async function renderPluginPanel(pluginId: string, panelId: string, place?: PanelPlace, kind: 'panel' | 'folderView' = 'panel'): Promise<string> {
+export async function renderPluginPanel(pluginId: string, panelId: string, place?: PanelPlace, kind: 'panel' | 'folderView' = 'panel'): Promise<string | { html: string; grids?: Record<string, unknown> }> {
   const rt = runtimes.get(pluginId);
   if (!rt) throw new Error('The plugin is not running');
   if (!place) return rt.request('panel_render', { id: panelId });
@@ -307,6 +307,7 @@ export async function handlePluginCall(pluginId: string, pluginName: string, met
     case 'dbExport':
     case 'dbDump':
     case 'dbImport':
+    case 'dbFindConfigs':
     case 'dbSaveBack': {
       const { handleDatabaseCall } = await import('../lib/pluginDatabase');
       return handleDatabaseCall(pluginId, pluginName, manifests.get(pluginId)?.permissions ?? [], method, args);

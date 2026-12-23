@@ -56,6 +56,7 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  *     files?: Array<{ connection: string | null, path: string }>,
  *     pick?: { file?: string | null, export?: string | null, dump?: string | null, import?: string | null },
  *     confirmImport?: boolean,
+ *     configs?: Record<string, Array<{ path: string, text: string }>>,
  *   },
  * }} [options]
  *
@@ -82,7 +83,7 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
   const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), folderViews: new Map(), settings: new Map(), protocol: null, check: null, onUpload: null };
   // Settings listed in manifest.json come first; the code may add more.
   for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
-  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {}, git: [], diffs: [], tabs: [], terminals: [], folders: [], db: { opened: [], queries: [], exports: [], dumps: [], imports: [], closed: [], savedBack: [] } };
+  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {}, git: [], diffs: [], tabs: [], terminals: [], folders: [], grids: {}, db: { opened: [], queries: [], exports: [], dumps: [], imports: [], closed: [], savedBack: [] } };
   const store = new Map(Object.entries(files).map(([p, d]) => [norm(p), typeof d === 'string' ? new TextEncoder().encode(d) : d]));
   const need = (p, what) => {
     if (!permissions.has(p)) throw new Error(`${manifest.name} has no permission to ${what} (it needs "${p}" in manifest.json)`);
@@ -297,6 +298,13 @@ const FilePilotAPI = Object.freeze({
         if (!path || database.confirmImport === false) return null;
         record.db.imports.push({ handle, path, keepGoing: options.keepGoing === true });
         return { path, statements: 0, failed: 0, errors: [] };
+      },
+      findConfigs: async (server) => {
+        need('database', 'open databases');
+        const c = connections.find((x) => x.id === server);
+        if (!c) throw new Error('That saved connection is not there anymore');
+        if ((c.protocol || 'sftp') !== 'sftp') throw new Error(`${c.name} is not an SSH (SFTP) connection: a database can only be reached through SSH`);
+        return JSON.parse(JSON.stringify((database.configs || {})[server] || []));
       },
       saveBack: async (handle) => {
         need('database', 'open databases');
@@ -736,9 +744,16 @@ const FilePilotAPI = Object.freeze({
       const panel = registered.panels.get(id);
       if (!panel) throw new Error(`No panel ${id}`);
       if (typeof panel.render !== 'function') throw new Error(`The panel ${id} has no render()`);
-      const html = await panel.render(place === undefined ? undefined : folderCtx(place));
-      if (typeof html !== 'string') throw new Error('render() must return an HTML string');
-      return html;
+      const drawn = await panel.render(place === undefined ? undefined : folderCtx(place));
+      // { html, grids }: the spreadsheets of its <fp-grid data-grid="…"> (record.grids).
+      if (drawn && typeof drawn === 'object' && typeof drawn.html === 'string') {
+        record.grids = JSON.parse(JSON.stringify(drawn.grids || {}));
+        for (const id of Object.keys(record.grids)) if (!drawn.html.includes(`data-grid="${id}"`)) throw new Error(`The grid "${id}" has no <fp-grid data-grid="${id}"> in the HTML`);
+        return drawn.html;
+      }
+      if (typeof drawn !== 'string') throw new Error('render() must return an HTML string, or { html, grids }');
+      record.grids = {};
+      return drawn;
     },
 
     /**

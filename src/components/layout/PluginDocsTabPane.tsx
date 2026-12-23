@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow, Waypoints, GitBranch, SquareTerminal, Database } from 'lucide-react';
+import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow, Waypoints, GitBranch, SquareTerminal, Database, Table2 } from 'lucide-react';
 import { PERMISSIONS, PERMISSION_TEXT } from '../../lib/pluginContributions';
 import { PLUGIN_TYPES, starterFiles } from '../../lib/pluginStarter';
 import { PANEL_ICON_NAMES } from '../plugins/PluginParts';
@@ -31,6 +31,7 @@ const PARTS = [
       { id: 'programs', label: 'Opening programs', icon: AppWindow },
       { id: 'routes', label: 'Routing connections', icon: Waypoints },
       { id: 'folders', label: 'Folder views and Git', icon: GitBranch },
+      { id: 'grids', label: 'Spreadsheets in panels', icon: Table2 },
       { id: 'servers', label: 'Server panels and the terminal', icon: SquareTerminal },
       { id: 'databases', label: 'Databases', icon: Database },
       { id: 'settings', label: 'Settings', icon: KeyRound },
@@ -593,6 +594,22 @@ JSON.parse(r.body);                                      // { IsTor: true, IP: '
             </P>
           </Section>
 
+          <Section id="grids" title="Spreadsheets in panels">
+            <P>
+              A panel can show a spreadsheet FilePilot runs itself: put <code className={c}>{'<fp-grid data-grid="rows"></fp-grid>'}</code> in its HTML
+              and return <code className={c}>{'{ html, grids: { rows: { columns, rows, version, editable, insert, delete } } }'}</code> from render.
+              People select cells and ranges, type or double-click to edit, drag the corner square to fill down, copy and paste (with Excel too),
+              undo, resize columns, and right-click for more. Changes wait in the grid until Save; then onAction gets{' '}
+              <code className={c}>grid-save</code> with <code className={c}>values.changes</code> (updates, inserts and deletes by row). Also{' '}
+              <code className={c}>grid-preview</code> (show what Save will do in <code className={c}>preview</code>), <code className={c}>grid-sort</code>{' '}
+              and <code className={c}>grid-filter</code>. Draw it again with a new <code className={c}>version</code> once the rows are new.
+            </P>
+            <P>
+              <code className={c}>{'<div class="fp-fill">'}</code> as the first element makes a panel fill its tab edge to edge, for an app-like layout;
+              a text box with <code className={c}>{'data-submit="run"'}</code> runs that action on Enter (Ctrl+Enter in a text area).
+            </P>
+          </Section>
+
           <Section id="servers" title="Server panels and the terminal">
             <P>
               A panel with <code className={c}>{'"server": true'}</code> in the manifest follows the SSH server open in the pane in front (else
@@ -630,6 +647,10 @@ JSON.parse(r.body);                                      // { IsTor: true, IP: '
               with a progress card and Stop; FilePilot asks before an import. SQLite files are those the person chose (
               <code className={c}>db.pickFile()</code>, or a command run on the file with <code className={c}>ctx.openDatabase</code>); a file on
               a server is opened as a copy that <code className={c}>saveBack(handle)</code> puts back.
+            </P>
+            <P>
+              <code className={c}>{'db.findConfigs(server)'}</code> reads the sites' database settings files on a server you may reach
+              databases through (wp-config.php, .env, configuration.php), so a plugin can offer every site's database there.
             </P>
             <Code copy>{`const [server] = await FilePilotAPI.db.servers();
 const db = await FilePilotAPI.db.open({ engine: 'mysql', via: server.id, host: '127.0.0.1', user: 'shop', secret: 'shop-db', database: 'shop' });

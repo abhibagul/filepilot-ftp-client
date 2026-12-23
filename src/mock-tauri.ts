@@ -303,7 +303,7 @@ FilePilotAPI.registerPanel("vault-stats", {
         const C = (...names: string[]) => names.map((n) => { const [name, type] = n.split(':'); return { name, type: type ?? 'VARCHAR' }; });
         const R = (columns: any[], rows: any[][]) => [{ columns, rows, rowCount: rows.length, truncated: false, rowsAffected: 0, lastInsertId: null }];
         if (/^SHOW DATABASES/i.test(q)) return R(C('Database'), [['information_schema'], ['shop'], ['shop_staging'], ['mysql']]);
-        if (/information_schema\.TABLES/i.test(q)) return R(C('TABLE_NAME', 'TABLE_TYPE', 'TABLE_ROWS:BIGINT', 'SIZE:BIGINT'), [['customers', 'BASE TABLE', 1284, 245760], ['order_items', 'BASE TABLE', 9120, 1048576], ['orders', 'BASE TABLE', 3418, 524288], ['products', 'BASE TABLE', 212, 81920], ['recent_orders', 'VIEW', null, null], ['settings', 'BASE TABLE', 38, 16384], ['wp_options', 'BASE TABLE', 410, 2097152]]);
+        if (/information_schema\.TABLES/i.test(q)) return R(C('TABLE_NAME', 'TABLE_TYPE', 'TABLE_ROWS:BIGINT', 'SIZE:BIGINT'), [['wp_actionscheduler_actions', 'BASE TABLE', 806, 802816], ['wp_actionscheduler_logs', 'BASE TABLE', 2451, 540672], ['wp_comments', 'BASE TABLE', 38, 65536], ['wp_customers', 'BASE TABLE', 1284, 245760], ['wp_options', 'BASE TABLE', 772, 2097152], ['wp_postmeta', 'BASE TABLE', 2909, 1048576], ['wp_posts', 'BASE TABLE', 334, 1572864], ['wp_recent_orders', 'VIEW', null, null], ['wp_usermeta', 'BASE TABLE', 384, 81920], ['wp_users', 'BASE TABLE', 6, 16384]]);
         if (/information_schema\.COLUMNS/i.test(q)) return R(C('c', 't', 'n', 'd', 'k', 'e'), [['id', 'int unsigned', 'NO', null, 'PRI', 'auto_increment'], ['name', 'varchar(80)', 'NO', null, '', ''], ['email', 'varchar(120)', 'YES', null, 'UNI', ''], ['country', 'char(2)', 'YES', 'DE', '', ''], ['orders', 'int', 'NO', '0', '', ''], ['created_at', 'datetime', 'NO', 'CURRENT_TIMESTAMP', '', 'DEFAULT_GENERATED']]);
         if (/^SHOW INDEX/i.test(q)) return R(C('Table', 'Non_unique:INT', 'Key_name', 'Seq:INT', 'Column_name'), [['customers', 0, 'PRIMARY', 1, 'id'], ['customers', 0, 'email', 1, 'email'], ['customers', 1, 'country_idx', 1, 'country']]);
         if (/^SHOW CREATE/i.test(q)) return R(C('Table', 'Create Table'), [['customers', "CREATE TABLE `customers` (\n  `id` int unsigned NOT NULL AUTO_INCREMENT,\n  `name` varchar(80) NOT NULL,\n  `email` varchar(120) DEFAULT NULL,\n  `country` char(2) DEFAULT 'DE',\n  `orders` int NOT NULL DEFAULT '0',\n  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `email` (`email`),\n  KEY `country_idx` (`country`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"]]);
@@ -316,6 +316,10 @@ FilePilotAPI.registerPanel("vault-stats", {
         return [{ columns: [], rows: [], rowCount: 0, truncated: false, rowsAffected: 1, lastInsertId: null }];
       }
       // Docker (plugins): a pretend server's containers, over SSH.
+      // Database plugins: sites' settings files found on the server.
+      if (cmd === 'execute_ssh_command' && String(args?.command ?? '').includes('@@FILEPILOT@@')) {
+        return "\n@@FILEPILOT@@/home/u1/public_html/wp-config.php\n<?php define('DB_NAME', 'shop'); define('DB_USER', 'shop'); define('DB_PASSWORD', 'x'); define('DB_HOST', 'localhost');\n@@FILEPILOT@@/home/u1/domains/blog.example/public_html/wp-config.php\n<?php define('DB_NAME', 'blog_wp'); define('DB_USER', 'blog'); define('DB_PASSWORD', 'y'); define('DB_HOST', 'localhost'); $table_prefix = 'bl_';\n@@FILEPILOT@@/home/u1/domains/app.example/.env\nDB_CONNECTION=mysql\nDB_DATABASE=app_prod\nDB_USERNAME=app\nDB_PASSWORD=z\n";
+      }
       if (cmd === 'execute_ssh_command' && /docker /.test(String(args?.command ?? ''))) {
         const c = String(args.command).replace(/^sudo -n /, '');
         const J = (o: any) => JSON.stringify(o);

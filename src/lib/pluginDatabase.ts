@@ -287,6 +287,8 @@ export async function handleDatabaseCall(pluginId: string, pluginName: string, p
       );
       return { path, ...summary };
     }
+    case 'dbFindConfigs':
+      return findConfigs(pluginId, pluginName, String(args[0] ?? ''));
     case 'dbSaveBack':
       return invoke('db_save_back', { owner: pluginId, handle });
     default:
@@ -307,6 +309,32 @@ export async function writeDatabaseFile(pluginId: string, kind: 'dump' | 'export
   const format = ['csv', 'json', 'sql'].includes(String(options.format)) ? String(options.format) : 'csv';
   const rows = await invoke<number>('db_export', { owner: pluginId, handle, sql: String(options.sql ?? ''), params: Array.isArray(options.params) ? options.params : undefined, format, path: to, table: text(options.table, 255) });
   return { path: to, rows };
+}
+
+/** The command that finds sites' database settings on a server and prints each (64 KB at most). */
+export const FIND_CONFIGS =
+  "find \"$HOME\" -maxdepth 6 -type f \\( -name wp-config.php -o -name .env -o -name configuration.php \\) -not -path '*/node_modules/*' -not -path '*/vendor/*' -not -path '*/.git/*' -not -path '*/cache/*' 2>/dev/null | head -n 40 | while IFS= read -r f; do printf '\\n@@FILEPILOT@@%s\\n' \"$f\"; head -c 65536 -- \"$f\"; done";
+
+/** The files FIND_CONFIGS printed: [{ path, text }]. */
+export function parseConfigs(out: string): { path: string; text: string }[] {
+  const parts = String(out).split('\n@@FILEPILOT@@').slice(1);
+  return parts.map((p) => {
+    const nl = p.indexOf('\n');
+    return nl < 0 ? { path: p.trim(), text: '' } : { path: p.slice(0, nl).trim(), text: p.slice(nl + 1) };
+  });
+}
+
+/**
+ * Sites' database settings (wp-config.php, .env, configuration.php) on a
+ * server the person allowed for databases: what the plugin needs to offer
+ * those databases too.
+ */
+export async function findConfigs(pluginId: string, pluginName: string, profileId: string) {
+  const profile = await viaConsent(pluginId, pluginName, profileId, 'its sites’ database settings');
+  const conn = await resolveConnection(profile.id);
+  const creds = useConnectionStore.getState().sshCredentials(conn);
+  if (!creds) throw new Error(`${profile.name} is not an SSH connection`);
+  return parseConfigs(await api.executeSshCommand(creds, FIND_CONFIGS));
 }
 
 /** A plugin turned off or removed: its databases close. */
