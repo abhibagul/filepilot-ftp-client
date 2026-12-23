@@ -40,11 +40,12 @@ type RowProps = {
 };
 
 /** One line in the menu. */
-export function MenuRow({ icon, label, hint, onSelect, disabled }: RowProps) {
+export function MenuRow({ icon, label, hint, onSelect, disabled, keys }: RowProps & { keys?: string }) {
   return (
-    <button role="menuitem" type="button" title={hint} disabled={disabled} onClick={onSelect} className={ROW}>
+    <button role="menuitem" type="button" title={hint} disabled={disabled} onClick={onSelect} className={ROW} aria-keyshortcuts={keys?.replace(/\+/g, '+')}>
       <Glyph>{icon}</Glyph>
       <span className="flex-1 truncate">{label}</span>
+      {keys && <span className="shrink-0 pl-3 text-[10.5px] text-text-muted font-mono">{keys}</span>}
     </button>
   );
 }

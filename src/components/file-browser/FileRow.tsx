@@ -63,6 +63,7 @@ import { usePluginStore, type RegisteredCommand } from '../../stores/pluginStore
 import { commandApplies, commandPlaces } from '../../lib/pluginContributions';
 import { placeOf, runCommandOnFiles } from '../../lib/pluginCommands';
 import { CommandIcon, PluginMenuIcon, groupByPlugin } from '../plugins/PluginActions';
+import { commandKeys } from '../plugins/PluginShortcuts';
 import { runOnFiles } from '../workflows/WorkflowEditorTabPane';
 import type { Workflow } from '../../lib/workflows/types';
 
@@ -198,6 +199,7 @@ export function FileRow({
     setMenuOpen(false);
     void runCommandOnFiles(cmd.pluginId, cmd.id, cmd.title, selectedFiles(), isLocalFs ? null : connectionId, pane);
   };
+  const keysOf = (cmd: RegisteredCommand) => commandKeys(cmd.pluginId, cmd.id);
   const pluginRows = groupByPlugin(menuPluginCommands).map((g) =>
     g.commands.length === 1 ? (
       <MenuRow
@@ -205,12 +207,13 @@ export function FileRow({
         icon={<PluginMenuIcon pluginId={g.pluginId} />}
         label={g.commands[0].title}
         hint={`From the plugin ${g.pluginName}`}
+        keys={keysOf(g.commands[0])}
         onSelect={() => runPlugin(g.commands[0])}
       />
     ) : (
       <Submenu key={`p:${g.pluginId}`} icon={<PluginMenuIcon pluginId={g.pluginId} />} label={g.pluginName} hint={`What the plugin ${g.pluginName} can do here`}>
         {g.commands.map((cmd) => (
-          <MenuRow key={cmd.id} icon={<CommandIcon cmd={cmd} />} label={cmd.title} hint={`From the plugin ${g.pluginName}`} onSelect={() => runPlugin(cmd)} />
+          <MenuRow key={cmd.id} icon={<CommandIcon cmd={cmd} />} label={cmd.title} hint={`From the plugin ${g.pluginName}`} keys={keysOf(cmd)} onSelect={() => runPlugin(cmd)} />
         ))}
       </Submenu>
     ),

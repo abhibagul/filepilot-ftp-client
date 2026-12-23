@@ -1,7 +1,8 @@
 /** Running plugin commands from the app's menus, with feedback. */
 import { runPluginCommandOutcome, type CommandFile, type OtherPane } from './pluginBridge';
 import { isRich, showResult, usePluginUi } from './pluginUi';
-import { usePluginStore } from '../stores/pluginStore';
+import { usePluginStore, type RegisteredCommand } from '../stores/pluginStore';
+import { commandApplies, commandOn } from './pluginContributions';
 import { useToastStore } from '../stores/toastStore';
 import { useFileSystemStore } from '../stores/fileSystemStore';
 import { useConnectionStore } from '../stores/connectionStore';
@@ -60,6 +61,27 @@ export async function runCommandOnFiles(pluginId: string, commandId: string, tit
   } finally {
     clearTimeout(quiet);
   }
+}
+
+/**
+ * Run a command on what is selected in the pane in front (the command palette,
+ * a keyboard shortcut); with nothing selected, a "here" command runs on that
+ * pane's folder. Says why not when it does not fit.
+ */
+export function runCommandHere(c: RegisteredCommand) {
+  const toast = useToastStore.getState().addToast;
+  const { files: selected, connectionId, pane } = activeSelection();
+  const place = placeOf(connectionId);
+  if (!commandOn(c, place)) {
+    toast(`${c.title} works on ${(c.on ?? []).map((o) => (o === 'local' ? 'this computer' : `${o.toUpperCase()} connections`)).join(' and ')} only.`, 'warning');
+    return;
+  }
+  const files = selected.length === 0 && c.here ? [hereFolder(pane)] : selected;
+  if (!commandApplies(c, files, place)) {
+    toast(`${c.title}: select ${c.files ? `files like ${c.files}` : 'one or more files'} first.`, 'warning');
+    return;
+  }
+  void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId, pane);
 }
 
 /** The selected files of the pane in front, for commands run from the palette. */

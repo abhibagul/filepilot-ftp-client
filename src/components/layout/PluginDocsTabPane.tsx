@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow, Waypoints, GitBranch, SquareTerminal, Database, Table2 } from 'lucide-react';
+import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow, Waypoints, GitBranch, SquareTerminal, Database, Table2 , Keyboard } from 'lucide-react';
 import { PERMISSIONS, PERMISSION_TEXT } from '../../lib/pluginContributions';
 import { PLUGIN_TYPES, starterFiles } from '../../lib/pluginStarter';
 import { PANEL_ICON_NAMES } from '../plugins/PluginParts';
@@ -24,6 +24,7 @@ const PARTS = [
       { id: 'manifest', label: 'manifest.json', icon: FileJson },
       { id: 'steps', label: 'Workflow steps', icon: Workflow },
       { id: 'commands', label: 'Commands', icon: MousePointerClick },
+      { id: 'keys', label: 'Keyboard shortcuts', icon: Keyboard },
       { id: 'previews', label: 'File previews', icon: Eye },
       { id: 'protocols', label: 'Connection types', icon: Server },
       { id: 'panels', label: 'Panels', icon: LayoutPanelLeft },
@@ -394,6 +395,28 @@ export function PluginDocsTabPane() {
             </P>
           </Section>
 
+          <Section id="keys" title="Keyboard shortcuts">
+            <P>
+              Give a command or a side panel a key in <code className={c}>manifest.json</code> with <code className={c}>"shortcut"</code>. A
+              command's runs it on what is selected in the pane in front, as the command palette does (a <code className={c}>here</code> command
+              runs on that folder when nothing is selected); a panel's shows it in the side panel. People see them in the command palette, the
+              right-click menu and the list of keyboard shortcuts.
+            </P>
+            <Code copy>{`"contributes": { "commands": [
+  { "id": "open-site-db", "title": "Open this site's database", "files": "wp-config.php", "shortcut": "Ctrl+Alt+D" }
+] },
+"panels": [{ "id": "databases", "title": "Databases", "shortcut": "Ctrl+Alt+B" }]`}</Code>
+            <P>
+              Ctrl or Alt and a key (a–z, 0–9 or one of <code className={c}>{", . / ; ' [ ] - = `"}</code>), with Shift if you like, or F1–F12 alone:
+              letters alone would take people's typing. On a Mac, Ctrl means ⌘. FilePilot's own keys always come first, then the plugin
+              installed first; a shortcut that is taken does nothing, and the plugin's page says why. Code editors and terminals keep their keys,
+              and AltGr (which types @, € and the like on many keyboards) is never taken.
+            </P>
+            <P>
+              Keys inside a panel while it has the keys are <code className={c}>data-shortcut</code> on a button (see Panels).
+            </P>
+          </Section>
+
           <Section id="previews" title="File previews">
             <P>
               A preview is HTML drawn in the preview sidebar for the extensions you list. It needs <code className={c}>files:read</code>{' '}
@@ -473,7 +496,7 @@ FilePilotAPI.registerPanel('counter', {
                 ['data-autofocus', 'The field the keys go to when the panel is drawn (e.g. a quick-open box).'],
                 ['button[data-shortcut="ctrl+p"]', 'That key runs the button’s action while the panel has the keys (Ctrl, Alt, Shift and a key, or F1–F12).'],
                 ['data-resize="list"', 'A part of a flex row (or column) people drag to size: FilePilot puts a handle on its edge and keeps the size, per panel, each time it is drawn. data-resize-edge: right (default), left, bottom or top; data-resize-min / data-resize-max in pixels. Double-click the handle for the plugin’s own size again; arrow keys work too.'],
-                ['data-tip="…", fp-info, tip-start / tip-end', 'A tooltip on hover and keyboard focus; fp-info is a small “i” to hang an explanation on (give it tabindex="0").'],
+                ['data-tip="…", fp-info, tip-below', 'A tooltip on hover and keyboard focus, drawn by FilePilot above the whole panel: no card or scrolling box cuts it off, and it moves to stay in the window. tip-below puts it under the element. fp-info is a small “i” to hang an explanation on (give it tabindex="0").'],
                 ['fp-tabs > button[aria-selected]', 'A row of tabs inside the panel (each a button with data-action).'],
               ]}
             />

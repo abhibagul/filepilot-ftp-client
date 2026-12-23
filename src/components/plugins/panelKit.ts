@@ -226,17 +226,13 @@ progress.ok::-webkit-progress-value { background: var(--fp-ok); }
 progress.warn::-webkit-progress-value { background: var(--fp-warn); }
 progress.error::-webkit-progress-value { background: var(--fp-error); }
 
-/* Tooltips: data-tip="…" on anything (an fp-info "i" for an explanation), on hover and keyboard focus. */
-[data-tip] { position: relative; }
-[data-tip]:hover::after, [data-tip]:focus-visible::after {
-  content: attr(data-tip); position: absolute; z-index: 20; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%);
-  width: max-content; max-width: 220px; padding: 6px 8px; border-radius: 6px; white-space: normal; text-align: left;
-  background: var(--fp-text); color: var(--fp-bg); font-size: 11px; font-weight: 500; line-height: 1.4; pointer-events: none;
-  box-shadow: 0 4px 14px rgba(0,0,0,.25);
-}
-[data-tip].tip-end:hover::after, [data-tip].tip-end:focus-visible::after { left: auto; right: 0; transform: none; }
-[data-tip].tip-start:hover::after, [data-tip].tip-start:focus-visible::after { left: 0; transform: none; }
-[data-tip].tip-below:hover::after, [data-tip].tip-below:focus-visible::after { bottom: auto; top: calc(100% + 6px); }
+/* Tooltips: data-tip="…" on anything (an fp-info "i" for an explanation), on hover and keyboard focus.
+   FilePilot draws them in one box above the whole panel (panelTips.ts): nothing clips them, and they stay
+   inside the window. tip-below asks for below; tip-start and tip-end are no longer needed. */
+.fp-tipbox { position: fixed; z-index: 1000; left: 0; top: 0; display: none; width: max-content; max-width: 260px; padding: 6px 8px; border-radius: 6px;
+  white-space: normal; text-align: left; background: var(--fp-text); color: var(--fp-bg); font: 500 11px/1.4 Inter, system-ui, sans-serif;
+  pointer-events: none; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+.fp-tipbox[data-show] { display: block; }
 /* A label with an explanation: dotted underline, the tooltip on hover or focus. */
 .fp-explained { text-decoration: underline dotted var(--fp-muted); text-underline-offset: 3px; cursor: help; }
 .fp-info { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%;

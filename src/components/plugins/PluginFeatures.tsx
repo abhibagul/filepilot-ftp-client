@@ -25,6 +25,7 @@ import {
 import type { PluginManifest, RegisteredPanel } from '../../stores/pluginStore';
 import { declaredPermissions, PERMISSION_TEXT, type Permission } from '../../lib/pluginContributions';
 import { PanelIcon } from './PluginParts';
+import { usePluginShortcuts } from './PluginShortcuts';
 
 const PLACES: Record<string, string> = { 'file-menu': 'Right-click menu', palette: 'Command palette', toolbar: 'Toolbar' };
 
@@ -208,7 +209,16 @@ export function FeatureGroups({
   panels: RegisteredPanel[];
   onShowPanel?: (panelId: string) => void;
 }) {
-  const list = features(manifest, panels, onShowPanel);
+  const shortcuts = usePluginShortcuts();
+  // Each command's and panel's shortcut, with why it does nothing when it does not.
+  const list = features(manifest, panels, onShowPanel).map((f) => {
+    const s = shortcuts.find((x) => x.pluginId === manifest.id && `${x.kind}:${x.id}` === f.key);
+    const wanted = !s && (f.kind === 'command' ? manifest.contributes?.commands?.find((c) => `command:${c.id}` === f.key)?.shortcut : f.kind === 'panel' ? manifest.panels?.find((p) => `panel:${p.id}` === f.key)?.shortcut : undefined);
+    if (s) return { ...f, tag: { text: s.label, tone: s.taken ? ('warn' as const) : ('plain' as const) }, more: [...f.more, s.taken ? `Its shortcut ${s.label} does nothing: ${s.taken}.` : `Shortcut: ${s.label}${s.kind === 'panel' ? ' shows it' : ' runs it on what is selected'}.`] };
+    const tabOnly = f.kind === 'panel' && manifest.panels?.find((p) => `panel:${p.id}` === f.key)?.tabOnly;
+    if (wanted) return { ...f, more: [...f.more, tabOnly ? `Its shortcut ${wanted} does nothing: it opens only in tabs, not in the side panel.` : `Its shortcut ${wanted} works once the plugin is on.`] };
+    return f;
+  });
   if (list.length === 0) return <p className="m-0 text-xs text-text-muted">Its manifest lists nothing it adds.</p>;
   const kinds = (Object.keys(GROUP_TITLE) as Feature['kind'][]).filter((k) => list.some((f) => f.kind === k));
   return (

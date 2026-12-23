@@ -55,6 +55,8 @@ export interface PluginManifest {
     server?: boolean;
     /** Opened only in tabs (ctx.openTab): no button in the activity bar. */
     tabOnly?: boolean;
+    /** A keyboard shortcut that shows it in the side panel, e.g. "Ctrl+Alt+D". */
+    shortcut?: string;
   }>;
   /** Workflow steps, commands and previews it adds. */
   contributes?: Contributions;
@@ -67,6 +69,8 @@ export interface RegisteredPanel {
   icon?: string;
   /** Opened only in tabs (ctx.openTab): no button in the activity bar. */
   tabOnly?: boolean;
+  /** Its keyboard shortcut, as the manifest gives it. */
+  shortcut?: string;
 }
 
 export interface PluginDetails {
@@ -567,7 +571,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
                 set((s) => ({
                   registeredPanels: [
                     ...s.registeredPanels.filter((p) => p.pluginId !== manifest.id || p.id !== id),
-                    { pluginId: manifest.id, id, title, icon, tabOnly: !!manifest.panels?.find((p) => p.id === id)?.tabOnly },
+                    { pluginId: manifest.id, id, title, icon, tabOnly: !!manifest.panels?.find((p) => p.id === id)?.tabOnly, shortcut: manifest.panels?.find((p) => p.id === id)?.shortcut },
                   ],
                 })),
               onRegisterSetting: (raw) => {

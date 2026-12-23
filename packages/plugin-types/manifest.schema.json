@@ -83,7 +83,8 @@
           "icon": { "description": "A lucide icon name, e.g. Cloud.", "type": "string" },
           "folderView": { "description": "It follows this folder view's folder: render(ctx) gets ctx.folder (e.g. the Git repository you are in), or null.", "type": "string" },
           "server": { "description": "It follows the SSH server open in the pane in front: render(ctx) gets ctx.connection (or null), and ctx.ssh and ctx.terminal run there, e.g. that server's Docker containers.", "type": "boolean" },
-          "tabOnly": { "description": "Opened only in tabs (ctx.openTab), e.g. a full history: no button in the activity bar.", "type": "boolean" }
+          "tabOnly": { "description": "Opened only in tabs (ctx.openTab), e.g. a full history: no button in the activity bar.", "type": "boolean" },
+          "shortcut": { "description": "A keyboard shortcut that shows it in the side panel. Ctrl or Alt and a key (a–z, 0–9, , . / ; ' [ ] - = `), with Shift if you like, or F1–F12 alone, e.g. \"Ctrl+Alt+D\". FilePilot's own keys come first, then the plugin installed first; one taken does nothing, and the plugin's page says so.", "type": "string" }
         }
       }
     },
@@ -189,7 +190,8 @@
         "icon": { "description": "Its icon beside its title in menus with the plugin's other commands: a lucide icon name the plugin guide lists, e.g. \"Image\". Alone, a command shows the plugin's own icon.", "type": "string" },
         "on": { "description": "Only on these places: \"local\" (this computer) and connection types such as \"sftp\", \"ftp\", \"s3\" (default: everywhere).", "type": "array", "items": { "type": "string" } },
         "here": { "description": "Also in the menu of the folder you are in (right-click empty space) and the toolbar when nothing is selected, run on that folder.", "type": "boolean" },
-        "otherPane": { "description": "It also sees the folder open in the other pane (ctx.otherPane; read it with { pane: 'other' }), e.g. to compare a file with the one of the same name there.", "type": "boolean" }
+        "otherPane": { "description": "It also sees the folder open in the other pane (ctx.otherPane; read it with { pane: 'other' }), e.g. to compare a file with the one of the same name there.", "type": "boolean" },
+        "shortcut": { "description": "A keyboard shortcut that runs it on what is selected in the pane in front (a \"here\" command: on that folder when nothing is). Ctrl or Alt and a key (a–z, 0–9, , . / ; ' [ ] - = `), with Shift if you like, or F1–F12 alone, e.g. \"Ctrl+Alt+D\". FilePilot's own keys come first, then the plugin installed first; one taken does nothing, and the plugin's page says so.", "type": "string" }
       }
     },
     "preview": {

@@ -9,6 +9,7 @@ import { PANEL_KIT_CSS } from './panelKit';
 import { PanelIcon } from './PluginParts';
 import { applyFilter } from './panelFilter';
 import { applyResizers } from './panelResize';
+import { attachTips } from './panelTips';
 import { PluginGrid, cleanGridSpec, type GridSpec } from './PluginGrid';
 import { PluginCode, cleanCodeSpec, type CodeSpec } from './PluginCode';
 
@@ -68,6 +69,9 @@ export function PluginPanelView({
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const shadowRef = useRef<ShadowRoot | null>(null);
+  // Tooltips drawn above the whole panel (data-tip), set up once per panel.
+  const stopTips = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopTips.current?.(), []);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState('');
   const busyRef = useRef(false);
@@ -94,6 +98,7 @@ export function PluginPanelView({
     const host = hostRef.current;
     if (!host || !panel) return;
     if (!shadowRef.current) shadowRef.current = host.attachShadow({ mode: 'open' });
+    if (!stopTips.current) stopTips.current = attachTips(shadowRef.current);
     try {
       const drawn = await renderPluginPanel(pluginId, panelId, place, kind);
       const html = typeof drawn === 'string' ? drawn : String((drawn as { html?: unknown })?.html ?? '');

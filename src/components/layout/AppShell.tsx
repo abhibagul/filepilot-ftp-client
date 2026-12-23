@@ -24,6 +24,7 @@ import { useConnectionStore } from '../../stores/connectionStore';
 import type { ConnectionProfile } from '../../types/connection';
 import { toggleDevtools } from '../../lib/tauri-api';
 import { CommandPalette } from './CommandPalette';
+import { PluginShortcuts } from '../plugins/PluginShortcuts';
 import { useAlertStore } from '../../stores/alertStore';
 import { AlertContainer } from './AlertContainer';
 import { ToastContainer } from './ToastContainer';
@@ -484,6 +485,7 @@ export function AppShell() {
 
       {/* Command Palette Overlay */}
       <CommandPalette />
+      <PluginShortcuts />
 
       {/* Migration Wizard Modal */}
       {showNewWorkflow && <NewWorkflowDialog recipeId={showNewWorkflow.recipe} onClose={() => setShowNewWorkflow(null)} />}

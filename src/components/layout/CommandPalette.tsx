@@ -24,9 +24,9 @@ import { useWorkflowStore } from '../../stores/workflowStore';
 import { usePluginStore } from '../../stores/pluginStore';
 import { isPlace } from '../../lib/places';
 import { useRestoreStore, resumePending } from '../../lib/sessionRestore';
-import { activeSelection, hereFolder, placeOf, runCommandOnFiles } from '../../lib/pluginCommands';
+import { runCommandHere } from '../../lib/pluginCommands';
+import { usePluginShortcuts } from '../plugins/PluginShortcuts';
 import { installFromFolder, showPluginsView } from '../../lib/pluginActions';
-import { commandApplies, commandOn } from '../../lib/pluginContributions';
 import { runByHand } from '../workflows/WorkflowEditorTabPane';
 
 interface PaletteItem {
@@ -42,6 +42,7 @@ export function CommandPalette() {
   const { commandPaletteOpen, setCommandPaletteOpen, filePaletteOpen, setFilePaletteOpen, activeTabId, addTab, duplicateTab, closeTab, activePane, localEntries, remoteEntries, localPath, remotePath, refreshLocal, refreshRemote, toggleCompareActive, toggleSynchronizedBrowsing, setSearchOpen, showMessageLog, showTransferPanel, toggleMessageLog, toggleTransferPanel, navigateLocal, navigateRemote, leftConnectionId, setLeftConnectionId, updateTabConnection } = useFileSystemStore(useShallow((s) => ({ commandPaletteOpen: s.commandPaletteOpen, setCommandPaletteOpen: s.setCommandPaletteOpen, filePaletteOpen: s.filePaletteOpen, setFilePaletteOpen: s.setFilePaletteOpen, activeTabId: s.activeTabId, addTab: s.addTab, duplicateTab: s.duplicateTab, closeTab: s.closeTab, activePane: s.activePane, localEntries: s.localEntries, remoteEntries: s.remoteEntries, localPath: s.localPath, remotePath: s.remotePath, refreshLocal: s.refreshLocal, refreshRemote: s.refreshRemote, toggleCompareActive: s.toggleCompareActive, toggleSynchronizedBrowsing: s.toggleSynchronizedBrowsing, setSearchOpen: s.setSearchOpen, showMessageLog: s.showMessageLog, showTransferPanel: s.showTransferPanel, toggleMessageLog: s.toggleMessageLog, toggleTransferPanel: s.toggleTransferPanel, navigateLocal: s.navigateLocal, navigateRemote: s.navigateRemote, leftConnectionId: s.leftConnectionId, setLeftConnectionId: s.setLeftConnectionId, updateTabConnection: s.updateTabConnection })));
 
   const activeConnection = useConnectionStore((s) => s.activeConnection);
+  const pluginShortcuts = usePluginShortcuts();
   const profiles = useConnectionStore((s) => s.profiles);
   const disconnect = useConnectionStore((s) => s.disconnect);
   const { prompt } = useModalStore();
@@ -521,6 +522,10 @@ export function CommandPalette() {
   ];
 
   // Plugin commands offered in the palette: they act on the selected files.
+  const shortcutFor = (pluginId: string, kind: 'command' | 'panel', id: string) => {
+    const s = pluginShortcuts.find((x) => x.pluginId === pluginId && x.kind === kind && x.id === id && !x.taken);
+    return s ? s.label : undefined;
+  };
   const pluginCommands: PaletteItem[] = usePluginStore
     .getState()
     .registeredCommands.filter((c) => c.where?.includes('palette'))
@@ -529,21 +534,8 @@ export function CommandPalette() {
       name: c.title,
       category: `Plugin: ${c.pluginName}`,
       icon: Puzzle,
-      action: () => {
-        const { files: selected, connectionId, pane } = activeSelection();
-        const place = placeOf(connectionId);
-        if (!commandOn(c, place)) {
-          useToastStore.getState().addToast(`${c.title} works on ${(c.on ?? []).map((o) => (o === 'local' ? 'this computer' : `${o.toUpperCase()} connections`)).join(' and ')} only.`, 'warning');
-          return;
-        }
-        // Nothing selected: a "here" command runs on the folder you are in.
-        const files = selected.length === 0 && c.here ? [hereFolder(pane)] : selected;
-        if (!commandApplies(c, files, place)) {
-          useToastStore.getState().addToast(`${c.title}: select ${c.files ? `files like ${c.files}` : 'one or more files'} first.`, 'warning');
-          return;
-        }
-        void runCommandOnFiles(c.pluginId, c.id, c.title, files, connectionId, pane);
-      },
+      shortcut: shortcutFor(c.pluginId, 'command', c.id),
+      action: () => runCommandHere(c),
     }));
 
   // Every open tab, by its name: one way to any of them when many are open.

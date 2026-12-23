@@ -66,6 +66,36 @@ describe('the grid', () => {
     host.remove();
   });
 
+  it('the cell panel is made taller by its top edge, kept for every grid; a double-click gives it back its height', async () => {
+    localStorage.removeItem('fp.gridCellHeight');
+    await draw();
+    await mouse(cell(0, 1), 'mousedown');
+    const panel = () => host.querySelector('.fpg-cell') as HTMLElement;
+    const handle = host.querySelector('[role="separator"][aria-label="Height of the cell panel"]') as HTMLElement;
+    expect(panel().style.height).toBe('128px');
+    expect(handle.nextElementSibling).toBe(panel());
+    // Dragged up 90 px: 90 px taller.
+    await act(async () => {
+      handle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientY: 500 }));
+      handle.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientY: 410 }));
+      handle.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientY: 410 }));
+    });
+    expect(panel().style.height).toBe('218px');
+    expect(localStorage.getItem('fp.gridCellHeight')).toBe('218');
+    await key(handle, 'ArrowDown');
+    expect(panel().style.height).toBe('202px');
+    // Not smaller than a few lines.
+    for (let i = 0; i < 12; i++) await key(handle, 'ArrowDown');
+    expect(panel().style.height).toBe('72px');
+    // Another grid (another table) opens with the same height.
+    await act(() => root.render(<PluginGrid spec={spec()} storeKey="other" title="Other" onAction={onAction} />));
+    await mouse(cell(0, 1), 'mousedown');
+    expect(panel().style.height).toBe('72px');
+    await mouse(handle.isConnected ? handle : (host.querySelector('[aria-label="Height of the cell panel"]') as HTMLElement), 'dblclick');
+    expect(panel().style.height).toBe('128px');
+    expect(localStorage.getItem('fp.gridCellHeight')).toBeNull();
+  });
+
   it('edits a cell by double-click and Enter, then saves the changes together', async () => {
     await draw();
     expect(cell(0, 1).textContent).toBe('Ana');

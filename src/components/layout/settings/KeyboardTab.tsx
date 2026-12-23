@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import { SHORTCUT_GROUPS, type Shortcut } from '../../../lib/shortcuts';
+import { SHORTCUT_GROUPS, type Shortcut, type ShortcutGroup } from '../../../lib/shortcuts';
+import { shortcutKeys } from '../../../lib/pluginShortcuts';
+import { usePluginShortcuts } from '../../plugins/PluginShortcuts';
 import { settingsCard } from './PreferencesCards';
 
 function Keys({ keys }: { keys: string[] }) {
@@ -28,13 +30,20 @@ function spoken(keys: string[]) {
 export function ShortcutList({ autoFocusSearch = false, headingLevel = 4 }: { autoFocusSearch?: boolean; headingLevel?: 3 | 4 }) {
   const Heading = headingLevel === 3 ? 'h3' : 'h4';
   const [query, setQuery] = useState('');
+  // Plugins' shortcuts that work, after FilePilot's own.
+  const pluginShortcuts = usePluginShortcuts();
+  const all = useMemo<ShortcutGroup[]>(() => {
+    const live = pluginShortcuts.filter((s) => s.combo && !s.taken);
+    if (!live.length) return SHORTCUT_GROUPS;
+    return [...SHORTCUT_GROUPS, { title: 'Plugins', items: live.map((s) => ({ keys: shortcutKeys(s.combo as string), desc: `${s.kind === 'panel' ? `Show ${s.title}` : s.title} (${s.pluginName})` })) }];
+  }, [pluginShortcuts]);
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return SHORTCUT_GROUPS;
+    if (!q) return all;
     const match = (s: Shortcut) =>
       s.desc.toLowerCase().includes(q) || [...s.keys, ...(s.alt ?? [])].join(' ').toLowerCase().includes(q);
-    return SHORTCUT_GROUPS.map((g) => ({ ...g, items: g.items.filter(match) })).filter((g) => g.items.length > 0);
-  }, [query]);
+    return all.map((g) => ({ ...g, items: g.items.filter(match) })).filter((g) => g.items.length > 0);
+  }, [query, all]);
 
   return (
     <div className="space-y-5">

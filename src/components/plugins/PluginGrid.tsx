@@ -152,6 +152,18 @@ export interface Pending {
 }
 
 const pendingStore = new Map<string, Pending>();
+/** The cell panel's height: one choice for every grid, kept across restarts. */
+const CELL_HEIGHT_KEY = 'fp.gridCellHeight';
+export const CELL_HEIGHT = { initial: 128, min: 72, step: 16 };
+function savedCellHeight(): number {
+  try {
+    const v = Number(localStorage.getItem(CELL_HEIGHT_KEY));
+    return v >= CELL_HEIGHT.min ? v : CELL_HEIGHT.initial;
+  } catch {
+    return CELL_HEIGHT.initial;
+  }
+}
+
 /** Column widths, the selection and the cell panel: kept while the panel is drawn again. */
 const uiStore = new Map<string, { widths?: Record<string, number>; sel?: Sel | null; version?: string; showCell?: boolean; zoom?: number; view?: 'grid' | 'form' }>();
 /** The zoom last chosen: a new grid starts with it, as in a spreadsheet program. */
@@ -296,6 +308,40 @@ export function PluginGrid({
   const [fillTo, setFillTo] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [showCell, setShowCell] = useState(ui.showCell ?? true);
+  const [cellHeight, setCellHeightRaw] = useState(savedCellHeight);
+  const gridRef = useRef<HTMLDivElement>(null);
+  /** Within bounds: at least a few lines, and the rows keep 120 px of the grid. */
+  const setCellHeight = (h: number | null) => {
+    const room = gridRef.current ? gridRef.current.clientHeight - 120 : Infinity;
+    const next = h === null ? CELL_HEIGHT.initial : Math.round(Math.max(CELL_HEIGHT.min, Math.min(room > CELL_HEIGHT.min ? room : Infinity, h)));
+    setCellHeightRaw(next);
+    try {
+      if (h === null) localStorage.removeItem(CELL_HEIGHT_KEY);
+      else localStorage.setItem(CELL_HEIGHT_KEY, String(next));
+    } catch {
+      // Storage off: kept until the grid is drawn again.
+    }
+  };
+  /** Drag the cell panel's top edge: up makes it taller. */
+  const startCellResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    const startY = e.clientY;
+    const startH = cellHeight;
+    handle.setPointerCapture?.(e.pointerId);
+    handle.classList.add('fp-resizing');
+    const move = (m: PointerEvent) => setCellHeight(startH + (startY - m.clientY));
+    const up = () => {
+      handle.classList.remove('fp-resizing');
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
+  };
   const [view, setView] = useState<'grid' | 'form'>(ui.view ?? 'grid');
   const [cellReadable, setCellReadable] = useState(true);
   const [zoom, setZoomState] = useState(ui.zoom ?? lastZoom);
@@ -630,7 +676,7 @@ export function PluginGrid({
   const tableWidth = 56 + widths.reduce((a, b) => a + b, 0);
 
   return (
-    <div className="fpg">
+    <div className="fpg" ref={gridRef}>
       {total === 0 ? (
         <div className="fpg-empty">{spec.empty}</div>
       ) : view === 'form' ? (
@@ -706,7 +752,26 @@ export function PluginGrid({
       )}
 
       {showCell && single && view === 'grid' && (
-        <div className="fpg-cell">
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Height of the cell panel"
+          aria-valuenow={cellHeight}
+          tabIndex={0}
+          title="Drag to resize (double-click: as it was)"
+          className="fp-resize fp-resize-y"
+          onPointerDown={startCellResize}
+          onDoubleClick={() => setCellHeight(null)}
+          onKeyDown={(e) => {
+            const d = e.key === 'ArrowUp' ? 1 : e.key === 'ArrowDown' ? -1 : 0;
+            if (!d) return;
+            e.preventDefault();
+            setCellHeight(cellHeight + d * CELL_HEIGHT.step);
+          }}
+        />
+      )}
+      {showCell && single && view === 'grid' && (
+        <div className="fpg-cell" style={{ height: cellHeight }}>
           <div className="fpg-cell-info">
             <span className="fpg-cap">Cell</span>
             <strong>{cols[single.c1]?.name}</strong>

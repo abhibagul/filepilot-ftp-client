@@ -118,6 +118,8 @@ export interface PluginCommand {
   here?: boolean;
   /** It also sees the folder open in the other pane (e.g. to compare a file with the one of the same name there). */
   otherPane?: boolean;
+  /** A keyboard shortcut that runs it on what is selected, e.g. "Ctrl+Alt+D" (Ctrl or Alt and a key, or F1–F12; FilePilot's own keys come first). */
+  shortcut?: string;
 }
 
 /**
