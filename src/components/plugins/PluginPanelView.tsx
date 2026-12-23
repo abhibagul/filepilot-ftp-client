@@ -8,6 +8,7 @@ import { useModalStore } from '../../stores/modalStore';
 import { PANEL_KIT_CSS } from './panelKit';
 import { PanelIcon } from './PluginParts';
 import { applyFilter } from './panelFilter';
+import { applyResizers } from './panelResize';
 import { PluginGrid, cleanGridSpec, type GridSpec } from './PluginGrid';
 import { PluginCode, cleanCodeSpec, type CodeSpec } from './PluginCode';
 
@@ -112,6 +113,8 @@ export function PluginPanelView({
         else filters.current[group] = input.value;
         applyFilter(shadowRef.current, group, input.value);
       }
+      // data-resize: parts people drag to size, kept per plugin and panel.
+      applyResizers(shadowRef.current, `${pluginId}.${panelId}`);
       shadowRef.current.querySelectorAll<HTMLElement>('[data-filter-empty]').forEach((el) => {
         if (!filters.current[el.dataset.filterEmpty || '']) el.setAttribute('data-filter-hidden', '');
       });

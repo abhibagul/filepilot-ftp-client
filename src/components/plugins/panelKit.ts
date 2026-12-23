@@ -36,6 +36,18 @@ export const PANEL_KIT_CSS = `
   line-height: 1.5;
 }
 *, *::before, *::after { box-sizing: border-box; }
+/* data-resize: the handle FilePilot puts beside a part people size (an 8 px grip, a 2 px line when used). */
+.fp-resize { flex: none; position: relative; z-index: 6; align-self: stretch; outline: none; }
+.fp-resize-x { width: 0; cursor: col-resize; }
+.fp-resize-y { height: 0; cursor: row-resize; }
+.fp-resize::before { content: ''; position: absolute; }
+.fp-resize-x::before { top: 0; bottom: 0; left: -4px; width: 8px; }
+.fp-resize-y::before { left: 0; right: 0; top: -4px; height: 8px; }
+.fp-resize::after { content: ''; position: absolute; background: var(--fp-brand); opacity: 0; transition: opacity .12s; pointer-events: none; }
+.fp-resize-x::after { top: 0; bottom: 0; left: -1px; width: 2px; }
+.fp-resize-y::after { left: 0; right: 0; top: -1px; height: 2px; }
+.fp-resize:hover::after, .fp-resize:focus-visible::after, .fp-resize.fp-resizing::after { opacity: .7; }
+.fp-root:has(.fp-resizing) { user-select: none; }
 .fp-root { padding: 12px; display: flex; flex-direction: column; gap: 12px; container-type: inline-size; container-name: fp; }
 /* A bar above the file list (folder views): one compact row. */
 .fp-root.fp-bar { padding: 5px 12px; gap: 6px; }

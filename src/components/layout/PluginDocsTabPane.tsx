@@ -472,6 +472,7 @@ FilePilotAPI.registerPanel('counter', {
                 ['select or checkbox with data-action', 'Acts as soon as it changes, with the panel’s values.'],
                 ['data-autofocus', 'The field the keys go to when the panel is drawn (e.g. a quick-open box).'],
                 ['button[data-shortcut="ctrl+p"]', 'That key runs the button’s action while the panel has the keys (Ctrl, Alt, Shift and a key, or F1–F12).'],
+                ['data-resize="list"', 'A part of a flex row (or column) people drag to size: FilePilot puts a handle on its edge and keeps the size, per panel, each time it is drawn. data-resize-edge: right (default), left, bottom or top; data-resize-min / data-resize-max in pixels. Double-click the handle for the plugin’s own size again; arrow keys work too.'],
                 ['data-tip="…", fp-info, tip-start / tip-end', 'A tooltip on hover and keyboard focus; fp-info is a small “i” to hang an explanation on (give it tabindex="0").'],
                 ['fp-tabs > button[aria-selected]', 'A row of tabs inside the panel (each a button with data-action).'],
               ]}
