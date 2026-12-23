@@ -36,6 +36,8 @@ export const PANEL_KIT_CSS = `
   line-height: 1.5;
 }
 *, *::before, *::after { box-sizing: border-box; }
+/* data-while-busy: shown (and clickable) only while another action of the panel runs, e.g. Stop. */
+.fp-root:not([data-busy]) [data-while-busy] { display: none !important; }
 /* data-resize: the handle FilePilot puts beside a part people size (an 8 px grip, a 2 px line when used). */
 .fp-resize { flex: none; position: relative; z-index: 6; align-self: stretch; outline: none; }
 .fp-resize-x { width: 0; cursor: col-resize; }

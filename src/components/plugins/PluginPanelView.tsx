@@ -157,11 +157,25 @@ export function PluginPanelView({
   // An action of a button, a text box (data-submit) or a grid, with the panel's inputs.
   performRef.current = async (action, extra, target) => {
     const root = shadowRef.current;
-    if (!root || busyRef.current) return;
+    if (!root) return;
+    if (busyRef.current) {
+      // data-while-busy (a Stop button): sent while another action runs; the panel is drawn
+      // again when that one ends, not before.
+      if (!target?.hasAttribute('data-while-busy')) return;
+      target.setAttribute('data-busy', '');
+      try {
+        await sendPluginPanelAction(pluginId, panelId, action, { ...collectValues(root), ...extra }, place, kind);
+      } catch (err: any) {
+        setError(err?.message || String(err));
+      }
+      return;
+    }
     busyRef.current = true;
     setBusy(true);
-    // The clicked button turns into a spinner; the others wait.
-    const buttons = Array.from(root.querySelectorAll<HTMLElement>('[data-action]'));
+    // The clicked button turns into a spinner; the others wait (but a Stop button, which now shows).
+    const buttons = Array.from(root.querySelectorAll<HTMLElement>('[data-action]')).filter((b) => !b.hasAttribute('data-while-busy'));
+    const busyRoot = root.querySelector<HTMLElement>('.fp-root');
+    busyRoot?.setAttribute('data-busy', '');
     target?.setAttribute('data-busy', '');
     const wasDisabled = buttons.map((b) => b.hasAttribute('disabled'));
     buttons.forEach((b) => b.setAttribute('disabled', ''));
@@ -170,6 +184,8 @@ export function PluginPanelView({
       if (redraw) await draw();
       else {
         target?.removeAttribute('data-busy');
+        busyRoot?.removeAttribute('data-busy');
+        root.querySelectorAll('[data-while-busy][data-busy]').forEach((b) => b.removeAttribute('data-busy'));
         buttons.forEach((b, i) => !wasDisabled[i] && b.removeAttribute('disabled'));
       }
     } catch (err: any) {
@@ -213,7 +229,7 @@ export function PluginPanelView({
     const run = async (target: HTMLElement) => {
       const root = shadowRef.current;
       if (!root) return;
-      if (busyRef.current || target.hasAttribute('disabled')) return;
+      if ((busyRef.current && !target.hasAttribute('data-while-busy')) || target.hasAttribute('disabled')) return;
       // data-confirm="Clear everything?": asked first, in the app's own dialog.
       const question = target.dataset.confirm;
       if (question) {
