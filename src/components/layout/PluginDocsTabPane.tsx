@@ -696,6 +696,15 @@ const [r] = await FilePilotAPI.db.query(db.handle, 'SELECT id, email FROM custom
 r.columns;   // [{ name: 'id', type: 'INT' }, { name: 'email', type: 'VARCHAR' }]
 r.rows;      // [[1, 'a@example.com'], …]
 await FilePilotAPI.db.dump(db.handle, { name: 'shop' });   // the person picks where`}</Code>
+            <P>
+              In a workflow step nothing is asked (the workflow is the consent): <code className={c}>ctx.dumpDatabase</code> and{' '}
+              <code className={c}>ctx.exportRows</code> write into a folder the step was given, <code className={c}>ctx.importDatabase(handle, {'{ from }'})</code>{' '}
+              runs a .sql or .sql.gz file the step was given (e.g. an earlier step's backup), and{' '}
+              <code className={c}>ctx.copyDatabase(from, to, {'{ tables }'})</code> copies one database into another of the same kind. Before
+              importing or copying, FilePilot backs the database changed up into its backups (<code className={c}>backupName</code>, as{' '}
+              <code className={c}>db.snapshots</code> lists them); a database on a production server only when the workflow may change
+              production servers.
+            </P>
           </Section>
 
           <Section id="settings" title="Settings">
