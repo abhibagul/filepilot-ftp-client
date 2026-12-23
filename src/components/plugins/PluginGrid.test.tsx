@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { PluginGrid, changesOf, cleanGridSpec, pendingCount, type Pending } from './PluginGrid';
+import { PluginGrid, changesOf, cleanGridSpec, nextZoom, pendingCount, type Pending } from './PluginGrid';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,6 +29,14 @@ describe('a grid’s data', () => {
     expect(s.rows).toEqual([[1, { $bytes: 'AA==', size: 1 }]]);
     expect(s.editable).toBe(false);
     expect(s.version).toBe('3');
+  });
+
+  it('zooms in steps, as a spreadsheet does', () => {
+    expect(nextZoom(1, 1)).toBe(1.1);
+    expect(nextZoom(1, -1)).toBe(0.9);
+    expect(nextZoom(2, 1)).toBe(2);
+    expect(nextZoom(0.5, -1)).toBe(0.5);
+    expect(nextZoom(1.05, 1)).toBe(1.1);
   });
 
   it('gives its changes by row and column', () => {

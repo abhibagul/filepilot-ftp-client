@@ -101,6 +101,14 @@ enum Conn {
 }
 
 impl Conn {
+    async fn ping(&mut self) -> Result<(), sqlx::Error> {
+        match self {
+            Conn::My(c) => c.ping().await,
+            Conn::Pg(c) => c.ping().await,
+            Conn::Lite(c) => c.ping().await,
+        }
+    }
+
     async fn close(self) {
         let _ = match self {
             Conn::My(c) => c.close().await,
@@ -193,6 +201,59 @@ struct Open {
     backend: std::sync::Mutex<Option<i64>>,
     /// Set by Stop: exports, dumps and imports end at the next row or statement.
     stop: AtomicBool,
+    /// When the connection was last used: one idle a while is checked first.
+    last_used: std::sync::Mutex<std::time::Instant>,
+}
+
+/// Idle longer than this, a connection is checked before use: hosting
+/// servers end idle database connections after a short while.
+const CHECK_AFTER: Duration = Duration::from_secs(15);
+
+/// The connection was lost (closed by the server or the network), not an error of the SQL.
+fn lost(e: &sqlx::Error) -> bool {
+    match e {
+        sqlx::Error::Io(_) | sqlx::Error::Protocol(_) | sqlx::Error::WorkerCrashed | sqlx::Error::PoolClosed => true,
+        sqlx::Error::Database(d) => {
+            let m = d.message().to_ascii_lowercase();
+            m.contains("server has gone away") || m.contains("lost connection") || m.contains("terminating connection") || matches!(d.code().as_deref(), Some("2006" | "2013" | "57P01" | "08006"))
+        }
+        _ => false,
+    }
+}
+
+/// Every statement only reads (or sets the session up): safe to run again
+/// after the connection was lost while it ran.
+fn only_reads(engine: Engine, text: &str) -> bool {
+    let mut split = sql::Splitter::new(engine);
+    let mut stmts = Vec::new();
+    for line in text.lines() {
+        stmts.extend(split.line(line));
+    }
+    stmts.extend(split.end());
+    !stmts.is_empty()
+        && stmts.iter().all(|st| {
+            let word = st.sql.trim_start_matches(|c: char| c == '(' || c.is_whitespace()).split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_ascii_lowercase();
+            matches!(word.as_str(), "select" | "show" | "describe" | "desc" | "explain" | "use" | "values")
+                || (word == "set" && !st.sql.to_ascii_lowercase().contains("password"))
+        })
+}
+
+/// A connection idle a while is checked first, and made again if the server closed it.
+async fn fresh(state: &AppState, open: &Open, conn: &mut Option<Conn>) -> Result<(), String> {
+    let idle = open.last_used.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+    if idle > CHECK_AFTER {
+        if let Some(c) = conn.as_mut() {
+            let ok = matches!(tokio::time::timeout(Duration::from_secs(8), c.ping()).await, Ok(Ok(())));
+            if !ok {
+                conn.take();
+            }
+        }
+    }
+    ensure(state, open, conn).await
+}
+
+fn touch(open: &Open) {
+    *open.last_used.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
 }
 
 fn opened() -> &'static std::sync::Mutex<HashMap<String, Arc<Open>>> {
@@ -302,6 +363,10 @@ fn explain(engine: Engine, e: &sqlx::Error) -> String {
     match e {
         sqlx::Error::Database(d) => d.message().to_string(),
         sqlx::Error::Io(io) if io.kind() == std::io::ErrorKind::ConnectionRefused => "Nothing answers at that address and port: is the database running there?".into(),
+        sqlx::Error::Io(io) if matches!(io.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::BrokenPipe) => {
+            "The database closed the connection (servers end idle ones). FilePilot connects again: try once more.".into()
+        }
+        sqlx::Error::Protocol(p) if p.contains("expected to read") || p.contains("EOF") => "The database closed the connection (servers end idle ones). FilePilot connects again: try once more.".into(),
         sqlx::Error::Io(io) => format!("Connection: {}", io),
         sqlx::Error::Tls(t) => format!("Encrypted connection (TLS): {}. Try TLS “off” for a database reached through SSH.", t),
         sqlx::Error::Configuration(c) if engine == Engine::Sqlite => format!("SQLite: {}", c),
@@ -496,6 +561,7 @@ pub async fn db_connect(state: State<'_, AppState>, owner: String, spec: DbSpec,
         conn: Mutex::new(Some(conn)),
         backend: std::sync::Mutex::new(backend),
         stop: AtomicBool::new(false),
+        last_used: std::sync::Mutex::new(std::time::Instant::now()),
     });
     opened().lock().unwrap_or_else(|e| e.into_inner()).insert(handle.clone(), open);
     Ok(DbInfo {
@@ -542,10 +608,21 @@ pub async fn db_query(state: State<'_, AppState>, owner: String, handle: String,
     let open = get(&owner, &handle)?;
     let text = sql::bind(open.engine, &sql, params.as_deref().unwrap_or(&[]))?;
     let mut guard = open.conn.lock().await;
-    ensure(&state, &open, &mut guard).await?;
+    fresh(&state, &open, &mut guard).await?;
     open.stop.store(false, Ordering::Relaxed);
     let max = max_rows.unwrap_or(1000).min(50_000);
-    let result = run_sql_full(open.engine, guard.as_mut().unwrap(), &text, max, &open.stop).await;
+    let mut result = run_sql_full(open.engine, guard.as_mut().unwrap(), &text, max, &open.stop).await;
+    // Lost while it ran: a query that only reads runs again on a new connection, once.
+    if let Err(e) = &result {
+        if lost(e) && !open.stop.load(Ordering::Relaxed) {
+            guard.take();
+            if only_reads(open.engine, &text) {
+                ensure(&state, &open, &mut guard).await?;
+                result = run_sql_full(open.engine, guard.as_mut().unwrap(), &text, max, &open.stop).await;
+            }
+        }
+    }
+    touch(&open);
     match result {
         Ok((r, abandoned)) => {
             if abandoned {
@@ -559,10 +636,8 @@ pub async fn db_query(state: State<'_, AppState>, owner: String, handle: String,
         Err(e) => {
             let stopped = open.stop.swap(false, Ordering::Relaxed);
             // A lost connection is made again on the next query.
-            if matches!(e, sqlx::Error::Io(_) | sqlx::Error::Protocol(_) | sqlx::Error::WorkerCrashed) || stopped {
-                if let Some(c) = guard.take() {
-                    drop(c);
-                }
+            if lost(&e) || stopped {
+                guard.take();
             }
             if stopped {
                 Err("Stopped".into())
@@ -659,7 +734,7 @@ pub async fn db_export(app: AppHandle, state: State<'_, AppState>, owner: String
     let open = get(&owner, &handle)?;
     let sql = sql::bind(open.engine, &sql, params.as_deref().unwrap_or(&[]))?;
     let mut guard = open.conn.lock().await;
-    ensure(&state, &open, &mut guard).await?;
+    fresh(&state, &open, &mut guard).await?;
     open.stop.store(false, Ordering::Relaxed);
     let r = dump::export(&reporter(&app, &handle), open.engine, guard.as_mut().unwrap(), &sql, &format, std::path::Path::new(&path), table.as_deref(), &open.stop).await;
     if r.is_err() && open.stop.load(Ordering::Relaxed) {
@@ -673,7 +748,7 @@ pub async fn db_export(app: AppHandle, state: State<'_, AppState>, owner: String
 pub async fn db_dump(app: AppHandle, state: State<'_, AppState>, owner: String, handle: String, path: String, tables: Option<Vec<String>>, data: Option<bool>) -> Result<dump::DumpSummary, String> {
     let open = get(&owner, &handle)?;
     let mut guard = open.conn.lock().await;
-    ensure(&state, &open, &mut guard).await?;
+    fresh(&state, &open, &mut guard).await?;
     open.stop.store(false, Ordering::Relaxed);
     let r = dump::dump(&reporter(&app, &handle), open.engine, guard.as_mut().unwrap(), std::path::Path::new(&path), tables, data.unwrap_or(true), &open.stop).await;
     if r.is_err() && open.stop.load(Ordering::Relaxed) {
@@ -687,7 +762,7 @@ pub async fn db_dump(app: AppHandle, state: State<'_, AppState>, owner: String, 
 pub async fn db_import(app: AppHandle, state: State<'_, AppState>, owner: String, handle: String, path: String, keep_going: Option<bool>) -> Result<dump::ImportSummary, String> {
     let open = get(&owner, &handle)?;
     let mut guard = open.conn.lock().await;
-    ensure(&state, &open, &mut guard).await?;
+    fresh(&state, &open, &mut guard).await?;
     open.stop.store(false, Ordering::Relaxed);
     let r = dump::import(&reporter(&app, &handle), open.engine, guard.as_mut().unwrap(), std::path::Path::new(&path), keep_going.unwrap_or(false), &open.stop).await;
     if r.is_err() && open.stop.load(Ordering::Relaxed) {

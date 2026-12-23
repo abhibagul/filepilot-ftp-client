@@ -304,6 +304,14 @@ fp-grid { display: flex; flex-direction: column; min-height: 0; min-width: 0; fl
 .fpg-link { all: unset; cursor: pointer; color: var(--fp-text-2); font-weight: 600; }
 .fpg-link:hover { color: var(--fp-text); }
 .fpg-spacer { flex: 1; }
+.fpg-status { height: 32px; }
+.fpg-pager, .fpg-zoom { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.fpg-pager select { height: 24px; width: auto; padding: 0 6px; font-size: 11.5px; }
+.fpg-icon { all: unset; box-sizing: border-box; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--fp-text-2); font-size: 14px; cursor: pointer; }
+.fpg-icon:hover:not(:disabled) { background: var(--fp-hover); color: var(--fp-text); }
+.fpg-icon:disabled { opacity: .35; cursor: default; }
+.fpg-icon:focus-visible, .fpg-link:focus-visible { outline: 2px solid var(--fp-brand); outline-offset: 1px; }
+.fpg-zoom-pct { min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
 .fpg-muted { color: var(--fp-muted); font-size: 11.5px; }
 .fpg-menu { position: fixed; z-index: 50; width: 230px; padding: 5px; border-radius: 10px; border: 1px solid var(--fp-border); background: var(--fp-card); box-shadow: 0 12px 32px rgba(0,0,0,.35); }
 .fpg-mi { all: unset; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; height: 30px; padding: 0 10px; border-radius: 6px; font-size: 12.5px; color: var(--fp-text); cursor: pointer; }

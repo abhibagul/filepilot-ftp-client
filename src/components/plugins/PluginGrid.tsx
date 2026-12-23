@@ -42,6 +42,8 @@ export interface GridSpec {
   /** "Show only rows like this" in the menu (action grid-filter). */
   filterable: boolean;
   status: string;
+  /** Pages: shown in the status line; ‹ › and the page size go to the plugin (grid-page, grid-size). */
+  pager: { text: string; prev: boolean; next: boolean; size: number; sizes: number[] } | null;
 }
 
 const MAX_ROWS = 5000;
@@ -91,6 +93,12 @@ export function cleanGridSpec(raw: unknown): GridSpec {
     confirmSave: typeof o.confirmSave === 'string' && o.confirmSave ? o.confirmSave.slice(0, 500) : null,
     filterable: o.filterable === true,
     status: String(o.status ?? '').slice(0, 200),
+    pager: (() => {
+      const p = o.pager && typeof o.pager === 'object' ? (o.pager as Record<string, unknown>) : null;
+      if (!p) return null;
+      const sizes = (Array.isArray(p.sizes) ? p.sizes : []).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n <= 50_000).slice(0, 8);
+      return { text: String(p.text ?? '').slice(0, 120), prev: p.prev === true, next: p.next === true, size: Number(p.size) || 0, sizes };
+    })(),
   };
 }
 
@@ -107,7 +115,14 @@ export interface Pending {
 
 const pendingStore = new Map<string, Pending>();
 /** Column widths, the selection and the cell panel: kept while the panel is drawn again. */
-const uiStore = new Map<string, { widths?: Record<string, number>; sel?: Sel | null; version?: string; showCell?: boolean }>();
+const uiStore = new Map<string, { widths?: Record<string, number>; sel?: Sel | null; version?: string; showCell?: boolean; zoom?: number }>();
+/** The zoom last chosen: a new grid starts with it, as in a spreadsheet program. */
+let lastZoom = 1;
+const ZOOMS = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+export function nextZoom(z: number, dir: 1 | -1): number {
+  if (dir > 0) return ZOOMS.find((x) => x > z + 0.001) ?? ZOOMS[ZOOMS.length - 1];
+  return [...ZOOMS].reverse().find((x) => x < z - 0.001) ?? ZOOMS[0];
+}
 const empty = (version: string): Pending => ({ version, edits: {}, inserts: [], deletes: [] });
 
 export function pendingCount(p: Pending): number {
@@ -243,9 +258,26 @@ export function PluginGrid({
   const [fillTo, setFillTo] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [showCell, setShowCell] = useState(ui.showCell ?? true);
+  const [zoom, setZoomState] = useState(ui.zoom ?? lastZoom);
+  const setZoom = (z: number) => {
+    lastZoom = z;
+    setZoomState(z);
+  };
   useEffect(() => {
-    uiStore.set(storeKey, { widths: Object.fromEntries(cols.map((c, i) => [c.name, widths[i]])), sel, version: spec.version, showCell });
-  }, [storeKey, widths, sel, showCell, spec.version, cols]);
+    uiStore.set(storeKey, { widths: Object.fromEntries(cols.map((c, i) => [c.name, widths[i]])), sel, version: spec.version, showCell, zoom });
+  }, [storeKey, widths, sel, showCell, spec.version, cols, zoom]);
+  // Ctrl + mouse wheel zooms (a listener that may stop the page from zooming).
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    const wheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      setZoomState((z) => (lastZoom = nextZoom(z, e.deltaY < 0 ? 1 : -1)));
+    };
+    box.addEventListener('wheel', wheel, { passive: false });
+    return () => box.removeEventListener('wheel', wheel);
+  });
   const dragging = useRef(false);
   const boxRef = useRef<HTMLDivElement>(null);
   const rect = sel ? rectOf(sel) : null;
@@ -365,6 +397,11 @@ export function PluginGrid({
 
   const onKey = (e: React.KeyboardEvent) => {
     if (editing) return;
+    if ((e.ctrlKey || e.metaKey) && ['=', '+', '-', '0'].includes(e.key)) {
+      e.preventDefault();
+      setZoom(e.key === '0' ? 1 : nextZoom(zoom, e.key === '-' ? -1 : 1));
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       const prev = undo.current.pop();
@@ -427,6 +464,15 @@ export function PluginGrid({
     await onAction('grid-save', { changes: JSON.stringify(changesOf(pending)) });
   };
 
+  /** Another page, or another page size: what is not saved would be dropped, so ask first. */
+  const turnPage = async (action: string, values: Record<string, string>) => {
+    if (count) {
+      const ok = await useModalStore.getState().confirm(title, `${count} change${count === 1 ? '' : 's'} not saved will be dropped.`, { confirmLabel: 'Go on', danger: true });
+      if (!ok) return;
+    }
+    await onAction(action, values);
+  };
+
   const sortBy = async (c: number) => {
     if (count) {
       const ok = await useModalStore.getState().confirm(title, `Sorting reads the rows again: ${count} change${count === 1 ? '' : 's'} not saved will be dropped.`, { confirmLabel: 'Sort anyway', danger: true });
@@ -441,7 +487,7 @@ export function PluginGrid({
     e.stopPropagation();
     const x0 = e.clientX;
     const w0 = widths[c];
-    const move = (ev: MouseEvent) => setWidths((ws) => ws.map((w, i) => (i === c ? Math.max(48, Math.min(1200, w0 + ev.clientX - x0)) : w)));
+    const move = (ev: MouseEvent) => setWidths((ws) => ws.map((w, i) => (i === c ? Math.max(48, Math.min(1200, w0 + (ev.clientX - x0) / zoom)) : w)));
     const up = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
@@ -525,7 +571,7 @@ export function PluginGrid({
           onPaste={onPaste}
           onCopy={onCopy}
         >
-          <table className="fpg-table" style={{ width: tableWidth }}>
+          <table className="fpg-table" style={{ width: tableWidth, zoom }}>
             <colgroup>
               <col style={{ width: 56 }} />
               {widths.map((w, i) => (
@@ -624,6 +670,26 @@ export function PluginGrid({
       <div className="fpg-status">
         <span>{statusText}</span>
         <span className="fpg-spacer" />
+        {spec.pager && (
+          <span className="fpg-pager">
+            <span>{spec.pager.text}</span>
+            {spec.pager.sizes.length > 1 && (
+              <select aria-label="Rows a page" value={spec.pager.size} onChange={(e) => void turnPage('grid-size', { size: e.target.value })}>
+                {spec.pager.sizes.map((n) => (
+                  <option key={n} value={n}>
+                    {n} a page
+                  </option>
+                ))}
+              </select>
+            )}
+            <button type="button" className="fpg-icon" aria-label="Earlier rows" disabled={!spec.pager.prev} onClick={() => void turnPage('grid-page', { dir: 'prev' })}>
+              ‹
+            </button>
+            <button type="button" className="fpg-icon" aria-label="Later rows" disabled={!spec.pager.next} onClick={() => void turnPage('grid-page', { dir: 'next' })}>
+              ›
+            </button>
+          </span>
+        )}
         <span className="fpg-hint">{spec.editable ? 'Double-click or type to edit · drag ■ to fill · right-click for more' : 'Drag to select · Ctrl+C copies · right-click for more'}</span>
         {spec.insert && (
           <button type="button" className="fpg-link" onClick={() => addRow()}>
@@ -633,6 +699,17 @@ export function PluginGrid({
         <button type="button" className="fpg-link" onClick={() => setShowCell(!showCell)}>
           {showCell ? 'Hide cell value' : 'Cell value'}
         </button>
+        <span className="fpg-zoom" role="group" aria-label="Zoom">
+          <button type="button" className="fpg-icon" aria-label="Zoom out" title="Zoom out (Ctrl −)" disabled={zoom <= ZOOMS[0]} onClick={() => setZoom(nextZoom(zoom, -1))}>
+            −
+          </button>
+          <button type="button" className="fpg-link fpg-zoom-pct" title="Back to 100% (Ctrl 0)" onClick={() => setZoom(1)}>
+            {Math.round(zoom * 100)}%
+          </button>
+          <button type="button" className="fpg-icon" aria-label="Zoom in" title="Zoom in (Ctrl +)" disabled={zoom >= ZOOMS[ZOOMS.length - 1]} onClick={() => setZoom(nextZoom(zoom, 1))}>
+            +
+          </button>
+        </span>
       </div>
 
       {menu && rect && (

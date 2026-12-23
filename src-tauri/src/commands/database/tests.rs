@@ -47,6 +47,17 @@ fn placeholders_outside_strings_and_comments_only() {
 }
 
 #[test]
+fn reads_are_told_from_changes() {
+    use super::only_reads;
+    assert!(only_reads(Engine::MySql, "SELECT 1; SHOW TABLES; USE shop"));
+    assert!(only_reads(Engine::Postgres, "SET search_path TO shop, public;\nSELECT * FROM t"));
+    assert!(!only_reads(Engine::MySql, "SELECT 1; UPDATE t SET a = 1"));
+    assert!(!only_reads(Engine::MySql, "DELETE FROM t"));
+    assert!(!only_reads(Engine::MySql, ""));
+    assert!(!only_reads(Engine::Postgres, "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d"));
+}
+
+#[test]
 fn names_are_quoted() {
     assert_eq!(ident(Engine::MySql, "a`b"), "`a``b`");
     assert_eq!(ident(Engine::Postgres, "a\"b"), "\"a\"\"b\"");

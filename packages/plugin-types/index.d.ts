@@ -399,6 +399,8 @@ interface PanelDrawing {
  * - "grid-preview" (Show SQL): the same changes; draw it again with `preview`.
  * - "grid-sort": values.column (index), values.name, values.dir ("asc" | "desc").
  * - "grid-filter" (Show only rows like this): values.column, values.name, values.value, values.isNull.
+ * - "grid-page" (with `pager`): values.dir ("prev" | "next"); "grid-size": values.size.
+ * People zoom the grid in and out themselves (Ctrl + wheel, Ctrl +/−, the status line), as in a spreadsheet program.
  */
 interface PanelGrid {
   columns: Array<{ name: string; type?: string; key?: boolean; align?: 'left' | 'right'; mono?: boolean; width?: number; readOnly?: boolean }>;
@@ -421,6 +423,8 @@ interface PanelGrid {
   filterable?: boolean;
   /** The status line when nothing is selected, e.g. "~806 rows". */
   status?: string;
+  /** Pages, in the status line: e.g. { text: 'Rows 1–100 of ~806', prev: false, next: true, size: 100, sizes: [50, 100, 500] }. */
+  pager?: { text: string; prev: boolean; next: boolean; size: number; sizes?: number[] } | null;
 }
 
 /** What to open (FilePilotAPI.db.open). */
