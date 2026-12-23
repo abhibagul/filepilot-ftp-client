@@ -470,6 +470,8 @@ FilePilotAPI.registerPanel('counter', {
                 ['fp-narrow / fp-wide', 'Shown only when the panel is narrow (the side bar) or 600 px and wider (opened in a tab): one panel, two layouts.'],
                 ['input[data-filter="x"], [data-filter-item="x"], [data-filter-empty="x"]', 'Filter as you type, done by FilePilot: items whose text (or data-filter-text) lacks a typed word hide; the empty note shows when none is left.'],
                 ['select or checkbox with data-action', 'Acts as soon as it changes, with the panel’s values.'],
+                ['data-autofocus', 'The field the keys go to when the panel is drawn (e.g. a quick-open box).'],
+                ['button[data-shortcut="ctrl+p"]', 'That key runs the button’s action while the panel has the keys (Ctrl, Alt, Shift and a key, or F1–F12).'],
                 ['data-tip="…", fp-info, tip-start / tip-end', 'A tooltip on hover and keyboard focus; fp-info is a small “i” to hang an explanation on (give it tabindex="0").'],
                 ['fp-tabs > button[aria-selected]', 'A row of tabs inside the panel (each a button with data-action).'],
               ]}
@@ -603,6 +605,17 @@ JSON.parse(r.body);                                      // { IsTor: true, IP: '
               <code className={c}>grid-save</code> with <code className={c}>values.changes</code> (updates, inserts and deletes by row). Also{' '}
               <code className={c}>grid-preview</code> (show what Save will do in <code className={c}>preview</code>), <code className={c}>grid-sort</code>{' '}
               and <code className={c}>grid-filter</code>. Draw it again with a new <code className={c}>version</code> once the rows are new.
+            </P>
+            <P>
+              A column chooses its editor: <code className={c}>options</code> (<code className={c}>{'[{ value, label }]'}</code>) gives a list,{' '}
+              <code className={c}>nullable</code> offers NULL, <code className={c}>readOnly</code> keeps it as it is, and{' '}
+              <code className={c}>ref</code> (another table&rsquo;s name) adds a ↗ link that sends <code className={c}>grid-ref</code> with{' '}
+              <code className={c}>values.name</code> and <code className={c}>values.value</code>. Dates, times, yes/no and JSON get their own editors from the column&rsquo;s type.
+            </P>
+            <P>
+              <code className={c}>{'<fp-code name="sql" data-language="sql" data-submit="run"></fp-code>'}</code> puts the app&rsquo;s code editor in a
+              panel; its text arrives as <code className={c}>values.sql</code> and what is selected as <code className={c}>values.sql_selection</code>.
+              Return <code className={c}>{'code: { sql: { language, completions } }'}</code> from render to offer words as people type.
             </P>
             <P>
               <code className={c}>{'<div class="fp-fill">'}</code> as the first element makes a panel fill its tab edge to edge, for an app-like layout;

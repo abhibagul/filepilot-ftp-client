@@ -384,6 +384,13 @@ interface FolderContext extends PluginContext {
 interface PanelDrawing {
   html: string;
   grids?: Record<string, PanelGrid>;
+  /**
+   * The code editors of its <fp-code name="sql" data-language="sql"> elements,
+   * by name: words to offer as people type (e.g. table and column names). The
+   * text arrives in onAction as values[name], what is selected as
+   * values[`${name}_selection`]; Ctrl+Enter runs the element's data-submit.
+   */
+  code?: Record<string, { language?: string; completions?: string[] }>;
 }
 
 /**
@@ -400,10 +407,26 @@ interface PanelDrawing {
  * - "grid-sort": values.column (index), values.name, values.dir ("asc" | "desc").
  * - "grid-filter" (Show only rows like this): values.column, values.name, values.value, values.isNull.
  * - "grid-page" (with `pager`): values.dir ("prev" | "next"); "grid-size": values.size.
+ * - "grid-ref" (the ↗ of a column with `ref`): values.column, values.name, values.value.
  * People zoom the grid in and out themselves (Ctrl + wheel, Ctrl +/−, the status line), as in a spreadsheet program.
  */
 interface PanelGrid {
-  columns: Array<{ name: string; type?: string; key?: boolean; align?: 'left' | 'right'; mono?: boolean; width?: number; readOnly?: boolean }>;
+  columns: Array<{
+    name: string;
+    /** The database type: dates, times, yes/no (tinyint(1), boolean) and JSON get their own editors. */
+    type?: string;
+    key?: boolean;
+    align?: 'left' | 'right';
+    mono?: boolean;
+    width?: number;
+    readOnly?: boolean;
+    /** NULL may be chosen. */
+    nullable?: boolean;
+    /** Edited as a list (an ENUM, the rows of a small table it points to). */
+    options?: Array<{ value: string; label: string }>;
+    /** The table it points to: a ↗ link on each value (action "grid-ref"). */
+    ref?: string;
+  }>;
   rows: DatabaseValue[][];
   version: string;
   editable?: boolean;

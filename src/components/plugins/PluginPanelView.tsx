@@ -101,7 +101,10 @@ export function PluginPanelView({
       // Keep a text box's place while the panel is drawn again (an SQL editor).
       const focusedName = (shadowRef.current.activeElement as HTMLInputElement | null)?.name;
       shadowRef.current.innerHTML = panelMarkup(html, kind === 'folderView');
-      if (focusedName) shadowRef.current.querySelector<HTMLElement>(`[name="${CSS.escape(focusedName)}"]`)?.focus();
+      // data-autofocus: the field to type in as it appears (e.g. a quick-open box); else the one that had the keys.
+      const autofocus = shadowRef.current.querySelector<HTMLElement>('[data-autofocus]');
+      if (autofocus) autofocus.focus();
+      else if (focusedName) shadowRef.current.querySelector<HTMLElement>(`[name="${CSS.escape(focusedName)}"]`)?.focus();
       for (const input of Array.from(shadowRef.current.querySelectorAll<HTMLInputElement>('input[data-filter]'))) {
         const group = input.dataset.filter || '';
         const q = filters.current[group];
