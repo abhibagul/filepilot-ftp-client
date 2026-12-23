@@ -132,6 +132,28 @@ mod sqlite_files {
         p
     }
 
+    /// Read only: SQLite refuses every change, of rows and of tables, and still reads.
+    #[tokio::test]
+    async fn read_only_refuses_changes() {
+        let dir = std::env::temp_dir().join(format!("fp-db-ro-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let never = AtomicBool::new(false);
+        let file = fresh(&dir, "ro.sqlite").await;
+        let mut w = connect(Engine::Sqlite, &spec(&file), None).await.unwrap();
+        run_sql(Engine::Sqlite, &mut w, "CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)", 10, &never).await.unwrap();
+        drop(w);
+        let mut ro_spec = spec(&file);
+        ro_spec.read_only = Some(true);
+        let mut ro = connect(Engine::Sqlite, &ro_spec, None).await.unwrap();
+        for s in ["INSERT INTO t VALUES (2)", "UPDATE t SET id = 3", "DELETE FROM t", "CREATE TABLE u (id INT)", "ALTER TABLE t ADD COLUMN x INT", "DROP TABLE t"] {
+            assert!(run_sql(Engine::Sqlite, &mut ro, s, 10, &never).await.is_err(), "read only let this through: {}", s);
+        }
+        let r = run_sql(Engine::Sqlite, &mut ro, "SELECT count(*) FROM t", 10, &never).await.unwrap();
+        assert_eq!(r[0].rows[0][0], json!(1));
+        drop(ro);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn query_dump_import_and_export() {
         let dir = std::env::temp_dir().join(format!("fp-db-test-{}", uuid::Uuid::new_v4().simple()));
@@ -398,5 +420,43 @@ mod live_servers {
         let _ = std::fs::remove_dir_all(&dir);
         q(e, &mut c, "DROP DATABASE fp_a WITH (FORCE)").await;
         q(e, &mut c, "DROP DATABASE fp_b WITH (FORCE)").await;
+    }
+
+    /// Read only (DbSpec.read_only): the server refuses every change, of rows and of tables.
+    #[tokio::test]
+    #[ignore]
+    async fn live_read_only() {
+        for (var, engine, admin_db) in [("FP_MYSQL", "mysql", None), ("FP_PG", "postgres", Some("postgres"))] {
+            let Some(admin) = spec(var, engine, admin_db) else { continue };
+            let e = if engine == "mysql" { Engine::MySql } else { Engine::Postgres };
+            let mut c = connect(e, &admin, None).await.unwrap();
+            if e == Engine::MySql {
+                q(e, &mut c, "DROP DATABASE IF EXISTS fp_ro; CREATE DATABASE fp_ro").await;
+            } else {
+                q(e, &mut c, "DROP DATABASE IF EXISTS fp_ro WITH (FORCE)").await;
+                q(e, &mut c, "CREATE DATABASE fp_ro").await;
+            }
+            let mut on = spec(var, engine, Some("fp_ro")).unwrap();
+            let mut w = connect(e, &on, None).await.unwrap();
+            q(e, &mut w, "CREATE TABLE t (id INT PRIMARY KEY); INSERT INTO t VALUES (1)").await;
+            drop(w);
+            on.read_only = Some(true);
+            let mut ro = connect(e, &on, None).await.unwrap();
+            let never = AtomicBool::new(false);
+            let mut let_through = vec![];
+            for s in ["INSERT INTO t VALUES (2)", "UPDATE t SET id = 3", "DELETE FROM t", "CREATE TABLE u (id INT)", "ALTER TABLE t ADD COLUMN x INT", "TRUNCATE TABLE t", "DROP TABLE t"] {
+                if run_sql(e, &mut ro, s, 10, &never).await.is_ok() {
+                    let_through.push(s);
+                }
+            }
+            assert_eq!(rows(&q(e, &mut ro, "SELECT count(*) FROM t").await)[0][0], json!(1), "{}: reading still works", engine);
+            drop(ro);
+            assert!(let_through.is_empty(), "{} let these through read only: {:?}", engine, let_through);
+            if e == Engine::MySql {
+                q(e, &mut c, "DROP DATABASE fp_ro").await;
+            } else {
+                q(e, &mut c, "DROP DATABASE fp_ro WITH (FORCE)").await;
+            }
+        }
     }
 }
