@@ -298,6 +298,31 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       inv.log(`Saved ${to}`);
       return r;
     }
+    case 'importDatabase':
+    case 'copyDatabase': {
+      // Workflow steps only: the workflow is the consent, so nothing is asked.
+      if (!has(pluginId, 'database')) throw new Error(`${name} has no permission to open databases (it needs "database")`);
+      if (!inv.signal) throw new Error(`${name}: ${method} works in workflow steps; elsewhere use FilePilotAPI.db.${method === 'importDatabase' ? 'import' : 'copy'}, which asks first`);
+      const handle = String(a[0] ?? '');
+      let arg: string;
+      let o: Record<string, unknown>;
+      if (method === 'importDatabase') {
+        if (!has(pluginId, 'files:read')) throw new Error(`${name} has no permission to read files (it needs "files:read")`);
+        o = (a[1] && typeof a[1] === 'object' ? a[1] : {}) as Record<string, unknown>;
+        arg = String(o.from ?? '');
+        // Only a file on this computer this run was given (e.g. a backup an earlier step made).
+        const grant = readGrant(inv.grants, arg, 'this');
+        if (!grant || grant.connectionId !== 'local') throw new Error(`${name} may only run a file on this computer it was given, not ${arg}`);
+        if (!/\.(sql|sql\.gz|gz)$/i.test(arg)) throw new Error('Give a .sql or .sql.gz file');
+      } else {
+        arg = String(a[1] ?? '');
+        o = (a[2] && typeof a[2] === 'object' ? a[2] : {}) as Record<string, unknown>;
+      }
+      const { stepDatabaseChange } = await import('./pluginDatabase');
+      const r = await stepDatabaseChange(pluginId, method === 'importDatabase' ? 'import' : 'copy', handle, arg, o, inv.allowProduction);
+      inv.log(method === 'importDatabase' ? `Ran ${arg}` : 'Copied the database');
+      return r;
+    }
     case 'openFolder': {
       // A folder of the server this runs for, shown in the file pane (e.g. a container's data).
       if (!has(pluginId, 'ssh')) throw new Error(`${name} has no permission to work on servers (it needs "ssh")`);

@@ -13,11 +13,13 @@ vi.mock('./tauri-api', () => ({
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (cmd: string, args: any) => {
     invoked.push({ cmd, args });
-    if (cmd === 'db_connect') return { handle: 'db-1', engine: args.spec.engine === 'mariadb' ? 'mysql' : args.spec.engine, server: 'MySQL 8.0', version: '8.0', database: args.spec.database ?? null, tunnel: !!args.ssh };
+    if (cmd === 'db_connect') return { handle: args.spec.host === 'staging.test' ? 'db-2' : 'db-1', engine: args.spec.engine === 'mariadb' ? 'mysql' : args.spec.engine, server: 'MySQL 8.0', version: '8.0', database: args.spec.database ?? null, tunnel: !!args.ssh };
     if (cmd === 'get_plugin_secret') return args.key === 'pw-1' ? 's3cret' : null;
     if (cmd === 'db_pick_file') return args.save ? 'C:\\Users\\me\\Downloads\\out.csv' : 'C:\\data\\app.sqlite';
     if (cmd === 'db_export') return 7;
     if (cmd === 'db_dump') return { tables: 2, rows: 9, views: 0, notes: [] };
+    if (cmd === 'db_snapshot') return { file: 'x.sql.gz', path: 'C:/fp/x.sql.gz', size: 9, made: 1, label: args.label };
+    if (cmd === 'db_import' || cmd === 'db_copy') return { statements: 4, failed: 0, errors: [] };
     return null;
   }),
 }));
@@ -26,7 +28,7 @@ vi.mock('./macroSandbox', () => ({ resolveConnection: vi.fn(async (id: string) =
 vi.mock('../stores/transferStore', () => ({ waitForTransfer: vi.fn(), useTransferStore: { getState: () => ({ reports: {} }) } }));
 vi.mock('./notifications', () => ({ notifyDesktop: vi.fn() }));
 
-import { handleDatabaseCall, openDatabase, rememberedFiles, parseConfigs } from './pluginDatabase';
+import { handleDatabaseCall, openDatabase, rememberedFiles, parseConfigs, stepDatabaseChange } from './pluginDatabase';
 import * as api from './tauri-api';
 import { connectBridge, handleContextCall, runPluginCommandOutcome, runInFolder } from './pluginBridge';
 import { useConnectionStore } from '../stores/connectionStore';
@@ -48,6 +50,33 @@ beforeEach(() => {
     sessions: {
       c1: { info: { connection_id: 'c1', host: 'shop.example.com', protocol: 'sftp', connected: true }, profileId: 'p1', request: { protocol: 'sftp', host: 'shop.example.com', port: 22, username: 'deploy', password: 'kc:1', options: {} } },
     } as never,
+  });
+});
+
+describe('workflow steps changing a database', () => {
+  it('back the database up first, then import or copy, without asking; production only when the workflow may', async () => {
+    const confirm = vi.spyOn(useModalStore.getState(), 'confirm').mockResolvedValue(true);
+    // Opened through Live (a production server), and a staging database directly.
+    const live = await openDatabase(ID, 'Databases', { engine: 'mysql', via: 'p1', host: '127.0.0.1', database: 'shop' });
+    const staging = await openDatabase(ID, 'Databases', { engine: 'mysql', host: 'staging.test', database: 'shop_staging' });
+    confirm.mockClear();
+    invoked.length = 0;
+    const r = await stepDatabaseChange(ID, 'copy', live.handle, staging.handle, { backupName: 'shop_staging' }, false);
+    expect(invoked.map((x) => x.cmd)).toEqual(['db_snapshot', 'db_copy']);
+    expect(invoked[0].args).toMatchObject({ handle: 'db-2', name: 'shop_staging', label: 'before a workflow copy' });
+    expect(invoked[1].args).toMatchObject({ from: 'db-1', to: 'db-2', data: true });
+    expect(r).toMatchObject({ statements: 4, backup: { label: 'before a workflow copy' } });
+    expect(confirm).not.toHaveBeenCalled();
+    // Into production: refused unless the workflow may change production servers.
+    invoked.length = 0;
+    await expect(stepDatabaseChange(ID, 'import', live.handle, 'C:/backups/x.sql.gz', {}, false)).rejects.toThrow(/production server: this workflow may not change production/);
+    expect(invoked).toEqual([]);
+    await stepDatabaseChange(ID, 'import', live.handle, 'C:/backups/x.sql.gz', {}, true);
+    expect(invoked.map((x) => x.cmd)).toEqual(['db_snapshot', 'db_import']);
+    expect(invoked[1].args).toMatchObject({ handle: 'db-1', path: 'C:/backups/x.sql.gz', keepGoing: false });
+    // Another plugin's databases are not this one's.
+    await expect(stepDatabaseChange('com.other', 'import', live.handle, 'C:/x.sql', {}, true)).rejects.toThrow(/not open/);
+    confirm.mockRestore();
   });
 });
 

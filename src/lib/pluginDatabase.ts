@@ -335,6 +335,35 @@ export async function handleDatabaseCall(pluginId: string, pluginName: string, p
 }
 
 /**
+ * A workflow step changing a database without asking (the workflow is the
+ * consent): run a .sql / .sql.gz file into it, or copy another database into it.
+ * The database changed is backed up into FilePilot's backups first; a
+ * production one only when the workflow may change production servers.
+ */
+export async function stepDatabaseChange(
+  pluginId: string,
+  kind: 'import' | 'copy',
+  handle: string,
+  arg: string,
+  options: Record<string, unknown>,
+  allowProduction: boolean,
+): Promise<Record<string, unknown>> {
+  const target = kind === 'copy' ? arg : handle;
+  const into = openedFrom.get(target);
+  if (!into || into.pluginId !== pluginId) throw new Error('That database is not open');
+  if (kind === 'copy' && (!openedFrom.get(handle) || openedFrom.get(handle)!.pluginId !== pluginId)) throw new Error('The database to copy from is not open');
+  if (into.production && !allowProduction) throw new Error(`${into.name} is on a production server: this workflow may not change production servers (turn that on in its settings)`);
+  const name = text(options.backupName, 120) ?? into.name;
+  const snapshot = await invoke<Record<string, unknown>>('db_snapshot', { owner: pluginId, handle: target, name, label: kind === 'import' ? 'before a workflow import' : 'before a workflow copy' });
+  const tables = Array.isArray(options.tables) ? options.tables.map(String) : undefined;
+  const summary =
+    kind === 'import'
+      ? await invoke<Record<string, unknown>>('db_import', { owner: pluginId, handle, path: arg, keepGoing: options.keepGoing === true })
+      : await invoke<Record<string, unknown>>('db_copy', { owner: pluginId, from: handle, to: arg, tables, data: options.data !== false });
+  return { ...summary, backup: snapshot };
+}
+
+/**
  * A dump or export into a folder a workflow step or command was given (no
  * dialog): `to` is the file's full path on this computer, checked by the caller.
  */

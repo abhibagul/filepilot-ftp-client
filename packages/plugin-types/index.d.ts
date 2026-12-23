@@ -103,6 +103,17 @@ interface PluginContext {
   /** The rows of `sql` into `to` (.csv, .json, .sql; .gz gzips), in a folder on this computer you were given (needs "files:write"). */
   exportRows(handle: string, options: { to: string; sql: string; params?: DatabaseValue[]; format?: 'csv' | 'json' | 'sql'; table?: string }): Promise<{ path: string; rows: number }>;
   /**
+   * Workflow steps only (the workflow is the consent; nothing is asked): run
+   * the .sql or .sql.gz file `from` (on this computer, given to the step, e.g.
+   * by an earlier step) into a database you opened (needs "files:read"). The
+   * database is backed up into FilePilot's backups first (named `backupName`,
+   * as db.snapshots lists them); a production one only when the workflow may
+   * change production servers.
+   */
+  importDatabase(handle: string, options: { from: string; keepGoing?: boolean; backupName?: string }): Promise<{ statements: number; failed: number; errors: Array<{ line: number; message: string; statement: string }>; backup: DatabaseSnapshot }>;
+  /** Workflow steps only: copy a database (or some tables) into another of the same kind, `to` backed up first, as importDatabase. */
+  copyDatabase(from: string, to: string, options?: { tables?: string[]; data?: boolean; backupName?: string }): Promise<{ statements: number; failed: number; backup: DatabaseSnapshot }>;
+  /**
    * Say how far it got: a card with a bar and Stop for commands, a line in
    * the run log for steps. Resolves to false once the person pressed Stop:
    * finish what you are doing and return (later file and SSH calls fail).

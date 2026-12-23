@@ -139,6 +139,8 @@ function __context(invocation, extra) {
     dumpDatabase: (handle, options) => c('dumpDatabase', [__text(handle), __plain(options || {})]),
     /** The rows of { sql } into a file in a folder on this computer you were given ({ to, format, table? }; needs "files:write"). */
     exportRows: (handle, options) => c('exportRows', [__text(handle), __plain(options || {})]),
+    importDatabase: (handle, options) => c('importDatabase', [__text(handle), __plain(options || {})]),
+    copyDatabase: (from, to, options) => c('copyDatabase', [__text(from), __text(to), __plain(options || {})]),
   }));
 }
 const __pane = (o) => (o && o.pane === 'other' ? { pane: 'other' } : null);
