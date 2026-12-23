@@ -320,6 +320,12 @@ async fn dump_mysql(report: &Report, conn: &mut Conn, out: &mut Out, tables: Opt
     texts(e, conn, "SET @fp_tz = @@session.time_zone, time_zone = '+00:00'").await?;
     let r = async {
         let list = texts(e, conn, "SHOW FULL TABLES").await?;
+        // Columns named (SELECT * leaves MySQL 8's invisible ones out), not generated ones (worked out again, and refused in an INSERT).
+        let all_cols = texts(e, conn, "SELECT TABLE_NAME, COLUMN_NAME, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME, ORDINAL_POSITION").await.unwrap_or_default();
+        let generated = |extra: &str| {
+            let x = extra.to_ascii_uppercase();
+            x.contains("VIRTUAL") || x.contains("STORED") || x.contains("PERSISTENT")
+        };
         let mut views = Vec::new();
         for row in &list {
             let name = cell(row, 0);
@@ -337,9 +343,10 @@ async fn dump_mysql(report: &Report, conn: &mut Conn, out: &mut Out, tables: Opt
             w(out, &format!("--\n-- Table {}\n--\n\nDROP TABLE IF EXISTS {};\n{};\n\n", name, ident(e, &name), cell(&create[0], 1)))?;
             s.tables += 1;
             if data {
-                let sel = format!("SELECT * FROM {}", ident(e, &name));
+                let cols: Vec<String> = all_cols.iter().filter(|c| cell(c, 0) == name && !generated(&cell(c, 2))).map(|c| cell(c, 1)).collect();
+                let sel = if cols.is_empty() { format!("SELECT * FROM {}", ident(e, &name)) } else { format!("SELECT {} FROM {}", cols.iter().map(|c| ident(e, c)).collect::<Vec<_>>().join(", "), ident(e, &name)) };
                 let mut total = s.rows;
-                dump_rows(report, e, conn, out, &name, &sel, None, false, &mut total, stop).await?;
+                dump_rows(report, e, conn, out, &name, &sel, if cols.is_empty() { None } else { Some(&cols) }, false, &mut total, stop).await?;
                 s.rows = total;
                 w(out, "\n")?;
             }
@@ -381,8 +388,43 @@ async fn dump_mysql(report: &Report, conn: &mut Conn, out: &mut Out, tables: Opt
 
 async fn dump_pg(report: &Report, conn: &mut Conn, out: &mut Out, tables: Option<&[String]>, data: bool, stop: &AtomicBool) -> Result<DumpSummary, String> {
     let e = Engine::Postgres;
+    // The dump reads times as UTC: the session's own time zone is put back after.
+    let tz = texts(e, conn, "SELECT current_setting('TimeZone')").await.ok().and_then(|r| r.first().map(|x| cell(x, 0))).filter(|s| !s.is_empty());
+    let r = dump_pg_inner(report, conn, out, tables, data, stop).await;
+    if let Some(tz) = tz {
+        let _ = texts(e, conn, &format!("SET TIME ZONE {}", values::dump_string(e, &tz))).await;
+    }
+    r
+}
+
+/// Statements that give `full` (a table, view or sequence) the rights it has now, and no others:
+/// rights the database gives new objects by itself (ALTER DEFAULT PRIVILEGES) are taken away first.
+async fn pg_rights(conn: &mut Conn, oid: &str, full: &str, kind: &str) -> Result<String, String> {
+    let e = Engine::Postgres;
+    let lit = |x: &str| values::dump_string(e, x);
+    let Ok(grants) = texts(e, conn, &format!("SELECT a.privilege_type, CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END, a.is_grantable FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid = {} AND a.grantee <> c.relowner ORDER BY 2, 1", oid)).await else {
+        // A server without aclexplode (CockroachDB): rights are left as the database gives them.
+        return Ok(String::new());
+    };
+    let revoke = format!("REVOKE ALL ON {} {} FROM ", kind, full);
+    let mut s = format!(
+        "DO $fp$ DECLARE r record; BEGIN FOR r IN SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END AS who FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid = {}::regclass AND a.grantee <> c.relowner LOOP EXECUTE {} || r.who; END LOOP; END $fp$;\n",
+        lit(full),
+        lit(&revoke)
+    );
+    for g in &grants {
+        s.push_str(&format!("GRANT {} ON {} {} TO {}{};\n", cell(g, 0), kind, full, cell(g, 1), if cell(g, 2) == "true" { " WITH GRANT OPTION" } else { "" }));
+    }
+    Ok(s)
+}
+
+async fn dump_pg_inner(report: &Report, conn: &mut Conn, out: &mut Out, tables: Option<&[String]>, data: bool, stop: &AtomicBool) -> Result<DumpSummary, String> {
+    let e = Engine::Postgres;
     let mut s = DumpSummary::default();
-    let v = texts(e, conn, "SELECT current_setting('server_version')").await?;
+    let v = texts(e, conn, "SELECT current_setting('server_version'), current_setting('server_version_num'), current_user").await?;
+    // 90600 for 9.6, 170002 for 17.2.
+    let num: u32 = cell(&v[0], 1).parse().unwrap_or(170000);
+    let me = cell(&v[0], 2);
     w(out, &header("PostgreSQL", &cell(&v[0], 0)))?;
     w(out, "SET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\nSET check_function_bodies = false;\nSET client_min_messages = warning;\n\n")?;
     texts(e, conn, "SET TIME ZONE 'UTC'").await.ok();
@@ -390,6 +432,9 @@ async fn dump_pg(report: &Report, conn: &mut Conn, out: &mut Out, tables: Option
     let q = |n: &str, t: &str| format!("{}.{}", ident(e, n), ident(e, t));
     let lit = |x: &str| values::dump_string(e, x);
     const USER: &str = "n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%'";
+    let whole = tables.is_none();
+    // A table is asked for by its name ("posts", in public) or with its schema ("shop.posts").
+    let wanted_pg = |schema: &str, name: &str| -> bool { tables.is_none_or(|t| t.iter().any(|x| (schema == "public" && x == name) || *x == format!("{}.{}", schema, name))) };
 
     for ext in texts(e, conn, "SELECT extname FROM pg_extension WHERE extname <> 'plpgsql' ORDER BY 1").await.unwrap_or_default() {
         w(out, &format!("CREATE EXTENSION IF NOT EXISTS {};\n", ident(e, &cell(&ext, 0))))?;
@@ -398,54 +443,97 @@ async fn dump_pg(report: &Report, conn: &mut Conn, out: &mut Out, tables: Option
     for sc in &schemas {
         w(out, &format!("CREATE SCHEMA IF NOT EXISTS {};\n", ident(e, &cell(sc, 0))))?;
     }
+    // Enums: made unless there (read back into the database they came from, they are).
     let enums = texts(e, conn, &format!("SELECT n.nspname, t.typname, string_agg(quote_literal(en.enumlabel), ', ' ORDER BY en.enumsortorder) FROM pg_type t JOIN pg_enum en ON en.enumtypid = t.oid JOIN pg_namespace n ON n.oid = t.typnamespace WHERE {} GROUP BY 1, 2 ORDER BY 1, 2", USER)).await.unwrap_or_default();
     for en in &enums {
-        w(out, &format!("CREATE TYPE {} AS ENUM ({});\n", q(&cell(en, 0), &cell(en, 1)), cell(en, 2)))?;
+        w(out, &format!("DO $fp$ BEGIN CREATE TYPE {} AS ENUM ({}); EXCEPTION WHEN duplicate_object THEN NULL; END $fp$;\n", q(&cell(en, 0), &cell(en, 1)), cell(en, 2)))?;
     }
-    // Sequences: those a serial column owns ('a') are made here; identity ones ('i') come with their table.
-    let seqs = texts(
-        e,
-        conn,
-        "SELECT s.schemaname, s.sequencename, s.data_type::text, s.start_value, s.increment_by, s.min_value, s.max_value, s.cycle, s.last_value, d.deptype, tn.nspname, t.relname, a.attname \
-         FROM pg_sequences s JOIN pg_namespace n ON n.nspname = s.schemaname JOIN pg_class c ON c.relname = s.sequencename AND c.relnamespace = n.oid \
-         LEFT JOIN pg_depend d ON d.objid = c.oid AND d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i') \
+    // Sequences: [schema, name, type, start, increment, min, max, cycle, last value (none if never used),
+    // deptype ('a': a serial column's, 'i': an identity column's), its table's schema, table, column].
+    let seq_owner = "LEFT JOIN pg_depend d ON d.objid = c.oid AND d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i') \
          LEFT JOIN pg_class t ON t.oid = d.refobjid LEFT JOIN pg_namespace tn ON tn.oid = t.relnamespace \
-         LEFT JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid ORDER BY 1, 2",
-    )
-    .await
-    .unwrap_or_default();
-    for sq in seqs.iter().filter(|r| cell(r, 9) != "i") {
-        w(
-            out,
+         LEFT JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid";
+    let seqs: Vec<Vec<Option<String>>> = if num >= 100000 {
+        texts(
+            e,
+            conn,
             &format!(
-                "CREATE SEQUENCE IF NOT EXISTS {} AS {} START WITH {} INCREMENT BY {} MINVALUE {} MAXVALUE {}{};\n",
-                q(&cell(sq, 0), &cell(sq, 1)),
-                cell(sq, 2),
-                cell(sq, 3),
-                cell(sq, 4),
-                cell(sq, 5),
-                cell(sq, 6),
-                if cell(sq, 7) == "true" { " CYCLE" } else { "" }
+                "SELECT s.schemaname, s.sequencename, s.data_type::text, s.start_value, s.increment_by, s.min_value, s.max_value, s.cycle, s.last_value, d.deptype, tn.nspname, t.relname, a.attname, c.oid::bigint \
+                 FROM pg_sequences s JOIN pg_namespace n ON n.nspname = s.schemaname JOIN pg_class c ON c.relname = s.sequencename AND c.relnamespace = n.oid {} ORDER BY 1, 2",
+                seq_owner
             ),
-        )?;
+        )
+        .await
+        .unwrap_or_default()
+    } else {
+        // Before PostgreSQL 10 a sequence's settings are in the sequence itself.
+        let list = texts(e, conn, &format!("SELECT n.nspname, c.relname, d.deptype, tn.nspname, t.relname, a.attname, c.oid::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace {} WHERE c.relkind = 'S' AND {} ORDER BY 1, 2", seq_owner, USER)).await.unwrap_or_default();
+        let mut out = Vec::new();
+        for sq in &list {
+            let p = texts(e, conn, &format!("SELECT start_value, increment_by, min_value, max_value, is_cycled, CASE WHEN is_called THEN last_value END FROM {}", q(&cell(sq, 0), &cell(sq, 1)))).await?;
+            let Some(p) = p.into_iter().next() else { continue };
+            let mut row = vec![sq[0].clone(), sq[1].clone(), Some(String::new())];
+            row.extend(p);
+            row.extend([sq[2].clone(), sq[3].clone(), sq[4].clone(), sq[5].clone(), sq[6].clone()]);
+            out.push(row);
+        }
+        out
+    };
+    let create_seq = |sq: &[Option<String>]| {
+        format!(
+            "CREATE SEQUENCE IF NOT EXISTS {}{} START WITH {} INCREMENT BY {} MINVALUE {} MAXVALUE {}{};\n",
+            q(&cell(sq, 0), &cell(sq, 1)),
+            if cell(sq, 2).is_empty() { String::new() } else { format!(" AS {}", cell(sq, 2)) },
+            cell(sq, 3),
+            cell(sq, 4),
+            cell(sq, 5),
+            cell(sq, 6),
+            if cell(sq, 7) == "true" { " CYCLE" } else { "" }
+        )
+    };
+    // Sequences of no column: in a whole dump only (one table's backup leaves the others as they are).
+    if whole {
+        for sq in seqs.iter().filter(|r| cell(r, 9).is_empty()) {
+            w(out, &create_seq(sq))?;
+        }
     }
     w(out, "\n")?;
 
-    let list = texts(e, conn, &format!("SELECT n.nspname, c.relname, c.oid::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND {} ORDER BY 1, 2", USER)).await?;
+    // Partitioned tables before their partitions (PostgreSQL 10+).
+    let parts = num >= 100000;
+    // [schema, name, oid, kind, a partition?, the table it is part of, its bounds, how it is partitioned].
+    let rich = format!(
+        "SELECT n.nspname, c.relname, c.oid::bigint, c.relkind, c.relispartition, CASE WHEN c.relispartition THEN (SELECT quote_ident(pn.nspname) || '.' || quote_ident(pc.relname) FROM pg_inherits i JOIN pg_class pc ON pc.oid = i.inhparent JOIN pg_namespace pn ON pn.oid = pc.relnamespace WHERE i.inhrelid = c.oid LIMIT 1) END, \
+         CASE WHEN c.relispartition THEN pg_get_expr(c.relpartbound, c.oid) END, CASE WHEN c.relkind = 'p' THEN pg_get_partkeydef(c.oid) END FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND {} ORDER BY c.relispartition, c.relkind = 'r', 1, 2",
+        USER
+    );
+    let plain = format!("SELECT n.nspname, c.relname, c.oid::bigint, c.relkind, false, NULL, NULL, NULL FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND {} ORDER BY 1, 2", USER);
+    let list = match if parts { texts(e, conn, &rich).await } else { Err(String::new()) } {
+        Ok(l) => l,
+        Err(_) => texts(e, conn, &plain).await?,
+    };
     let mut later: Vec<String> = Vec::new();
+    let mut dumped: Vec<String> = Vec::new();
+    let mut made_functions: std::collections::HashSet<String> = std::collections::HashSet::new();
     for t in &list {
         let (schema, name, oid) = (cell(t, 0), cell(t, 1), cell(t, 2));
+        let partitioned = cell(t, 3) == "p";
+        let partition = cell(t, 4) == "true";
+        // ONLY: not for a partitioned table (its keys are its partitions' too).
+        let only = if partitioned { "" } else { "ONLY " };
+        // Its owner and row level security (PostgreSQL 9.5+; none where the server has not these).
+        let extra = texts(e, conn, &format!("SELECT pg_get_userbyid(relowner), relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = {}", oid)).await.ok().and_then(|r| r.into_iter().next()).unwrap_or_default();
         let shown = if schema == "public" { name.clone() } else { format!("{}.{}", schema, name) };
-        if !(wanted(tables, &shown) || wanted(tables, &name)) {
+        if !wanted_pg(&schema, &name) {
             continue;
         }
         if stop.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
+        dumped.push(oid.clone());
         let full = q(&schema, &name);
-        let cols = match texts(e, conn, &format!("SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid), a.attidentity, a.attgenerated FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = {} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum", oid)).await {
+        let cols = match texts(e, conn, &format!("SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid), {}, {} FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = {} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum", if num >= 100000 { "a.attidentity" } else { "''" }, if num >= 120000 { "a.attgenerated" } else { "''" }, oid)).await {
             Ok(c) => c,
-            // Before PostgreSQL 12: no generated columns.
             Err(_) => texts(e, conn, &format!("SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid), '', '' FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = {} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum", oid)).await?,
         };
         let mut defs = Vec::new();
@@ -475,36 +563,110 @@ async fn dump_pg(report: &Report, conn: &mut Conn, out: &mut Out, tables: Option
                 plain_cols.push(cell(c, 0));
             }
         }
-        w(out, &format!("--\n-- Table {}\n--\n\nDROP TABLE IF EXISTS {} CASCADE;\nCREATE TABLE {} (\n{}\n);\n\n", shown, full, full, defs.join(",\n")))?;
+        // DROP … CASCADE also drops the sequences its serial columns own: they are made again right after.
+        w(out, &format!("--\n-- Table {}\n--\n\nDROP TABLE IF EXISTS {} CASCADE;\n", shown, full))?;
+        for sq in seqs.iter().filter(|r| cell(r, 9) == "a" && cell(r, 10) == schema && cell(r, 11) == name) {
+            w(out, &create_seq(sq))?;
+        }
+        if partition {
+            // A partition takes its columns from the table it is part of.
+            let by = if partitioned { format!(" PARTITION BY {}", cell(t, 7)) } else { String::new() };
+            w(out, &format!("CREATE TABLE {} PARTITION OF {} {}{};\n\n", full, cell(t, 5), cell(t, 6), by))?;
+        } else {
+            let by = if partitioned { format!(" PARTITION BY {}", cell(t, 7)) } else { String::new() };
+            w(out, &format!("CREATE TABLE {} (\n{}\n){};\n\n", full, defs.join(",\n"), by))?;
+        }
         s.tables += 1;
-        if data && !plain_cols.is_empty() {
-            let sel = format!("SELECT {} FROM {}", plain_cols.iter().map(|c| ident(e, c)).collect::<Vec<_>>().join(", "), full);
+        // A partitioned table's rows are in its partitions.
+        if data && !partitioned && !plain_cols.is_empty() {
+            let sel = format!("SELECT {} FROM ONLY {}", plain_cols.iter().map(|c| ident(e, c)).collect::<Vec<_>>().join(", "), full);
             let mut total = s.rows;
             dump_rows(report, e, conn, out, &format!("{}.{}", schema, name), &sel, Some(&plain_cols), always_identity, &mut total, stop).await?;
             s.rows = total;
             w(out, "\n")?;
         }
-        // Keys, unique and check constraints now; foreign keys once every table is there.
-        let cons = texts(e, conn, &format!("SELECT conname, pg_get_constraintdef(oid), contype FROM pg_constraint WHERE conrelid = {} AND contype IN ('p', 'u', 'c', 'x', 'f') ORDER BY contype <> 'p', conname", oid)).await.unwrap_or_default();
+        // Keys, unique and check constraints now; foreign keys once every table is there. A partition's own
+        // copies of its table's constraints and indexes come with it (PostgreSQL 11+: conparentid, pg_inherits).
+        let inherited = if num >= 110000 { " AND conparentid = 0" } else { "" };
+        let cons = texts(e, conn, &format!("SELECT conname, pg_get_constraintdef(oid), contype FROM pg_constraint WHERE conrelid = {} AND contype IN ('p', 'u', 'c', 'x', 'f'){} AND NOT (contype = 'c' AND {}) ORDER BY contype <> 'p', conname", oid, inherited, if num >= 90000 { "coninhcount > 0" } else { "false" })).await.unwrap_or_default();
         for c in &cons {
-            let stmt = format!("ALTER TABLE ONLY {} ADD CONSTRAINT {} {};\n", full, ident(e, &cell(c, 0)), cell(c, 1));
+            let stmt = format!("ALTER TABLE {}{} ADD CONSTRAINT {} {};\n", only, full, ident(e, &cell(c, 0)), cell(c, 1));
             if cell(c, 2) == "f" {
                 later.push(stmt);
             } else {
                 w(out, &stmt)?;
             }
         }
-        let idx = texts(e, conn, &format!("SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i WHERE i.indrelid = {} AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid)", oid)).await.unwrap_or_default();
+        let idx = texts(e, conn, &format!("SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i WHERE i.indrelid = {} AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid AND c.conrelid = i.indrelid){}", oid, if parts { " AND NOT EXISTS (SELECT 1 FROM pg_inherits ih WHERE ih.inhrelid = i.indexrelid)" } else { "" })).await.unwrap_or_default();
         for i in &idx {
             w(out, &format!("{};\n", cell(i, 0)))?;
+        }
+        // Its triggers, and the functions they call when the database has none of that name (they stay as they are).
+        let trig = texts(e, conn, &format!("SELECT pg_get_triggerdef(t.oid), quote_ident(fn.nspname) || '.' || quote_ident(p.proname) || '(' || pg_get_function_identity_arguments(p.oid) || ')', pg_get_functiondef(p.oid), EXISTS (SELECT 1 FROM pg_depend x WHERE x.objid = p.oid AND x.deptype = 'e') FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace fn ON fn.oid = p.pronamespace WHERE t.tgrelid = {} AND NOT t.tgisinternal AND NOT EXISTS (SELECT 1 FROM pg_inherits i JOIN pg_trigger pt ON pt.tgrelid = i.inhparent AND pt.tgname = t.tgname WHERE i.inhrelid = t.tgrelid) ORDER BY t.tgname", oid)).await.unwrap_or_default();
+        for tr in &trig {
+            let sig = cell(tr, 1);
+            if cell(tr, 3) != "true" && made_functions.insert(sig.clone()) {
+                w(out, &format!("DO $fp$ BEGIN IF to_regprocedure({}) IS NULL THEN EXECUTE {}; END IF; END $fp$;\n", lit(&sig), lit(&cell(tr, 2))))?;
+            }
+            w(out, &format!("{};\n", cell(tr, 0)))?;
+        }
+        // Who may see which rows (row level security), and who may use it: as they were.
+        if cell(&extra, 1) == "true" {
+            w(out, &format!("ALTER TABLE {} ENABLE ROW LEVEL SECURITY;\n", full))?;
+        }
+        if cell(&extra, 2) == "true" {
+            w(out, &format!("ALTER TABLE {} FORCE ROW LEVEL SECURITY;\n", full))?;
+        }
+        if num >= 90500 {
+            let pols = texts(e, conn, &format!("SELECT pol.polname, {}, pol.polcmd, array_to_string(ARRAY(SELECT CASE WHEN r = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(r)) END FROM unnest(pol.polroles) r), ', '), pg_get_expr(pol.polqual, pol.polrelid), pg_get_expr(pol.polwithcheck, pol.polrelid) FROM pg_policy pol WHERE pol.polrelid = {} ORDER BY 1", if num >= 100000 { "pol.polpermissive" } else { "true" }, oid)).await.unwrap_or_default();
+            for p in &pols {
+                let cmd = match cell(p, 2).as_str() {
+                    "r" => "SELECT",
+                    "a" => "INSERT",
+                    "w" => "UPDATE",
+                    "d" => "DELETE",
+                    _ => "ALL",
+                };
+                let roles = if cell(p, 3).is_empty() { "PUBLIC".to_string() } else { cell(p, 3) };
+                let using = p.get(4).cloned().flatten().map(|x| format!(" USING ({})", x)).unwrap_or_default();
+                let check = p.get(5).cloned().flatten().map(|x| format!(" WITH CHECK ({})", x)).unwrap_or_default();
+                w(out, &format!("CREATE POLICY {} ON {}{} FOR {} TO {}{}{};\n", ident(e, &cell(p, 0)), full, if cell(p, 1) == "false" { " AS RESTRICTIVE" } else { "" }, cmd, roles, using, check))?;
+            }
+        }
+        if !partition {
+            w(out, &pg_rights(conn, &oid, &full, "TABLE").await?)?;
+            for sq in seqs.iter().filter(|r| cell(r, 9) == "a" && cell(r, 10) == schema && cell(r, 11) == name) {
+                w(out, &pg_rights(conn, &cell(sq, 13), &q(&cell(sq, 0), &cell(sq, 1)), "SEQUENCE").await?)?;
+            }
+        }
+        let owner = cell(&extra, 0);
+        if !owner.is_empty() && owner != me {
+            w(out, &format!("DO $fp$ BEGIN ALTER TABLE {} OWNER TO {}; EXCEPTION WHEN insufficient_privilege OR undefined_object THEN NULL; END $fp$;\n", full, ident(e, &owner)))?;
         }
         w(out, "\n")?;
     }
     for f in &later {
         w(out, f)?;
     }
-    // Sequences carry on from where they were.
+    let oids = if dumped.is_empty() { "0".to_string() } else { dumped.join(", ") };
+    if !whole {
+        // DROP … CASCADE also took the foreign keys of other tables pointing here: made again (NOT VALID: rows
+        // added there since are not checked against the old rows, new ones are).
+        let fks = texts(e, conn, &format!("SELECT n.nspname, c.relname, con.conname, pg_get_constraintdef(con.oid) FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE con.contype = 'f' AND con.confrelid IN ({}) AND con.conrelid NOT IN ({}) ORDER BY 1, 2, 3", oids, oids)).await.unwrap_or_default();
+        for f in &fks {
+            let def = cell(f, 3);
+            w(out, &format!("ALTER TABLE ONLY {} ADD CONSTRAINT {} {}{};\n", q(&cell(f, 0), &cell(f, 1)), ident(e, &cell(f, 2)), def, if def.contains("NOT VALID") { "" } else { " NOT VALID" }))?;
+        }
+    }
+    // Sequences carry on from where they were: those of the tables dumped (a whole dump: every one).
     for sq in &seqs {
+        let mine = match cell(sq, 9).as_str() {
+            "" => whole,
+            _ => list.iter().any(|t| cell(t, 0) == cell(sq, 10) && cell(t, 1) == cell(sq, 11) && wanted_pg(&cell(t, 0), &cell(t, 1))),
+        };
+        if !mine {
+            continue;
+        }
         let Some(Some(last)) = sq.get(8) else { continue };
         let stmt = if cell(sq, 9) == "i" {
             format!("SELECT setval(pg_get_serial_sequence({}, {}), {}, true);\n", lit(&q(&cell(sq, 10), &cell(sq, 11))), lit(&cell(sq, 12)), last)
@@ -516,17 +678,54 @@ async fn dump_pg(report: &Report, conn: &mut Conn, out: &mut Out, tables: Option
         };
         w(out, &stmt)?;
     }
-    let views = texts(e, conn, &format!("SELECT n.nspname, c.relname, pg_get_viewdef(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'v' AND {} ORDER BY c.oid", USER)).await.unwrap_or_default();
-    for v in &views {
-        if tables.is_some() && !wanted(tables, &cell(v, 1)) {
-            continue;
+    // Views: every one (a whole dump), else those built on the tables dumped (DROP … CASCADE took them), in the
+    // order they were made, with their options (security_invoker: a view that keeps row level security).
+    let views_sql = if whole {
+        format!("SELECT n.nspname, c.relname, c.relkind, pg_get_viewdef(c.oid), array_to_string(c.reloptions, ', '), c.oid::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v', 'm') AND {} ORDER BY c.oid", USER)
+    } else {
+        format!(
+            "WITH RECURSIVE d(oid) AS (SELECT r.ev_class FROM pg_rewrite r JOIN pg_depend x ON x.objid = r.oid AND x.classid = 'pg_rewrite'::regclass WHERE x.refobjid IN ({}) AND r.ev_class <> x.refobjid \
+             UNION SELECT r.ev_class FROM pg_rewrite r JOIN pg_depend x ON x.objid = r.oid AND x.classid = 'pg_rewrite'::regclass JOIN d ON x.refobjid = d.oid WHERE r.ev_class <> x.refobjid) \
+             SELECT n.nspname, c.relname, c.relkind, pg_get_viewdef(c.oid), array_to_string(c.reloptions, ', '), c.oid::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v', 'm') AND {} AND (c.oid IN (SELECT oid FROM d)) ORDER BY c.oid",
+            oids, USER
+        )
+    };
+    let simple = format!("SELECT n.nspname, c.relname, 'v', pg_get_viewdef(c.oid), '', c.oid::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'v' AND {} ORDER BY c.oid", USER);
+    let mut views = match texts(e, conn, &views_sql).await {
+        Ok(v) => v,
+        Err(_) => texts(e, conn, &simple).await.unwrap_or_default().into_iter().filter(|v| whole || wanted_pg(&cell(v, 0), &cell(v, 1))).collect(),
+    };
+    if !whole {
+        // Views asked for by name.
+        let named = texts(e, conn, &simple).await.unwrap_or_default();
+        for v in named {
+            if wanted_pg(&cell(&v, 0), &cell(&v, 1)) && !views.iter().any(|x| cell(x, 5) == cell(&v, 5)) {
+                views.push(v);
+            }
         }
-        w(out, &format!("\nCREATE OR REPLACE VIEW {} AS\n{}\n", q(&cell(v, 0), &cell(v, 1)), cell(v, 2).trim_end()))?;
+        views.sort_by_key(|v| cell(v, 5).parse::<u64>().unwrap_or(0));
+    }
+    for v in &views {
+        let full = q(&cell(v, 0), &cell(v, 1));
+        let def = cell(v, 3);
+        let def = def.trim().trim_end_matches(';');
+        let opts = cell(v, 4);
+        let with = if opts.is_empty() { String::new() } else { format!(" WITH ({})", opts) };
+        if cell(v, 2) == "m" {
+            w(out, &format!("\nCREATE MATERIALIZED VIEW IF NOT EXISTS {}{} AS\n{}\nWITH DATA;\n", full, with, def))?;
+            for i in texts(e, conn, &format!("SELECT pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid = {}", cell(v, 5))).await.unwrap_or_default() {
+                let d = cell(&i, 0);
+                w(out, &format!("{};\n", d.replacen("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ", 1).replacen("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)))?;
+            }
+        } else {
+            w(out, &format!("\nCREATE OR REPLACE VIEW {}{} AS\n{};\n", full, with, def))?;
+        }
+        w(out, &pg_rights(conn, &cell(v, 5), &full, "TABLE").await?)?;
         s.views += 1;
     }
     let funcs = texts(e, conn, &format!("SELECT COUNT(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {} AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')", USER)).await.ok();
     if funcs.as_ref().and_then(|r| r.first()).map(|r| cell(r, 0)).is_some_and(|n| n != "0") {
-        s.notes.push("Functions and triggers are not in this dump (pg_dump on the server includes them).".into());
+        s.notes.push("Functions are not in this dump, except those its triggers call (pg_dump on the server includes them).".into());
     }
     Ok(s)
 }
@@ -538,20 +737,31 @@ async fn dump_sqlite(report: &Report, conn: &mut Conn, out: &mut Out, tables: Op
     w(out, &header("SQLite", &cell(&v[0], 0)))?;
     w(out, "PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\n")?;
     let all = texts(e, conn, "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid").await?;
+    // A virtual table (full-text search, R*Tree) keeps its data in tables of its own, made with it: those are
+    // left out, and its rows written into it instead.
+    let virtuals: Vec<String> = all.iter().filter(|r| cell(r, 0) == "table" && cell(r, 3).to_ascii_uppercase().starts_with("CREATE VIRTUAL")).map(|r| cell(r, 1)).collect();
+    const SHADOW: [&str; 11] = ["_content", "_segments", "_segdir", "_docsize", "_stat", "_data", "_idx", "_config", "_node", "_rowid", "_parent"];
+    let shadow = |n: &str| virtuals.iter().any(|v| SHADOW.iter().any(|x| n == format!("{}{}", v, x)));
     for t in all.iter().filter(|r| cell(r, 0) == "table") {
         let name = cell(t, 1);
-        if name.starts_with("sqlite_") || !wanted(tables, &name) {
+        if name.starts_with("sqlite_") || !wanted(tables, &name) || shadow(&name) {
             continue;
         }
         if stop.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
         let create = cell(t, 3);
-        w(out, &format!("{};\n", create))?;
+        // Read back into the file it came from, the table is there: made again.
+        w(out, &format!("DROP TABLE IF EXISTS {};\n{};\n", ident(e, &name), create))?;
         s.tables += 1;
-        if data && !create.to_ascii_uppercase().starts_with("CREATE VIRTUAL") {
+        if data {
+            // Its own columns: not generated ones (hidden 2 and 3), which an INSERT may not name.
+            let info = texts(e, conn, &format!("PRAGMA table_xinfo({})", ident(e, &name))).await.unwrap_or_default();
+            let cols: Vec<String> = info.iter().filter(|c| cell(c, 6) == "0").map(|c| cell(c, 1)).collect();
+            let some_hidden = info.iter().any(|c| cell(c, 6) != "0");
+            let sel = if some_hidden && !cols.is_empty() { format!("SELECT {} FROM {}", cols.iter().map(|c| ident(e, c)).collect::<Vec<_>>().join(", "), ident(e, &name)) } else { format!("SELECT * FROM {}", ident(e, &name)) };
             let mut total = s.rows;
-            dump_rows(report, e, conn, out, &name, &format!("SELECT * FROM {}", ident(e, &name)), None, false, &mut total, stop).await?;
+            dump_rows(report, e, conn, out, &name, &sel, if some_hidden && !cols.is_empty() { Some(&cols) } else { None }, false, &mut total, stop).await?;
             s.rows = total;
         }
     }
@@ -561,8 +771,13 @@ async fn dump_sqlite(report: &Report, conn: &mut Conn, out: &mut Out, tables: Op
         dump_rows(report, e, conn, out, "sqlite_sequence", "SELECT * FROM sqlite_sequence", None, false, &mut total, stop).await?;
     }
     for t in all.iter().filter(|r| cell(r, 0) != "table") {
-        if !wanted(tables, &cell(t, 2)) && tables.is_some() {
+        if (!wanted(tables, &cell(t, 2)) && tables.is_some()) || shadow(&cell(t, 2)) {
             continue;
+        }
+        // A view or trigger still there (a trigger on a view, a view of other tables) is made again too.
+        let kind = cell(t, 0).to_ascii_uppercase();
+        if ["VIEW", "TRIGGER", "INDEX"].contains(&kind.as_str()) {
+            w(out, &format!("DROP {} IF EXISTS {};\n", kind, ident(e, &cell(t, 1))))?;
         }
         w(out, &format!("{};\n", cell(t, 3)))?;
         if cell(t, 0) == "view" {
@@ -635,7 +850,58 @@ fn next_line(r: &mut dyn BufRead, buf: &mut Vec<u8>, line_no: usize) -> Result<O
 }
 
 /// Run the statements of a .sql file.
+/// An import that cannot be read in a transaction: read again without one.
+const NO_TRANSACTION: &str = "\u{0}no transaction";
+
+/// Read a .sql file into the database. PostgreSQL and SQLite make tables in a transaction too: there it is all or
+/// nothing (a file that fails part way, or is stopped, leaves the database as it was), unless keep_going.
 pub(super) async fn import(report: &Report, engine: Engine, conn: &mut Conn, path: &Path, keep_going: bool, stop: &AtomicBool) -> Result<ImportSummary, String> {
+    if keep_going || engine == Engine::MySql {
+        return import_run(report, engine, conn, path, keep_going, stop, false).await;
+    }
+    // SQLite checks foreign keys as each table is dropped and made again: off while it is read (in a transaction it cannot be turned off).
+    let fk_on = engine == Engine::Sqlite && texts(engine, conn, "PRAGMA foreign_keys").await.ok().and_then(|r| r.first().map(|x| cell(x, 0))).is_some_and(|v| v == "1");
+    if fk_on {
+        run_statement(engine, conn, "PRAGMA foreign_keys=OFF").await?;
+    }
+    let r = async {
+        run_statement(engine, conn, "BEGIN").await?;
+        match import_run(report, engine, conn, path, false, stop, true).await {
+            Ok(s) => match run_statement(engine, conn, "COMMIT").await {
+                Ok(()) => Ok(s),
+                Err(e) => {
+                    let _ = run_statement(engine, conn, "ROLLBACK").await;
+                    Err(format!("{}\nNothing was changed: the import was rolled back.", e))
+                }
+            },
+            Err(e) => {
+                let _ = run_statement(engine, conn, "ROLLBACK").await;
+                // CREATE INDEX CONCURRENTLY, VACUUM…: they run outside a transaction only.
+                if e.contains("inside a transaction block") || e.contains("within a transaction") {
+                    return Err(NO_TRANSACTION.to_string());
+                }
+                Err(format!("{}\nNothing was changed: the import was rolled back.", e))
+            }
+        }
+    }
+    .await;
+    if fk_on {
+        let _ = run_statement(engine, conn, "PRAGMA foreign_keys=ON").await;
+    }
+    match r {
+        Err(e) if e == NO_TRANSACTION => import_run(report, engine, conn, path, false, stop, false).await,
+        other => other,
+    }
+}
+
+/// BEGIN, COMMIT and the like in a file read in a transaction of FilePilot's own: left out.
+fn controls_transaction(statement: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?is)^\s*(BEGIN(\s+(WORK|TRANSACTION|DEFERRED|IMMEDIATE|EXCLUSIVE))*(\s+(ISOLATION|READ|NOT|DEFERRABLE)\b.*)?|START\s+TRANSACTION\b.*|COMMIT(\s+(WORK|TRANSACTION))?|END(\s+(WORK|TRANSACTION))?|ROLLBACK(\s+(WORK|TRANSACTION))?)\s*;?\s*$").unwrap()).is_match(statement)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn import_run(report: &Report, engine: Engine, conn: &mut Conn, path: &Path, keep_going: bool, stop: &AtomicBool, in_transaction: bool) -> Result<ImportSummary, String> {
     let read = Arc::new(AtomicU64::new(0));
     let (mut reader, size) = open_lines(path, read.clone())?;
     let mut buf = Vec::new();
@@ -656,6 +922,10 @@ pub(super) async fn import(report: &Report, engine: Engine, conn: &mut Conn, pat
             None => split.end().into_iter().collect(),
         };
         for st in statements {
+            if in_transaction && controls_transaction(&st.sql) {
+                s.statements += 1;
+                continue;
+            }
             if engine == Engine::Postgres && sql::is_copy_from_stdin(&st.sql) {
                 let n = copy_in(conn, &st.sql, &mut *reader, &mut buf, &mut lines).await;
                 record(&mut s, st.line, &st.sql, n.map(|_| ()), keep_going)?;

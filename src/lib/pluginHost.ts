@@ -393,7 +393,7 @@ async function __handle(method, p) {
     case 'step_run': {
       const step = __steps.get(p.id);
       if (!step) throw new Error('This plugin has no step ' + p.id);
-      return __result(await step(p.params || {}, __context(p.invocation, { testRun: !!p.testRun, changed: p.changed || [], platform: __platform })));
+      return __result(await step(p.params || {}, __context(p.invocation, { testRun: !!p.testRun, mayChangeProduction: p.mayChangeProduction === true, changed: p.changed || [], platform: __platform })));
     }
     case 'command_run': {
       const command = __commands.get(p.id);

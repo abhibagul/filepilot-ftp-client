@@ -233,6 +233,12 @@ interface StepContext extends PluginContext {
   /** A test run: say what you would do, change nothing (only steps with "changes": false are called in test runs). */
   testRun: boolean;
   /**
+   * The workflow may change servers and databases marked as production (its setting). FilePilot checks
+   * this itself for files, commands and imports; check it before changing a production database yourself
+   * (e.g. with db.query). Undefined in FilePilot before 0.9.1.
+   */
+  mayChangeProduction?: boolean;
+  /**
    * What earlier steps of this run changed on servers (copied, synced,
    * written, deleted, renamed), with their web addresses; needs "uploads"
    * (else empty). E.g. clear a CDN's cache of just the files a Sync copied.
@@ -453,6 +459,8 @@ interface PanelGrid {
   preview?: string | null;
   /** Asked before saving, e.g. on a production server. */
   confirmSave?: string | null;
+  /** Asked before saving when rows are deleted, e.g. other tables' rows are deleted with them (FilePilot 0.9.1+). */
+  confirmDelete?: string | null;
   /** Offer "Show only rows like this" (action "grid-filter"). */
   filterable?: boolean;
   /** The status line when nothing is selected, e.g. "~806 rows". */

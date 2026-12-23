@@ -627,7 +627,7 @@ JSON.parse(r.body);                                      // { IsTor: true, IP: '
               and return <code className={c}>{'{ html, grids: { rows: { columns, rows, version, editable, insert, delete } } }'}</code> from render.
               People select cells and ranges, type or double-click to edit, drag the corner square to fill down, copy and paste (with Excel too),
               undo, resize columns, and right-click for more. Changes wait in the grid until Save; then onAction gets{' '}
-              <code className={c}>grid-save</code> with <code className={c}>values.changes</code> (updates, inserts and deletes by row). Also{' '}
+              <code className={c}>grid-save</code> with <code className={c}>values.changes</code> (updates, inserts and deletes by row, and the <code className={c}>version</code> of the rows they are of: refuse them if you have read other rows since). Also{' '}
               <code className={c}>grid-preview</code> (show what Save will do in <code className={c}>preview</code>), <code className={c}>grid-sort</code>{' '}
               and <code className={c}>grid-filter</code>. Draw it again with a new <code className={c}>version</code> once the rows are new.
             </P>

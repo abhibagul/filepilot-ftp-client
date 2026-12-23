@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { PluginGrid, changesOf, cleanGridSpec, nextZoom, pendingCount, type Pending } from './PluginGrid';
+import { useModalStore } from '../../stores/modalStore';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -42,7 +43,7 @@ describe('a grid’s data', () => {
   it('gives its changes by row and column', () => {
     const p: Pending = { version: 'v', edits: { '0:2': 'x', '0:1': 'y', '1:1': 'z' }, inserts: [[undefined, 'new', null]], deletes: [1] };
     expect(pendingCount(p)).toBe(5);
-    expect(changesOf(p)).toEqual({ updates: [{ row: 0, values: { 1: 'y', 2: 'x' } }], inserts: [{ values: { 1: 'new', 2: null } }], deletes: [1] });
+    expect(changesOf(p)).toEqual({ version: 'v', updates: [{ row: 0, values: { 1: 'y', 2: 'x' } }], inserts: [{ values: { 1: 'new', 2: null } }], deletes: [1] });
   });
 });
 
@@ -117,7 +118,7 @@ describe('the grid', () => {
     expect(host.textContent).toContain('1 change not saved');
     const save = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Save 1')!;
     await act(async () => save.click());
-    expect(onAction).toHaveBeenCalledWith('grid-save', { changes: JSON.stringify({ updates: [{ row: 0, values: { 1: 'Anna' } }], inserts: [], deletes: [] }) });
+    expect(onAction).toHaveBeenCalledWith('grid-save', { changes: JSON.stringify({ version: 'v1', updates: [{ row: 0, values: { 1: 'Anna' } }], inserts: [], deletes: [] }) });
   });
 
   it('typing replaces a cell; a number stays a number; Ctrl+Z undoes', async () => {
@@ -158,6 +159,26 @@ describe('the grid', () => {
     const ch = JSON.parse(onAction.mock.calls[0][1].changes);
     expect(ch.deletes).toEqual([1]);
     expect(ch.updates).toEqual([{ row: 2, values: { 2: 'ana@example.com' } }]);
+  });
+
+  it('asks first when rows deleted take others with them (confirmDelete); not for other changes', async () => {
+    const asked: string[] = [];
+    let answer = false;
+    const original = useModalStore.getState().confirm;
+    useModalStore.setState({ confirm: (async (_t: string, text: string) => (asked.push(text), answer)) as typeof original });
+    await draw(spec({ confirmDelete: 'Deleting rows also deletes theirs in posts.' }));
+    await mouse(cell(1, 0), 'mousedown');
+    await act(async () => void cell(1, 0).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 10 })));
+    const del = [...host.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent === 'Delete row') as HTMLButtonElement;
+    await act(async () => del.click());
+    const save = () => [...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Save'))!;
+    await act(async () => save().click());
+    expect(asked).toEqual(['Deleting rows also deletes theirs in posts.']);
+    expect(onAction).not.toHaveBeenCalled();
+    answer = true;
+    await act(async () => save().click());
+    expect(JSON.parse(onAction.mock.calls[0][1].changes).deletes).toEqual([1]);
+    useModalStore.setState({ confirm: original });
   });
 
   it('pastes from a spreadsheet', async () => {

@@ -71,6 +71,8 @@ export interface GridSpec {
   preview: string | null;
   /** Asked before saving (e.g. a production server). */
   confirmSave: string | null;
+  /** Asked before saving when rows are deleted (e.g. other tables' rows go with them). */
+  confirmDelete: string | null;
   /** "Show only rows like this" in the menu (action grid-filter). */
   filterable: boolean;
   status: string;
@@ -129,6 +131,7 @@ export function cleanGridSpec(raw: unknown): GridSpec {
     empty: String(o.empty ?? 'No rows').slice(0, 300),
     preview: typeof o.preview === 'string' ? o.preview.slice(0, 200_000) : null,
     confirmSave: typeof o.confirmSave === 'string' && o.confirmSave ? o.confirmSave.slice(0, 500) : null,
+    confirmDelete: typeof o.confirmDelete === 'string' && o.confirmDelete ? o.confirmDelete.slice(0, 500) : null,
     filterable: o.filterable === true,
     status: String(o.status ?? '').slice(0, 200),
     pager: (() => {
@@ -189,6 +192,8 @@ export function changesOf(p: Pending) {
     byRow.get(r)![c] = v;
   }
   return {
+    // The rows these changes are of: a plugin refuses them if it has read other rows since.
+    version: p.version,
     updates: [...byRow.entries()].sort((a, b) => a[0] - b[0]).map(([row, values]) => ({ row, values })),
     inserts: p.inserts.map((vals) => ({ values: Object.fromEntries(vals.map((v, c) => [c, v]).filter(([, v]) => v !== undefined)) })),
     deletes: [...p.deletes].sort((a, b) => a - b),
@@ -573,6 +578,10 @@ export function PluginGrid({
   const save = async () => {
     if (spec.confirmSave) {
       const ok = await useModalStore.getState().confirm(title, spec.confirmSave, { confirmLabel: 'Save' });
+      if (!ok) return;
+    }
+    if (spec.confirmDelete && pending.deletes.length) {
+      const ok = await useModalStore.getState().confirm(title, spec.confirmDelete, { confirmLabel: 'Delete', danger: true });
       if (!ok) return;
     }
     await onAction('grid-save', { changes: JSON.stringify(changesOf(pending)) });

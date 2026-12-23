@@ -303,7 +303,7 @@ impl Splitter {
         while i < chars.len() {
             let c = chars[i];
             if self.state == In::Code {
-                if !delim.is_empty() && chars.len() >= i + delim.len() && chars[i..i + delim.len()] == delim[..] {
+                if !delim.is_empty() && chars.len() >= i + delim.len() && chars[i..i + delim.len()] == delim[..] && !self.in_trigger_body() {
                     self.finish(&mut out);
                     i += delim.len();
                     continue;
@@ -368,6 +368,21 @@ impl Splitter {
         }
         self.buf.push('\n');
         out
+    }
+
+    /// A SQLite CREATE TRIGGER … BEGIN … END: its statements end with ; too, the trigger only at END;.
+    fn in_trigger_body(&self) -> bool {
+        if self.engine != Engine::Sqlite {
+            return false;
+        }
+        let head: Vec<String> = self.buf.split_whitespace().take(3).map(|w| w.to_ascii_uppercase()).collect();
+        let trigger = head.first().map(String::as_str) == Some("CREATE") && (head.get(1).map(String::as_str) == Some("TRIGGER") || (matches!(head.get(1).map(String::as_str), Some("TEMP" | "TEMPORARY")) && head.get(2).map(String::as_str) == Some("TRIGGER")));
+        if !trigger {
+            return false;
+        }
+        let tail: Vec<char> = self.buf.trim_end().chars().rev().take(4).collect();
+        let ends = tail.len() >= 3 && tail[..3].iter().rev().collect::<String>().eq_ignore_ascii_case("end") && tail.get(3).is_none_or(|c| !(c.is_alphanumeric() || *c == '_'));
+        !ends
     }
 
     fn finish(&mut self, out: &mut Vec<Statement>) {

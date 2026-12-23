@@ -221,6 +221,85 @@ mod sqlite_files {
         other.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    async fn all(c: &mut super::super::Conn, sql: &str) -> Vec<Vec<serde_json::Value>> {
+        let never = AtomicBool::new(false);
+        run_sql(Engine::Sqlite, c, sql, 1000, &never).await.unwrap_or_else(|e| panic!("{}: {}", sql, e)).into_iter().flat_map(|r| r.rows).collect()
+    }
+
+    /// A backup read back into the database it came from (FilePilot's Restore): every table, view, trigger
+    /// and index as it was, generated columns worked out again; a file that fails part way changes nothing.
+    #[tokio::test]
+    async fn restore_in_place_all_or_nothing() {
+        let dir = std::env::temp_dir().join(format!("fp-db-restore-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let never = AtomicBool::new(false);
+        let report = |_: u64, _: Option<u64>, _: String| {};
+        let file = fresh(&dir, "site.sqlite").await;
+        let mut c = connect(Engine::Sqlite, &spec(&file), None).await.unwrap();
+        // Foreign keys on (FilePilot opens SQLite with them off, as sqlite3 does; a person may turn them on): reading a
+        // backup back must not set off ON DELETE CASCADE while it drops and makes tables again.
+        all(&mut c, "PRAGMA foreign_keys = ON").await;
+        all(&mut c, "CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, n INT, twice INT GENERATED ALWAYS AS (n * 2) STORED, half REAL GENERATED ALWAYS AS (n / 2.0) VIRTUAL);\n\
+            CREATE TABLE notes (id INTEGER PRIMARY KEY, post_id INT REFERENCES posts(id) ON DELETE CASCADE, body TEXT);\n\
+            CREATE INDEX notes_post ON notes(post_id);\n\
+            CREATE VIEW titles AS SELECT title FROM posts;\n\
+            CREATE TABLE log (what TEXT);\n\
+            CREATE TRIGGER posts_log AFTER INSERT ON posts BEGIN INSERT INTO log VALUES ('added ' || NEW.title); END;\n\
+            INSERT INTO posts (title, n) VALUES ('one', 1), ('two', 2);\n\
+            INSERT INTO notes VALUES (1, 1, 'a'), (2, 2, 'b')").await;
+        let fts = all(&mut c, "SELECT sqlite_compileoption_used('ENABLE_FTS5')").await[0][0] == json!(1);
+        if fts {
+            all(&mut c, "CREATE VIRTUAL TABLE search USING fts5(title, body); INSERT INTO search VALUES ('hello world', 'first'), ('second', 'more text')").await;
+        }
+        let check = "SELECT p.id, p.title, p.n, p.twice, p.half, (SELECT group_concat(body) FROM notes WHERE post_id = p.id) FROM posts p ORDER BY p.id";
+        let before = all(&mut c, check).await;
+        let log_before = all(&mut c, "SELECT count(*) FROM log").await;
+
+        // The whole database, then changes, then read back in place.
+        let whole = dir.join("whole.sql.gz");
+        dump::dump(&report, Engine::Sqlite, &mut c, &whole, None, true, &never).await.unwrap();
+        all(&mut c, "UPDATE posts SET title = 'changed', n = 9 WHERE id = 1; DELETE FROM posts WHERE id = 2; INSERT INTO posts (title, n) VALUES ('three', 3); DROP VIEW titles").await;
+        if fts {
+            all(&mut c, "DELETE FROM search").await;
+        }
+        let imp = dump::import(&report, Engine::Sqlite, &mut c, &whole, false, &never).await.unwrap_or_else(|e| panic!("{}", e));
+        assert_eq!(imp.failed, 0);
+        assert_eq!(all(&mut c, check).await, before, "rows as they were, generated columns again");
+        assert_eq!(all(&mut c, "SELECT count(*) FROM titles").await[0][0], json!(2), "the view made again");
+        assert_eq!(all(&mut c, "SELECT count(*) FROM log").await, log_before, "the trigger did not run on the rows read back");
+        all(&mut c, "INSERT INTO posts (title, n) VALUES ('four', 4)").await;
+        assert_eq!(all(&mut c, "SELECT max(id) FROM posts").await[0][0], json!(3), "AUTOINCREMENT goes on from where the backup was");
+        assert_eq!(all(&mut c, "SELECT count(*) FROM log WHERE what = 'added four'").await[0][0], json!(1), "the trigger is back");
+        assert_eq!(all(&mut c, "SELECT count(*) FROM sqlite_master WHERE name = 'notes_post'").await[0][0], json!(1));
+        assert_eq!(all(&mut c, "PRAGMA foreign_keys").await[0][0], json!(1), "foreign keys on again");
+        if fts {
+            assert_eq!(all(&mut c, "SELECT title FROM search WHERE search MATCH 'hello'").await, vec![vec![json!("hello world")]]);
+        }
+
+        // One table: its rows back, the other tables as they are now.
+        let one = dir.join("posts.sql.gz");
+        dump::dump(&report, Engine::Sqlite, &mut c, &one, Some(vec!["posts".into()]), true, &never).await.unwrap();
+        all(&mut c, "UPDATE posts SET title = 'x'; UPDATE notes SET body = 'kept'").await;
+        dump::import(&report, Engine::Sqlite, &mut c, &one, false, &never).await.unwrap_or_else(|e| panic!("{}", e));
+        assert_eq!(all(&mut c, "SELECT title FROM posts WHERE id = 1").await[0][0], json!("one"));
+        assert_eq!(all(&mut c, "SELECT DISTINCT body FROM notes").await, vec![vec![json!("kept")]], "notes left as they are (not deleted by the cascade)");
+
+        // A file that fails part way: nothing of it stays.
+        let bad = dir.join("bad.sql");
+        std::fs::write(&bad, "BEGIN TRANSACTION;\nDELETE FROM notes;\nDROP TABLE posts;\nINSERT INTO nope VALUES (1);\nCOMMIT;\n").unwrap();
+        let err = dump::import(&report, Engine::Sqlite, &mut c, &bad, false, &never).await.err().unwrap();
+        assert!(err.contains("Line 4") && err.contains("Nothing was changed"), "{}", err);
+        assert_eq!(all(&mut c, "SELECT count(*) FROM notes").await[0][0], json!(2), "rolled back");
+        assert_eq!(all(&mut c, "SELECT count(*) FROM posts").await[0][0], json!(3));
+        assert_eq!(all(&mut c, "PRAGMA foreign_keys").await[0][0], json!(1));
+        // keep_going: statement by statement, as before.
+        let s = dump::import(&report, Engine::Sqlite, &mut c, &bad, true, &never).await.unwrap();
+        assert_eq!(s.failed, 1);
+
+        c.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Against real servers, when their logins are given:
@@ -420,6 +499,93 @@ mod live_servers {
         let _ = std::fs::remove_dir_all(&dir);
         q(e, &mut c, "DROP DATABASE fp_a WITH (FORCE)").await;
         q(e, &mut c, "DROP DATABASE fp_b WITH (FORCE)").await;
+    }
+
+    /// A backup read back into the database it came from (Restore), whole and of one table: tables made again with
+    /// their sequences, partitions, triggers, row level security, policies, rights and the views on them; one
+    /// table's backup leaves the others (and their sequences) as they are; a file that fails changes nothing.
+    /// Runs against any PostgreSQL 10+ (also PGlite's socket server: FP_PG=127.0.0.1:55432:postgres:x).
+    #[tokio::test]
+    #[ignore]
+    async fn live_postgres_restore_in_place() {
+        let Some(admin) = spec("FP_PG", "postgres", Some("postgres")) else { return };
+        let e = Engine::Postgres;
+        let never = AtomicBool::new(false);
+        let report = |_: u64, _: Option<u64>, _: String| {};
+        let mut c = connect(e, &admin, None).await.unwrap();
+        q(e, &mut c, "DROP SCHEMA IF EXISTS fpr CASCADE").await;
+        let _ = run_sql(e, &mut c, "DROP ROLE IF EXISTS fp_reader", 1, &never).await;
+        q(e, &mut c, "CREATE ROLE fp_reader").await;
+        q(e, &mut c, "CREATE SCHEMA fpr; CREATE TYPE fpr.mood AS ENUM ('ok', 'sad');
+            CREATE TABLE fpr.posts (id serial PRIMARY KEY, title text NOT NULL, m fpr.mood, n int, twice int GENERATED ALWAYS AS (n * 2) STORED);
+            CREATE TABLE fpr.tags (id int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, name text);
+            CREATE TABLE fpr.notes (id serial PRIMARY KEY, post_id int REFERENCES fpr.posts(id) ON DELETE CASCADE, body text);
+            CREATE TABLE fpr.log (what text);
+            CREATE FUNCTION fpr.note_it() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO fpr.log VALUES ('added ' || NEW.title); RETURN NEW; END $$;
+            CREATE TRIGGER posts_log AFTER INSERT ON fpr.posts FOR EACH ROW EXECUTE PROCEDURE fpr.note_it();
+            ALTER TABLE fpr.posts ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY only_ok ON fpr.posts FOR SELECT TO fp_reader USING (m = 'ok');
+            GRANT SELECT ON fpr.posts TO fp_reader;
+            CREATE VIEW fpr.titles WITH (security_barrier = true) AS SELECT id, title FROM fpr.posts;
+            CREATE MATERIALIZED VIEW fpr.counts AS SELECT m, count(*) AS c FROM fpr.posts GROUP BY m;
+            CREATE TABLE fpr.events (at date NOT NULL, what text) PARTITION BY RANGE (at);
+            CREATE TABLE fpr.events_2025 PARTITION OF fpr.events FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+            CREATE TABLE fpr.events_2026 PARTITION OF fpr.events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+            INSERT INTO fpr.posts (title, m, n) VALUES ('one', 'ok', 1), ('two', 'sad', 2);
+            INSERT INTO fpr.tags (name) VALUES ('a'), ('b');
+            INSERT INTO fpr.notes (post_id, body) VALUES (1, 'x'), (2, 'y');
+            INSERT INTO fpr.events VALUES ('2025-05-01', 'old'), ('2026-05-01', 'new');
+            REFRESH MATERIALIZED VIEW fpr.counts").await;
+        let check = "SELECT id, title, m::text, n, twice FROM fpr.posts ORDER BY id";
+        let before = rows(&q(e, &mut c, check).await);
+        let log_before = rows(&q(e, &mut c, "SELECT count(*) FROM fpr.log").await);
+        let dir = std::env::temp_dir().join(format!("fp-pg-restore-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // The whole database, changed, then read back in place.
+        let whole = dir.join("whole.sql");
+        dump::dump(&report, e, &mut c, &whole, None, true, &never).await.unwrap();
+        q(e, &mut c, "UPDATE fpr.posts SET title = 'changed' WHERE id = 1; DELETE FROM fpr.posts WHERE id = 2; INSERT INTO fpr.posts (title, m, n) VALUES ('three', 'ok', 3), ('four', 'ok', 4); DROP VIEW fpr.titles; DELETE FROM fpr.events").await;
+        let imp = dump::import(&report, e, &mut c, &whole, false, &never).await.unwrap_or_else(|err| panic!("{}\n{}", err, std::fs::read_to_string(&whole).unwrap()));
+        assert_eq!(imp.failed, 0);
+        assert_eq!(rows(&q(e, &mut c, check).await), before);
+        assert_eq!(rows(&q(e, &mut c, "SELECT count(*) FROM fpr.log").await), log_before, "the trigger did not run on rows read back");
+        q(e, &mut c, "INSERT INTO fpr.posts (title, m, n) VALUES ('five', 'ok', 5)").await;
+        assert_eq!(rows(&q(e, &mut c, "SELECT max(id) FROM fpr.posts").await)[0][0], json!(3), "the serial's sequence came back, where it was");
+        assert_eq!(rows(&q(e, &mut c, "SELECT count(*) FROM fpr.log WHERE what = 'added five'").await)[0][0], json!(1), "the trigger is back");
+        assert_eq!(rows(&q(e, &mut c, "SELECT relrowsecurity FROM pg_class WHERE oid = 'fpr.posts'::regclass").await)[0][0], json!(true), "row level security on");
+        assert_eq!(rows(&q(e, &mut c, "SELECT count(*) FROM pg_policy WHERE polrelid = 'fpr.posts'::regclass AND polname = 'only_ok'").await)[0][0], json!(1));
+        assert_eq!(rows(&q(e, &mut c, "SELECT has_table_privilege('fp_reader', 'fpr.posts', 'SELECT'), has_table_privilege('fp_reader', 'fpr.posts', 'INSERT')").await)[0], vec![json!(true), json!(false)], "its rights, and no others");
+        assert_eq!(rows(&q(e, &mut c, "SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = 'fpr.titles'::regclass").await)[0][0], json!("security_barrier=true"), "the view, with its options");
+        assert_eq!(rows(&q(e, &mut c, "SELECT count(*) FROM fpr.counts").await)[0][0], json!(2), "the materialized view");
+        assert_eq!(rows(&q(e, &mut c, "SELECT tableoid::regclass::text, what FROM fpr.events ORDER BY at").await), vec![vec![json!("fpr.events_2025"), json!("old")], vec![json!("fpr.events_2026"), json!("new")]], "partitions, attached, with their rows");
+        assert_eq!(rows(&q(e, &mut c, "SELECT count(*) FROM pg_constraint WHERE conrelid = 'fpr.notes'::regclass AND contype = 'f'").await)[0][0], json!(1));
+
+        // One table: its rows back; other tables, their sequences and the links into it as they are.
+        let one = dir.join("posts.sql");
+        dump::dump(&report, e, &mut c, &one, Some(vec!["fpr.posts".into()]), true, &never).await.unwrap();
+        let text = std::fs::read_to_string(&one).unwrap();
+        assert!(!text.contains("fpr\".\"tags") && !text.contains("events_2025"), "only posts:\n{}", text);
+        q(e, &mut c, "UPDATE fpr.posts SET title = 'x'; INSERT INTO fpr.tags (name) VALUES ('c'); UPDATE fpr.notes SET body = 'kept'").await;
+        dump::import(&report, e, &mut c, &one, false, &never).await.unwrap_or_else(|err| panic!("{}\n{}", err, text));
+        assert_eq!(rows(&q(e, &mut c, "SELECT title FROM fpr.posts WHERE id = 1").await)[0][0], json!("one"));
+        assert_eq!(rows(&q(e, &mut c, "SELECT DISTINCT body FROM fpr.notes").await), vec![vec![json!("kept")]], "notes as they are");
+        q(e, &mut c, "INSERT INTO fpr.tags (name) VALUES ('d')").await;
+        assert_eq!(rows(&q(e, &mut c, "SELECT max(id) FROM fpr.tags").await)[0][0], json!(4), "tags' sequence not wound back");
+        assert_eq!(rows(&q(e, &mut c, "SELECT count(*) FROM pg_constraint WHERE conrelid = 'fpr.notes'::regclass AND contype = 'f'").await)[0][0], json!(1), "the link from notes made again");
+        assert_eq!(rows(&q(e, &mut c, "SELECT count(*) FROM fpr.titles").await)[0][0], json!(3), "the view on it made again");
+
+        // A file that fails part way changes nothing.
+        let bad = dir.join("bad.sql");
+        std::fs::write(&bad, "BEGIN;\nDELETE FROM fpr.notes;\nDROP TABLE fpr.posts CASCADE;\nINSERT INTO fpr.nope VALUES (1);\nCOMMIT;\n").unwrap();
+        let err = dump::import(&report, e, &mut c, &bad, false, &never).await.err().unwrap();
+        assert!(err.contains("Nothing was changed"), "{}", err);
+        assert_eq!(rows(&q(e, &mut c, "SELECT count(*) FROM fpr.notes").await)[0][0], json!(2));
+        assert_eq!(rows(&q(e, &mut c, "SELECT count(*) FROM fpr.posts").await)[0][0], json!(3));
+
+        q(e, &mut c, "DROP SCHEMA fpr CASCADE").await;
+        let _ = run_sql(e, &mut c, "DROP ROLE IF EXISTS fp_reader", 1, &never).await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Read only (DbSpec.read_only): the server refuses every change, of rows and of tables.

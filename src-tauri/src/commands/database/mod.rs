@@ -772,10 +772,16 @@ pub async fn db_import(app: AppHandle, state: State<'_, AppState>, owner: String
     fresh(&state, &open, &mut guard).await?;
     open.stop.store(false, Ordering::Relaxed);
     let r = dump::import(&reporter(&app, &handle), open.engine, guard.as_mut().unwrap(), std::path::Path::new(&path), keep_going.unwrap_or(false), &open.stop).await;
-    if r.is_err() && open.stop.load(Ordering::Relaxed) {
-        guard.take();
-    }
+    new_session(&mut guard).await;
     r
+}
+
+/// After a file was read in: the session it changed (FOREIGN_KEY_CHECKS, SQL_MODE without strict mode,
+/// search_path, foreign_keys…) ends, so nothing changed later works by its settings. The next query opens a new one.
+async fn new_session(conn: &mut Option<Conn>) {
+    if let Some(c) = conn.take() {
+        c.close().await;
+    }
 }
 
 /// A SQLite file copied from a server: put it back there (after closing
@@ -880,6 +886,7 @@ pub async fn db_restore_snapshot(app: AppHandle, state: State<'_, AppState>, own
     fresh(&state, &open, &mut guard).await?;
     open.stop.store(false, Ordering::Relaxed);
     let r = dump::import(&reporter(&app, &handle), open.engine, guard.as_mut().unwrap(), &path, false, &open.stop).await;
+    new_session(&mut guard).await;
     touch(&open);
     r
 }
@@ -916,6 +923,7 @@ pub async fn db_copy(app: AppHandle, state: State<'_, AppState>, owner: String, 
         dump::import(&reporter(&app, &to), b.engine, guard.as_mut().unwrap(), &tmp, false, &b.stop).await
     }
     .await;
+    new_session(&mut guard).await;
     touch(&b);
     let _ = std::fs::remove_file(&tmp);
     r

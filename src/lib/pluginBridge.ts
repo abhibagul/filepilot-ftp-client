@@ -574,6 +574,8 @@ export function pluginStepDef(plugin: PluginInfo, step: PluginStep): StepDef {
             params: values,
             invocation,
             testRun: ctx.testRun,
+            // May it change databases and files of servers marked as production (the workflow's setting)?
+            mayChangeProduction: !!ctx.workflow.allowProduction,
             // What earlier steps changed on servers: only for plugins that may know which files change.
             changed: has(plugin.id, 'uploads') ? describeChanges(ctx.changed ?? []) : [],
             platform: platformName(),
