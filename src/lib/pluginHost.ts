@@ -268,6 +268,16 @@ const FilePilotAPI = Object.freeze({
     import(handle, options) { return __call('dbImport', [__text(handle), __plain(options || {})]); },
     /** Sites' database settings on a saved SSH server you may reach databases through: [{ path, text }] of wp-config.php, .env, configuration.php. */
     findConfigs(server) { return __call('dbFindConfigs', [__text(server)]); },
+    /** Back the database up into FilePilot's own folder, without asking (before a risky change): { name, label?, tables? } → { file, path, size, made, label }. */
+    snapshot(handle, options) { return __call('dbSnapshot', [__text(handle), __plain(options || {})]); },
+    /** Those backups of a database, newest first. */
+    snapshots(name) { return __call('dbSnapshots', [__text(name)]); },
+    /** Run one of them back into the database (FilePilot asks first). */
+    restore(handle, options) { return __call('dbRestore', [__text(handle), __plain(options || {})]); },
+    /** Copy a database (or { tables }) into another one you opened, of the same kind (FilePilot asks first). */
+    copy(from, to, options) { return __call('dbCopy', [__text(from), __text(to), __plain(options || {})]); },
+    /** A CSV file the person picks, as { name, columns, rows } (to import into a table). */
+    readTable() { return __call('dbReadTable', []); },
     /** A SQLite file from a server: put the changed copy back there. */
     saveBack(handle) { return __call('dbSaveBack', [__text(handle)]); },
   }),
@@ -354,7 +364,7 @@ async function __handle(method, p) {
       const ctx = p.invocation ? __context(p.invocation, { folder: p.folder || null, state: p.state === undefined ? null : p.state, connection: p.connection || null, platform: __platform }) : undefined;
       const html = await panel.render(ctx);
       // An HTML string, or { html, grids } with the spreadsheets of its <fp-grid data-grid="…"> elements.
-      if (html && typeof html === 'object' && typeof html.html === 'string') return { html: html.html, grids: __plain(html.grids || {}) };
+      if (html && typeof html === 'object' && typeof html.html === 'string') return { html: html.html, grids: __plain(html.grids || {}), code: __plain(html.code || {}) };
       if (typeof html !== 'string') throw new Error('render() must return an HTML string, or { html, grids }');
       return html;
     }

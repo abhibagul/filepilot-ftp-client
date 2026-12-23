@@ -489,6 +489,15 @@ interface DatabaseResult {
   lastInsertId: number | null;
 }
 
+interface DatabaseSnapshot {
+  file: string;
+  path: string;
+  size: number;
+  /** Seconds since 1970. */
+  made: number;
+  label: string;
+}
+
 interface DatabaseAPI {
   /** Saved SSH connections a database can be reached through (names, never addresses). */
   servers(): Promise<Array<{ id: string; name: string; production: boolean }>>;
@@ -535,6 +544,19 @@ interface DatabaseAPI {
    * the server once, as for open({ via }).
    */
   findConfigs(server: string): Promise<Array<{ path: string; text: string }>>;
+  /**
+   * Back the database up into FilePilot's own folder without asking, e.g.
+   * before an import or a big change; the newest 20 of each `name` are kept.
+   */
+  snapshot(handle: string, options: { name: string; label?: string; tables?: string[] }): Promise<DatabaseSnapshot>;
+  /** The backups snapshot() made of `name`, newest first. */
+  snapshots(name: string): Promise<DatabaseSnapshot[]>;
+  /** Run one of them back into the database; FilePilot asks first (null: declined). */
+  restore(handle: string, options: { name: string; file: string }): Promise<{ statements: number; failed: number } | null>;
+  /** Copy a database (or some tables) into another open database of the same kind; FilePilot asks first. */
+  copy(from: string, to: string, options?: { tables?: string[]; data?: boolean }): Promise<{ statements: number; failed: number } | null>;
+  /** A CSV (or tab or semicolon separated) file the person picks: { name, columns, rows }, null when they cancel. */
+  readTable(): Promise<{ name: string; columns: string[]; rows: string[][] } | null>;
 }
 
 /** A bar above the file list (FilePilotAPI.registerFolderView). */

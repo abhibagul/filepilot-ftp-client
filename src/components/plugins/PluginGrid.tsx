@@ -9,6 +9,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import { useModalStore } from '../../stores/modalStore';
+import { jsonProblem, readable } from './gridValues';
+import { ReadableTree, RowForm } from './GridPanels';
 
 export type GridValue = null | boolean | number | string | { $bytes: string; size: number } | { $text: string; size: number };
 
@@ -21,7 +23,37 @@ export interface GridColumn {
   mono?: boolean;
   width?: number;
   readOnly?: boolean;
+  /** May be empty (NULL): offered in a list's choices. */
+  nullable?: boolean;
+  /** How a cell is edited; found from the type when not given. */
+  editor?: EditorKind;
+  /** Choices (ENUM values, or the rows of a small table another column points to). */
+  options?: Array<{ value: string; label: string }>;
+  /** Points to a row of another table: a ↗ link (action grid-ref). */
+  ref?: string;
 }
+
+export type EditorKind = 'text' | 'number' | 'bool' | 'date' | 'datetime' | 'time' | 'json' | 'long' | 'select';
+
+/** How a column's cells are edited. */
+export function editorOf(c: GridColumn): EditorKind {
+  if (c.editor) return c.editor;
+  if (c.options && c.options.length) return 'select';
+  const t = (c.type || '').toLowerCase();
+  if (/^(bool|boolean)\b|^tinyint\(1\)/.test(t)) return 'bool';
+  if (/^date$/.test(t)) return 'date';
+  if (/datetime|timestamp/.test(t)) return 'datetime';
+  if (/^time\b/.test(t)) return 'time';
+  if (/json/.test(t)) return 'json';
+  if (/text|clob/.test(t)) return 'long';
+  if (/int|decimal|numeric|float|double|real|serial/.test(t)) return 'number';
+  return 'text';
+}
+
+const EDITORS: EditorKind[] = ['text', 'number', 'bool', 'date', 'datetime', 'time', 'json', 'long', 'select'];
+/** "2026-12-22 10:11:12" ↔ "2026-12-22T10:11:12" (a datetime-local input). */
+const toLocal = (s: string) => s.replace(' ', 'T').slice(0, 19);
+const fromLocal = (s: string) => (s.length === 16 ? `${s}:00` : s).replace('T', ' ');
 
 export interface GridSpec {
   columns: GridColumn[];
@@ -75,6 +107,12 @@ export function cleanGridSpec(raw: unknown): GridSpec {
       mono: x.mono === true,
       width: width >= 40 && width <= 2000 ? width : undefined,
       readOnly: x.readOnly === true,
+      nullable: x.nullable === true,
+      editor: EDITORS.includes(x.editor as EditorKind) ? (x.editor as EditorKind) : undefined,
+      options: Array.isArray(x.options)
+        ? x.options.slice(0, 500).map((o) => (o && typeof o === 'object' ? { value: String((o as Record<string, unknown>).value ?? ''), label: String((o as Record<string, unknown>).label ?? (o as Record<string, unknown>).value ?? '') } : { value: String(o), label: String(o) }))
+        : undefined,
+      ref: typeof x.ref === 'string' && x.ref ? x.ref.slice(0, 200) : undefined,
     };
   });
   const rows = (Array.isArray(o.rows) ? o.rows : []).slice(0, MAX_ROWS).map((r) => columns.map((_, i) => cleanValue(Array.isArray(r) ? r[i] : null)));
@@ -115,7 +153,7 @@ export interface Pending {
 
 const pendingStore = new Map<string, Pending>();
 /** Column widths, the selection and the cell panel: kept while the panel is drawn again. */
-const uiStore = new Map<string, { widths?: Record<string, number>; sel?: Sel | null; version?: string; showCell?: boolean; zoom?: number }>();
+const uiStore = new Map<string, { widths?: Record<string, number>; sel?: Sel | null; version?: string; showCell?: boolean; zoom?: number; view?: 'grid' | 'form' }>();
 /** The zoom last chosen: a new grid starts with it, as in a spreadsheet program. */
 let lastZoom = 1;
 const ZOOMS = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
@@ -258,14 +296,16 @@ export function PluginGrid({
   const [fillTo, setFillTo] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [showCell, setShowCell] = useState(ui.showCell ?? true);
+  const [view, setView] = useState<'grid' | 'form'>(ui.view ?? 'grid');
+  const [cellReadable, setCellReadable] = useState(true);
   const [zoom, setZoomState] = useState(ui.zoom ?? lastZoom);
   const setZoom = (z: number) => {
     lastZoom = z;
     setZoomState(z);
   };
   useEffect(() => {
-    uiStore.set(storeKey, { widths: Object.fromEntries(cols.map((c, i) => [c.name, widths[i]])), sel, version: spec.version, showCell, zoom });
-  }, [storeKey, widths, sel, showCell, spec.version, cols, zoom]);
+    uiStore.set(storeKey, { widths: Object.fromEntries(cols.map((c, i) => [c.name, widths[i]])), sel, version: spec.version, showCell, zoom, view });
+  }, [storeKey, widths, sel, showCell, spec.version, cols, zoom, view]);
   // Ctrl + mouse wheel zooms (a listener that may stop the page from zooming).
   useEffect(() => {
     const box = boxRef.current;
@@ -304,10 +344,21 @@ export function PluginGrid({
     [pending, spec.editable, cols, base, setPending],
   );
 
-  const commit = (move?: [number, number]) => {
+  const [editError, setEditError] = useState<string | null>(null);
+  const commit = (move?: [number, number], value?: string | null) => {
     const ed = editRef.current;
     if (!ed) return;
-    setCells([[ed.r, ed.c, typed(draft, valueAt(ed.r, ed.c))]]);
+    const text = value === undefined ? draft : value;
+    const kind = editorOf(cols[ed.c]);
+    if (kind === 'json' && text !== null) {
+      const problem = jsonProblem(text);
+      if (problem) {
+        setEditError(`Not valid JSON: ${problem}`);
+        return;
+      }
+    }
+    setEditError(null);
+    setCells([[ed.r, ed.c, text === null ? null : typed(text, valueAt(ed.r, ed.c))]]);
     setEditing(null);
     if (move) {
       const r = Math.max(0, Math.min(total - 1, ed.r + move[0]));
@@ -317,8 +368,25 @@ export function PluginGrid({
     boxRef.current?.focus();
   };
 
+  const cellTextRef = useRef<HTMLTextAreaElement>(null);
   const startEdit = (r: number, c: number, first?: string) => {
     if (!canEdit(r, c)) return;
+    const kind = editorOf(cols[c]);
+    const now = valueAt(r, c);
+    // Yes / no: a click turns it over.
+    if (kind === 'bool' && first === undefined) {
+      setSel({ r, c, r2: r, c2: c });
+      setCells([[r, c, typeof now === 'boolean' ? !now : Number(now) ? 0 : 1]]);
+      return;
+    }
+    // Long text: in the cell panel, where it has room.
+    if (first === undefined && (kind === 'long' || (typeof now === 'string' && now.includes('\n')) || (typeof now === 'string' && now.length > 120))) {
+      setSel({ r, c, r2: r, c2: c });
+      setShowCell(true);
+      setTimeout(() => cellTextRef.current?.focus(), 0);
+      return;
+    }
+    setEditError(null);
     setSel({ r, c, r2: r, c2: c });
     setEditing({ r, c });
     setDraft(first ?? asText(valueAt(r, c)));
@@ -514,6 +582,12 @@ export function PluginGrid({
       }
     },
     editBlur: () => commit(),
+    pick: (v) => commit([1, 0], v),
+    ref: (r, c) => {
+      const v = valueAt(r, c);
+      if (v === null || v === undefined || typeof v === 'object') return;
+      void onAction('grid-ref', { column: String(c), name: cols[c].name, value: String(v) });
+    },
     down: (r, c, e) => {
       if (e.button !== 0) return;
       if (editing) commit();
@@ -543,6 +617,7 @@ export function PluginGrid({
     },
   };
 
+  const editingRow = (r: number) => !!editing && editing.r === r;
   const single = rect && rect.r1 === rect.r2 && rect.c1 === rect.c2 ? rect : null;
   const cellValue = single ? valueAt(single.r1, single.c1) : undefined;
   const statusText = rect
@@ -558,6 +633,17 @@ export function PluginGrid({
     <div className="fpg">
       {total === 0 ? (
         <div className="fpg-empty">{spec.empty}</div>
+      ) : view === 'form' ? (
+        <RowForm
+          cols={cols}
+          row={Math.min(sel ? Math.min(sel.r, sel.r2) : 0, total - 1)}
+          total={total}
+          label={(() => { const r = Math.min(sel ? Math.min(sel.r, sel.r2) : 0, total - 1); return r < base.length ? String(spec.firstRow + r) : 'new'; })()}
+          valueAt={valueAt}
+          canEdit={canEdit}
+          setCell={(r, c, v) => setCells([[r, c, v]])}
+          go={(r) => setSel({ r, c: sel?.c ?? 0, r2: r, c2: sel?.c ?? 0 })}
+        />
       ) : (
         <div
           ref={boxRef}
@@ -610,6 +696,7 @@ export function PluginGrid({
                   fill={fillTo !== null && rect && r > rect.r2 && r <= fillTo ? rect : null}
                   editingCol={editing && editing.r === r ? editing.c : -1}
                   draft={draft}
+                  editError={editingRow(r) ? editError : null}
                   api={api}
                 />
               ))}
@@ -618,7 +705,7 @@ export function PluginGrid({
         </div>
       )}
 
-      {showCell && single && (
+      {showCell && single && view === 'grid' && (
         <div className="fpg-cell">
           <div className="fpg-cell-info">
             <span className="fpg-cap">Cell</span>
@@ -626,14 +713,26 @@ export function PluginGrid({
             {cols[single.c1]?.type && <span className="fpg-type">{cols[single.c1].type}</span>}
             <span className="fpg-muted">{cellValue === null ? 'NULL' : cellValue === undefined ? 'default' : typeof cellValue === 'object' ? ('$bytes' in cellValue ? `binary, ${sizeText(cellValue.size)}` : `${cellValue.size.toLocaleString()} characters, cut`) : `${String(cellValue).length.toLocaleString()} characters`}</span>
           </div>
-          <textarea
-            aria-label={`Value of ${cols[single.c1]?.name}`}
-            className="fpg-cell-text"
-            value={asText(cellValue)}
-            readOnly={!canEdit(single.r1, single.c1)}
-            placeholder={cellValue === null ? 'NULL' : ''}
-            onChange={(e) => setCells([[single.r1, single.c1, typed(e.target.value, valueAt(single.r1, single.c1))]])}
-          />
+          {cellReadable && typeof cellValue === 'string' && readable(cellValue) ? (
+            <div className="fpg-cell-tree">
+              <ReadableTree value={cellValue} editable={canEdit(single.r1, single.c1)} onChange={(next) => setCells([[single.r1, single.c1, next]])} />
+            </div>
+          ) : (
+            <textarea
+              ref={cellTextRef}
+              aria-label={`Value of ${cols[single.c1]?.name}`}
+              className="fpg-cell-text"
+              value={asText(cellValue)}
+              readOnly={!canEdit(single.r1, single.c1)}
+              placeholder={cellValue === null ? 'NULL' : ''}
+              onChange={(e) => setCells([[single.r1, single.c1, typed(e.target.value, valueAt(single.r1, single.c1))]])}
+            />
+          )}
+          {typeof cellValue === 'string' && readable(cellValue) && (
+            <button type="button" className="fpg-link" style={{ alignSelf: 'flex-start' }} onClick={() => setCellReadable(!cellReadable)}>
+              {cellReadable ? 'As text' : 'Readable'}
+            </button>
+          )}
         </div>
       )}
 
@@ -696,9 +795,14 @@ export function PluginGrid({
             + Row
           </button>
         )}
-        <button type="button" className="fpg-link" onClick={() => setShowCell(!showCell)}>
-          {showCell ? 'Hide cell value' : 'Cell value'}
+        <button type="button" className="fpg-link" onClick={() => setView(view === 'grid' ? 'form' : 'grid')} title="One row at a time, as a form">
+          {view === 'grid' ? 'Form view' : 'Grid view'}
         </button>
+        {view === 'grid' && (
+          <button type="button" className="fpg-link" onClick={() => setShowCell(!showCell)}>
+            {showCell ? 'Hide cell value' : 'Cell value'}
+          </button>
+        )}
         <span className="fpg-zoom" role="group" aria-label="Zoom">
           <button type="button" className="fpg-icon" aria-label="Zoom out" title="Zoom out (Ctrl −)" disabled={zoom <= ZOOMS[0]} onClick={() => setZoom(nextZoom(zoom, -1))}>
             −
@@ -748,6 +852,9 @@ function MenuItem({ label, hint, onClick, disabled, danger }: { label: string; h
 
 interface RowApi {
   draft: (v: string) => void;
+  /** A choice made in a list or a picker: saved at once (null: NULL). */
+  pick: (v: string | null) => void;
+  ref: (r: number, c: number) => void;
   editKey: (e: React.KeyboardEvent) => void;
   editBlur: () => void;
   down: (r: number, c: number, e: React.MouseEvent) => void;
@@ -771,6 +878,7 @@ interface RowProps {
   fill: { c1: number; c2: number } | null;
   editingCol: number;
   draft: string;
+  editError: string | null;
   api: React.MutableRefObject<RowApi>;
 }
 
@@ -780,7 +888,7 @@ const same = (a: RowProps, b: RowProps) =>
   a.single === b.single &&
   a.handleCol === b.handleCol &&
   a.editingCol === b.editingCol &&
-  (a.editingCol < 0 || a.draft === b.draft) &&
+  (a.editingCol < 0 || (a.draft === b.draft && a.editError === b.editError)) &&
   JSON.stringify([a.rect, a.fill]) === JSON.stringify([b.rect, b.fill]) &&
   a.cols === b.cols &&
   a.values.length === b.values.length &&
@@ -797,17 +905,42 @@ const GridRow = memo(function GridRow(p: RowProps) {
       </th>
       {p.cols.map((col, c) => {
         if (p.editingCol === c) {
-          return (
-            <td key={c} className="fpg-td editing">
+          const kind = editorOf(col);
+          const common = { className: `fpg-input${p.editError ? ' bad' : ''}`, 'aria-label': `Edit ${col.name}`, autoFocus: true, onKeyDown: (e: React.KeyboardEvent) => p.api.current.editKey(e), title: p.editError ?? undefined };
+          let box: React.ReactNode;
+          if (kind === 'select' && col.options) {
+            const NULL = '\u0000null';
+            const known = col.options.some((o) => o.value === p.draft);
+            box = (
+              <select {...common} value={known ? p.draft : p.draft === '' && col.nullable ? NULL : p.draft} onChange={(e) => p.api.current.pick(e.target.value === NULL ? null : e.target.value)} onBlur={() => p.api.current.editBlur()}>
+                {col.nullable && <option value={NULL}>NULL</option>}
+                {!known && p.draft !== '' && <option value={p.draft}>{p.draft}</option>}
+                {col.options.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label === o.value ? o.value : `${o.value} · ${o.label}`}
+                  </option>
+                ))}
+              </select>
+            );
+          } else if ((kind === 'date' || kind === 'datetime' || kind === 'time') && /^\d|^$/.test(p.draft) && !/[a-z]/i.test(p.draft.replace('T', ''))) {
+            const type = kind === 'date' ? 'date' : kind === 'time' ? 'time' : 'datetime-local';
+            box = (
               <input
-                className="fpg-input"
-                aria-label={`Edit ${col.name}`}
-                value={p.draft}
-                autoFocus
-                onChange={(e) => p.api.current.draft(e.target.value)}
-                onKeyDown={(e) => p.api.current.editKey(e)}
+                {...common}
+                type={type}
+                step={1}
+                value={kind === 'datetime' ? toLocal(p.draft) : p.draft}
+                onChange={(e) => p.api.current.draft(kind === 'datetime' ? fromLocal(e.target.value) : e.target.value)}
                 onBlur={() => p.api.current.editBlur()}
               />
+            );
+          } else {
+            box = <input {...common} value={p.draft} onChange={(e) => p.api.current.draft(e.target.value)} onBlur={() => p.api.current.editBlur()} />;
+          }
+          return (
+            <td key={c} className="fpg-td editing">
+              {box}
+              {p.editError && <span className="fpg-err">{p.editError}</span>}
             </td>
           );
         }
@@ -835,7 +968,16 @@ const GridRow = memo(function GridRow(p: RowProps) {
             onDoubleClick={() => p.api.current.double(p.r, c)}
             onContextMenu={(e) => p.api.current.menu(p.r, c, e)}
           >
-            {v.text}
+            {editorOf(col) === 'bool' && (v.kind === 'num' || v.kind === 'text') ? (
+              <span className={`fpg-check${Number(p.values[c]) || p.values[c] === true ? ' on' : ''}`} aria-label={Number(p.values[c]) || p.values[c] === true ? 'yes' : 'no'} />
+            ) : (
+              v.text
+            )}
+            {col.ref && v.kind !== 'null' && v.kind !== 'default' && (
+              <button type="button" className="fpg-ref" title={`Open in ${col.ref}`} aria-label={`Open in ${col.ref}`} onMouseDown={(e) => e.stopPropagation()} onClick={() => p.api.current.ref(p.r, c)}>
+                ↗
+              </button>
+            )}
             {p.handleCol === c && <span className="fpg-handle" onMouseDown={(e) => p.api.current.fillStart(e)} title="Drag down to fill" />}
           </td>
         );

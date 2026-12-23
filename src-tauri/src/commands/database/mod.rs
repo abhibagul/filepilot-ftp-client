@@ -351,11 +351,18 @@ async fn connect(engine: Engine, spec: &DbSpec, tunnel_port: Option<u16>) -> Res
             }
         }
     };
-    match tokio::time::timeout(CONNECT_TIMEOUT, fut).await {
-        Err(_) => Err(format!("The database at {}:{} did not answer in {} seconds", host, port, CONNECT_TIMEOUT.as_secs())),
-        Ok(Err(e)) => Err(explain(engine, &e)),
-        Ok(Ok(c)) => Ok(c),
+    let mut conn = match tokio::time::timeout(CONNECT_TIMEOUT, fut).await {
+        Err(_) => return Err(format!("The database at {}:{} did not answer in {} seconds", host, port, CONNECT_TIMEOUT.as_secs())),
+        Ok(Err(e)) => return Err(explain(engine, &e)),
+        Ok(Ok(c)) => c,
+    };
+    // Read only: the server itself refuses changes on this connection.
+    if spec.read_only.unwrap_or(false) && engine != Engine::Sqlite {
+        let never = AtomicBool::new(false);
+        let set = if engine == Engine::MySql { "SET SESSION TRANSACTION READ ONLY" } else { "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY" };
+        run_sql(engine, &mut conn, set, 1, &never).await.map_err(|e| format!("Could not make the connection read only: {}", explain(engine, &e)))?;
     }
+    Ok(conn)
 }
 
 /// A database error in words.
@@ -786,6 +793,150 @@ pub async fn db_save_back(app: AppHandle, state: State<'_, AppState>, owner: Str
     crate::commands::external_edit::upload(&app, &conn_id, &remote, std::path::Path::new(&local)).await?;
     ensure(&state, &open, &mut guard).await?;
     Ok(remote)
+}
+
+// ── Snapshots: backups FilePilot keeps by itself (before a risky change) ──
+
+const KEEP_SNAPSHOTS: usize = 20;
+
+fn safe_part(s: &str) -> String {
+    let out: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect();
+    let out = out.trim_matches('.').to_string();
+    if out.is_empty() { "database".into() } else { out.chars().take(80).collect() }
+}
+
+/// The folder of a plugin's snapshots of one database (`name`).
+fn snapshot_dir(owner: &str, name: &str) -> std::path::PathBuf {
+    filepilot_core::paths::app_data_dir().join("db-snapshots").join(safe_part(owner)).join(safe_part(name))
+}
+
+/// A snapshot: a file in the snapshots folder.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub file: String,
+    pub path: String,
+    pub size: u64,
+    /// Seconds since 1970.
+    pub made: u64,
+    pub label: String,
+}
+
+fn list_snapshots(dir: &std::path::Path) -> Vec<Snapshot> {
+    let mut out: Vec<Snapshot> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".sql.gz"))
+                .filter_map(|e| {
+                    let meta = e.metadata().ok()?;
+                    let file = e.file_name().to_string_lossy().to_string();
+                    let made = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+                    let label = file.trim_end_matches(".sql.gz").splitn(2, "--").nth(1).unwrap_or("").replace('_', " ");
+                    Some(Snapshot { path: e.path().to_string_lossy().to_string(), file, size: meta.len(), made, label })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by(|a, b| b.made.cmp(&a.made));
+    out
+}
+
+/// Back the database up into FilePilot's own folder (no question asked),
+/// e.g. before an import or a find and replace; the newest 20 are kept.
+#[tauri::command]
+pub async fn db_snapshot(app: AppHandle, state: State<'_, AppState>, owner: String, handle: String, name: String, label: Option<String>, tables: Option<Vec<String>>) -> Result<Snapshot, String> {
+    let open = get(&owner, &handle)?;
+    let dir = snapshot_dir(&owner, &name);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the snapshots folder: {}", e))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let path = dir.join(format!("{}--{}.sql.gz", stamp, safe_part(label.as_deref().unwrap_or("backup"))));
+    let mut guard = open.conn.lock().await;
+    fresh(&state, &open, &mut guard).await?;
+    open.stop.store(false, Ordering::Relaxed);
+    dump::dump(&reporter(&app, &handle), open.engine, guard.as_mut().unwrap(), &path, tables, true, &open.stop).await?;
+    touch(&open);
+    drop(guard);
+    for old in list_snapshots(&dir).into_iter().skip(KEEP_SNAPSHOTS) {
+        let _ = std::fs::remove_file(old.path);
+    }
+    list_snapshots(&dir).into_iter().find(|s| std::path::Path::new(&s.path) == path).ok_or_else(|| "The snapshot was not written".into())
+}
+
+#[tauri::command]
+pub async fn db_snapshots(owner: String, name: String) -> Result<Vec<Snapshot>, String> {
+    Ok(list_snapshots(&snapshot_dir(&owner, &name)))
+}
+
+/// Run a snapshot of this plugin's back into a database (the frontend asks first).
+#[tauri::command]
+pub async fn db_restore_snapshot(app: AppHandle, state: State<'_, AppState>, owner: String, handle: String, name: String, file: String) -> Result<dump::ImportSummary, String> {
+    let dir = snapshot_dir(&owner, &name);
+    let path = dir.join(&file);
+    if file.contains(['/', '\\']) || !file.ends_with(".sql.gz") || !path.is_file() {
+        return Err("That snapshot is not there".into());
+    }
+    let open = get(&owner, &handle)?;
+    let mut guard = open.conn.lock().await;
+    fresh(&state, &open, &mut guard).await?;
+    open.stop.store(false, Ordering::Relaxed);
+    let r = dump::import(&reporter(&app, &handle), open.engine, guard.as_mut().unwrap(), &path, false, &open.stop).await;
+    touch(&open);
+    r
+}
+
+/// Copy a database (or some tables) into another open database of the same kind:
+/// a dump of one, read into the other.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn db_copy(app: AppHandle, state: State<'_, AppState>, owner: String, from: String, to: String, tables: Option<Vec<String>>, data: Option<bool>) -> Result<dump::ImportSummary, String> {
+    let a = get(&owner, &from)?;
+    let b = get(&owner, &to)?;
+    if a.engine != b.engine {
+        return Err("Both databases must be of the same kind (MySQL with MySQL, PostgreSQL with PostgreSQL…)".into());
+    }
+    if from == to {
+        return Err("Choose another database to copy into".into());
+    }
+    let tmp = std::env::temp_dir().join(format!("filepilot-copy-{}.sql.gz", uuid::Uuid::new_v4().simple()));
+    {
+        let mut guard = a.conn.lock().await;
+        fresh(&state, &a, &mut guard).await?;
+        a.stop.store(false, Ordering::Relaxed);
+        let r = dump::dump(&reporter(&app, &from), a.engine, guard.as_mut().unwrap(), &tmp, tables, data.unwrap_or(true), &a.stop).await;
+        touch(&a);
+        if let Err(e) = r {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    let mut guard = b.conn.lock().await;
+    let r = async {
+        fresh(&state, &b, &mut guard).await?;
+        b.stop.store(false, Ordering::Relaxed);
+        dump::import(&reporter(&app, &to), b.engine, guard.as_mut().unwrap(), &tmp, false, &b.stop).await
+    }
+    .await;
+    touch(&b);
+    let _ = std::fs::remove_file(&tmp);
+    r
+}
+
+/// A text file the person picks (a CSV to import into a table): its name and text, 25 MB at most.
+#[tauri::command]
+pub async fn db_pick_text_file(title: Option<String>, extensions: Option<Vec<String>>) -> Result<Option<(String, String)>, String> {
+    let Some(path) = db_pick_file(false, title, None, extensions).await else { return Ok(None) };
+    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    if meta.len() > 25 * 1024 * 1024 {
+        return Err("That file is over 25 MB: split it, or import it as SQL".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let text = match String::from_utf8(bytes) {
+        Ok(t) => t,
+        // Excel's CSV on Windows: Windows-1252 text.
+        Err(e) => e.into_bytes().iter().map(|&b| b as char).collect(),
+    };
+    let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Ok(Some((name, text.trim_start_matches('\u{feff}').to_string())))
 }
 
 /// Let the user pick where an export goes (`save`) or which file to import or open.

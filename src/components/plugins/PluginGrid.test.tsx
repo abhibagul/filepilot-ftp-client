@@ -155,6 +155,23 @@ describe('the grid', () => {
     expect(host.textContent).not.toContain('not saved');
   });
 
+  it('a yes / no column turns over on double-click; JSON is checked; a row shows as a form', async () => {
+    await draw(cleanGridSpec({ columns: [{ name: 'on', type: 'tinyint(1)' }, { name: 'meta', type: 'json' }], rows: [[1, '{"a":1}']], version: 'j', editable: true }));
+    expect(cell(0, 0).querySelector('.fpg-check.on')).not.toBeNull();
+    await mouse(cell(0, 0), 'dblclick');
+    expect(cell(0, 0).querySelector('.fpg-check.on')).toBeNull();
+    await mouse(cell(0, 1), 'mousedown');
+    await key(host.querySelector('[role="grid"]')!, '{');
+    const input = host.querySelector('input.fpg-input') as HTMLInputElement;
+    await key(input, 'Enter');
+    expect(host.querySelector('.fpg-err')?.textContent).toMatch(/Not valid JSON/);
+    await key(input, 'Escape');
+    const form = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Form view')!;
+    await act(async () => form.click());
+    expect(host.querySelector('.fpg-form')?.textContent).toContain('meta');
+    expect((host.querySelector('.fpg-form input[type=checkbox]') as HTMLInputElement).checked).toBe(false);
+  });
+
   it('read-only grids do not edit; binary values are not editable', async () => {
     await draw(spec({ editable: false }));
     await mouse(cell(0, 1), 'mousedown');

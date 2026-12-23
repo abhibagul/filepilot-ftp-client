@@ -287,6 +287,44 @@ export async function handleDatabaseCall(pluginId: string, pluginName: string, p
       );
       return { path, ...summary };
     }
+    case 'dbSnapshot': {
+      const r = await asRun(pluginId, pluginName, handle, `Backing up ${text(options.name, 80) ?? 'the database'} first`, () =>
+        invoke('db_snapshot', { owner: pluginId, handle, name: String(options.name ?? 'database'), label: text(options.label, 80), tables: Array.isArray(options.tables) ? options.tables.map(String) : undefined }),
+      );
+      return r;
+    }
+    case 'dbSnapshots':
+      return invoke('db_snapshots', { owner: pluginId, name: String(args[0] ?? 'database') });
+    case 'dbRestore': {
+      const from = openedFrom.get(handle);
+      const ok = await useModalStore
+        .getState()
+        .confirm('Restore this backup?', `${String(options.file ?? '')} will run on ${from?.name ?? 'the database'}: its tables are made again as they were then, and what changed since is lost.${from?.production ? ' This server is marked as production.' : ''}`, { confirmLabel: 'Restore', danger: true });
+      if (!ok) return null;
+      return asRun(pluginId, pluginName, handle, 'Restoring a backup', () => invoke('db_restore_snapshot', { owner: pluginId, handle, name: String(options.name ?? 'database'), file: String(options.file ?? '') }));
+    }
+    case 'dbCopy': {
+      const to = String(args[1] ?? '');
+      const o = (args[2] && typeof args[2] === 'object' ? args[2] : {}) as Record<string, unknown>;
+      const a = openedFrom.get(handle);
+      const b = openedFrom.get(to);
+      const tables = Array.isArray(o.tables) ? o.tables.map(String) : undefined;
+      const ok = await useModalStore
+        .getState()
+        .confirm(
+          'Copy into the other database?',
+          `${tables ? `${tables.length} table${tables.length === 1 ? '' : 's'}` : 'Every table'} of ${a?.name ?? 'the first database'} will be copied into ${b?.name ?? 'the other database'}, replacing tables there with the same names.${b?.production ? ' That one is on a production server.' : ''}`,
+          { confirmLabel: 'Copy', danger: true },
+        );
+      if (!ok) return null;
+      return asRun(pluginId, pluginName, to, `Copying into ${b?.name ?? 'the database'}`, () => invoke('db_copy', { owner: pluginId, from: handle, to, tables, data: o.data !== false }));
+    }
+    case 'dbReadTable': {
+      const picked = await invoke<[string, string] | null>('db_pick_text_file', { title: 'Choose a CSV file to import', extensions: ['csv', 'tsv', 'txt'] });
+      if (!picked) return null;
+      const [name, body] = picked;
+      return { name, ...parseDelimited(body) };
+    }
     case 'dbFindConfigs':
       return findConfigs(pluginId, pluginName, String(args[0] ?? ''));
     case 'dbSaveBack':
@@ -335,6 +373,46 @@ export async function findConfigs(pluginId: string, pluginName: string, profileI
   const creds = useConnectionStore.getState().sshCredentials(conn);
   if (!creds) throw new Error(`${profile.name} is not an SSH connection`);
   return parseConfigs(await api.executeSshCommand(creds, FIND_CONFIGS));
+}
+
+/**
+ * A CSV or tab-separated text as rows: quotes, "" inside them, line ends
+ * inside quotes, and the separator Excel used (comma, semicolon, tab).
+ */
+export function parseDelimited(text: string, maxRows = 200_000): { columns: string[]; rows: string[][] } {
+  const firstLine = text.slice(0, text.search(/\r?\n/) >= 0 ? text.search(/\r?\n/) : text.length);
+  const sep = ['\t', ';', ',', '|'].map((d) => [d, firstLine.split(d).length] as const).sort((a, b) => b[1] - a[1])[0][0];
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (c === '"') quoted = false;
+      else cell += c;
+    } else if (c === '"' && cell === '') quoted = true;
+    else if (c === sep) {
+      row.push(cell);
+      cell = '';
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell);
+      cell = '';
+      if (row.length > 1 || row[0] !== '') rows.push(row);
+      row = [];
+      if (rows.length > maxRows) break;
+    } else cell += c;
+  }
+  if (cell !== '' || row.length) {
+    row.push(cell);
+    rows.push(row);
+  }
+  const columns = (rows.shift() ?? []).map((c) => c.trim());
+  return { columns, rows: rows.slice(0, maxRows) };
 }
 
 /** A plugin turned off or removed: its databases close. */

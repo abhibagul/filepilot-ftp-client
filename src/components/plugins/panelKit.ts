@@ -311,6 +311,28 @@ fp-grid { display: flex; flex-direction: column; min-height: 0; min-width: 0; fl
 .fpg-icon:hover:not(:disabled) { background: var(--fp-hover); color: var(--fp-text); }
 .fpg-icon:disabled { opacity: .35; cursor: default; }
 .fpg-icon:focus-visible, .fpg-link:focus-visible { outline: 2px solid var(--fp-brand); outline-offset: 1px; }
+.fpg-input.bad { border-color: var(--fp-error); }
+.fpg-err { position: absolute; left: 0; top: 32px; z-index: 5; padding: 4px 8px; border-radius: 6px; background: var(--fp-error); color: #fff; font-size: 11px; white-space: nowrap; }
+select.fpg-input { appearance: auto; }
+.fpg-check { display: inline-block; width: 14px; height: 14px; border-radius: 4px; border: 1.5px solid var(--fp-border-2); vertical-align: -2px; }
+.fpg-check.on { background: var(--fp-brand); border-color: var(--fp-brand); box-shadow: inset 0 0 0 2px var(--fp-bg); }
+.fpg-ref { all: unset; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; border-radius: 4px; text-align: center; line-height: 18px; font-size: 11px; color: var(--fp-brand); background: var(--fp-card); cursor: pointer; opacity: 0; }
+.fpg-td:hover .fpg-ref, .fpg-td.current .fpg-ref { opacity: 1; }
+.fpg-cell-tree { flex: 1; min-width: 0; overflow: auto; border-radius: 8px; border: 1px solid var(--fp-border); background: var(--fp-bg); padding: 6px 10px; }
+.fpg-tree { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.fpg-tree-row { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.fpg-tree-key { flex: 0 0 auto; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fp-text-2); font-family: 'Fira Code', ui-monospace, monospace; font-size: 11.5px; }
+.fpg-tree-row input, .fpg-tree-row select { flex: 1; min-width: 0; height: 24px; font-size: 12px; }
+.fpg-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.fpg-form-head { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--fp-border); background: var(--fp-sunken); }
+.fpg-form-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; max-width: 920px; }
+.fpg-form-field { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 12px; align-items: start; }
+.fpg-form-field label { display: flex; flex-direction: column; gap: 1px; padding-top: 6px; font-weight: 600; font-size: 12.5px; overflow: hidden; }
+.fpg-form-field label span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fpg-form-input { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fpg-form-input input:not([type=checkbox]), .fpg-form-input select, .fpg-form-input textarea { width: 100%; }
+.fpg-form-input input[type=checkbox] { width: 16px; height: 16px; margin-top: 8px; }
+.fpg-form-tools { display: flex; gap: 12px; }
 .fpg-zoom-pct { min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
 .fpg-muted { color: var(--fp-muted); font-size: 11.5px; }
 .fpg-menu { position: fixed; z-index: 50; width: 230px; padding: 5px; border-radius: 10px; border: 1px solid var(--fp-border); background: var(--fp-card); box-shadow: 0 12px 32px rgba(0,0,0,.35); }

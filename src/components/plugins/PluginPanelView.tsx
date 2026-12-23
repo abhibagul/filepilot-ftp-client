@@ -9,6 +9,7 @@ import { PANEL_KIT_CSS } from './panelKit';
 import { PanelIcon } from './PluginParts';
 import { applyFilter } from './panelFilter';
 import { PluginGrid, cleanGridSpec, type GridSpec } from './PluginGrid';
+import { PluginCode, cleanCodeSpec, type CodeSpec } from './PluginCode';
 
 // Plugin HTML is shown only after this: no scripts, event handlers, frames,
 // forms or embedded objects. Buttons work through data-action (see the docs).
@@ -16,7 +17,7 @@ const PURIFY_CONFIG = {
   FORBID_TAGS: ['form', 'iframe', 'frame', 'object', 'embed', 'base', 'meta', 'link', 'script'],
   FORBID_ATTR: ['action', 'formaction', 'target', 'srcset', 'ping'],
   ALLOW_DATA_ATTR: true,
-  ADD_TAGS: ['style', 'fp-grid'],
+  ADD_TAGS: ['style', 'fp-grid', 'fp-code'],
   // A <style> at the very start would otherwise be dropped (it is parsed into the head).
   FORCE_BODY: true,
   // Inputs keep any name (name="name", name="size"): the HTML lives in a
@@ -76,6 +77,9 @@ export function PluginPanelView({
   const filters = useRef<Record<string, string>>({});
   // <fp-grid data-grid="id">: spreadsheets the app draws there, with render()'s grids.
   const [grids, setGrids] = useState<{ el: Element; id: string; spec: GridSpec }[]>([]);
+  // <fp-code name="…">: code editors the app draws over those places.
+  const [codes, setCodes] = useState<{ el: Element; id: string; spec: CodeSpec; initial: string }[]>([]);
+  const outerRef = useRef<HTMLDivElement>(null);
   const performRef = useRef<(action: string, extra: Record<string, string>, target?: HTMLElement) => Promise<void>>(async () => {});
 
   const registeredPanel = usePluginStore((s) => s.registeredPanels.find((p) => p.pluginId === pluginId && p.id === panelId));
@@ -93,6 +97,7 @@ export function PluginPanelView({
       const drawn = await renderPluginPanel(pluginId, panelId, place, kind);
       const html = typeof drawn === 'string' ? drawn : String((drawn as { html?: unknown })?.html ?? '');
       const gridSpecs = typeof drawn === 'object' && drawn && typeof (drawn as { grids?: unknown }).grids === 'object' ? ((drawn as { grids: Record<string, unknown> }).grids ?? {}) : {};
+      const codeSpecs = typeof drawn === 'object' && drawn && typeof (drawn as { code?: unknown }).code === 'object' ? ((drawn as unknown as { code: Record<string, unknown> }).code ?? {}) : {};
       // Keep a text box's place while the panel is drawn again (an SQL editor).
       const focusedName = (shadowRef.current.activeElement as HTMLInputElement | null)?.name;
       shadowRef.current.innerHTML = panelMarkup(html, kind === 'folderView');
@@ -108,6 +113,16 @@ export function PluginPanelView({
         if (!filters.current[el.dataset.filterEmpty || '']) el.setAttribute('data-filter-hidden', '');
       });
       setIcons(Array.from(shadowRef.current.querySelectorAll('i[data-icon]')).map((el) => ({ el, name: el.getAttribute('data-icon') || '' })));
+      setCodes(
+        kind === 'folderView'
+          ? []
+          : Array.from(shadowRef.current.querySelectorAll('fp-code[name]')).map((el) => {
+              const initial = el.textContent ?? '';
+              el.textContent = '';
+              const id = el.getAttribute('name') || '';
+              return { el, id, spec: cleanCodeSpec(codeSpecs[id] ?? { language: el.getAttribute('data-language') }), initial };
+            }),
+      );
       setGrids(
         kind === 'folderView'
           ? []
@@ -220,6 +235,18 @@ export function PluginPanelView({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- place by its key
   }, [status, draw, pluginId, panelId, panel?.title, placeKey, kind]);
 
+  // data-shortcut="ctrl+p" on a button: that key runs it (also from a code editor over the panel).
+  const onShortcut = (e: React.KeyboardEvent) => {
+    const root = shadowRef.current;
+    if (!root || !(e.ctrlKey || e.metaKey || e.altKey || /^F\d+$/.test(e.key))) return;
+    const combo = [e.ctrlKey || e.metaKey ? 'ctrl' : '', e.altKey ? 'alt' : '', e.shiftKey ? 'shift' : '', e.key.toLowerCase()].filter(Boolean).join('+');
+    const target = Array.from(root.querySelectorAll<HTMLElement>('[data-shortcut][data-action]')).find((b) => (b.dataset.shortcut || '').toLowerCase().replace(/\s+/g, '') === combo);
+    if (!target || target.hasAttribute('disabled')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void performRef.current(target.dataset.action!, {}, target);
+  };
+
   if (!panel && kind === 'folderView') return null;
   if (!panel) {
     return (
@@ -249,7 +276,7 @@ export function PluginPanelView({
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-0">
+    <div ref={outerRef} className="relative flex-1 flex flex-col min-h-0" onKeyDown={onShortcut}>
       {status === 'error' && (
         <div role="alert" className="m-3 p-3 rounded-lg border border-accent-red/30 bg-accent-red/10 text-text-primary text-[12px] flex items-start gap-2">
           <AlertTriangle size={14} className="mt-0.5 shrink-0 text-accent-red" />
@@ -276,6 +303,10 @@ export function PluginPanelView({
       )}
       <div ref={hostRef} className="flex-1 overflow-auto" aria-busy={busy} />
       {icons.map(({ el, name }, i) => createPortal(<PanelIcon name={name} size={16} fallback={NoIcon} />, el, `${i}-${name}`))}
+      {outerRef.current &&
+        codes.map(({ el, id, spec, initial }) => (
+          <PluginCode key={`code-${id}`} el={el} container={outerRef.current!} spec={spec} initial={initial} onSubmit={(action) => void performRef.current(action, {})} />
+        ))}
       {grids.map(({ el, id, spec }) =>
         createPortal(
           <PluginGrid

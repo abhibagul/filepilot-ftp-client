@@ -57,6 +57,8 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  *     pick?: { file?: string | null, export?: string | null, dump?: string | null, import?: string | null },
  *     confirmImport?: boolean,
  *     configs?: Record<string, Array<{ path: string, text: string }>>,
+ *     table?: { name: string, columns: string[], rows: string[][] } | null,
+ *     confirm?: boolean,
  *   },
  * }} [options]
  *
@@ -83,7 +85,7 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
   const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), folderViews: new Map(), settings: new Map(), protocol: null, check: null, onUpload: null };
   // Settings listed in manifest.json come first; the code may add more.
   for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
-  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {}, git: [], diffs: [], tabs: [], terminals: [], folders: [], grids: {}, db: { opened: [], queries: [], exports: [], dumps: [], imports: [], closed: [], savedBack: [] } };
+  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {}, git: [], diffs: [], tabs: [], terminals: [], folders: [], grids: {}, db: { opened: [], queries: [], exports: [], dumps: [], imports: [], closed: [], savedBack: [], snapshots: {}, restored: [], copies: [] }, code: {} };
   const store = new Map(Object.entries(files).map(([p, d]) => [norm(p), typeof d === 'string' ? new TextEncoder().encode(d) : d]));
   const need = (p, what) => {
     if (!permissions.has(p)) throw new Error(`${manifest.name} has no permission to ${what} (it needs "${p}" in manifest.json)`);
@@ -305,6 +307,37 @@ const FilePilotAPI = Object.freeze({
         if (!c) throw new Error('That saved connection is not there anymore');
         if ((c.protocol || 'sftp') !== 'sftp') throw new Error(`${c.name} is not an SSH (SFTP) connection: a database can only be reached through SSH`);
         return JSON.parse(JSON.stringify((database.configs || {})[server] || []));
+      },
+      snapshot: async (handle, options = {}) => {
+        need('database', 'open databases');
+        dbHandle(handle);
+        const s = { file: `20261223-120000--${String(options.label || 'backup').replace(/[^A-Za-z0-9._-]/g, '_')}.sql.gz`, path: `/data/db-snapshots/${options.name}/x.sql.gz`, size: 1024, made: 1766491200, label: String(options.label || 'backup') };
+        (record.db.snapshots[options.name] ||= []).unshift(s);
+        return s;
+      },
+      snapshots: async (name) => {
+        need('database', 'open databases');
+        return JSON.parse(JSON.stringify(record.db.snapshots[name] || []));
+      },
+      restore: async (handle, options = {}) => {
+        need('database', 'open databases');
+        dbHandle(handle);
+        if (database.confirm === false) return null;
+        record.db.restored.push({ handle, ...options });
+        return { statements: 10, failed: 0, errors: [] };
+      },
+      copy: async (from, to, options = {}) => {
+        need('database', 'open databases');
+        const a = dbHandle(from);
+        const b = dbHandle(to);
+        if ((a.spec.engine === 'mariadb' ? 'mysql' : a.spec.engine) !== (b.spec.engine === 'mariadb' ? 'mysql' : b.spec.engine)) throw new Error('Both databases must be of the same kind (MySQL with MySQL, PostgreSQL with PostgreSQL…)');
+        if (database.confirm === false) return null;
+        record.db.copies.push({ from, to, ...JSON.parse(JSON.stringify(options)) });
+        return { statements: 10, failed: 0, errors: [] };
+      },
+      readTable: async () => {
+        need('database', 'open databases');
+        return database.table === undefined ? null : JSON.parse(JSON.stringify(database.table));
       },
       saveBack: async (handle) => {
         need('database', 'open databases');
@@ -748,6 +781,7 @@ const FilePilotAPI = Object.freeze({
       // { html, grids }: the spreadsheets of its <fp-grid data-grid="…"> (record.grids).
       if (drawn && typeof drawn === 'object' && typeof drawn.html === 'string') {
         record.grids = JSON.parse(JSON.stringify(drawn.grids || {}));
+        record.code = JSON.parse(JSON.stringify(drawn.code || {}));
         for (const id of Object.keys(record.grids)) if (!drawn.html.includes(`data-grid="${id}"`)) throw new Error(`The grid "${id}" has no <fp-grid data-grid="${id}"> in the HTML`);
         return drawn.html;
       }
