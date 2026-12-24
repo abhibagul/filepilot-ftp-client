@@ -77,6 +77,47 @@ describe('plugin worker', () => {
     expect(messages.find((m) => m.type === 'response' && m.id === 7).value).toEqual({ message: 'Got 2' });
   });
 
+  it('keeps each connection made with open() apart, gives it ssh, and runs its banner buttons', async () => {
+    const code = `FilePilotAPI.registerProtocol("box", {
+      async open(config, conn) {
+        const name = config.options.container;
+        return {
+          capabilities: { can_rename: true },
+          banner: { text: 'Inside ' + name, tone: 'warn', actions: [{ id: 'restart', label: 'Restart ' + name }] },
+          async listDir(path) { return [{ name: name + path, path, entry_type: 'file', size: 1, modified: null }]; },
+          async onAction(id) { return id + ' ' + (await conn.ssh('docker restart ' + name)); },
+          close() { FilePilotAPI.log('info', 'closed ' + name); },
+        };
+      },
+    });`;
+    const { messages, ctx } = runWorker(code, ['ssh']);
+    const send = (id: number, method: string, params: Record<string, unknown>) =>
+      (ctx.onmessage as (e: unknown) => Promise<void>)({ data: { type: 'request', id, method, params } });
+    const reply = (id: number) => messages.find((m) => m.type === 'response' && m.id === id);
+    await send(1, 'connect', { session: 's1', options: { container: 'web' } });
+    await send(2, 'connect', { session: 's2', options: { container: 'db' } });
+    expect(reply(1).value).toEqual({
+      capabilities: { can_rename: true },
+      banner: { text: 'Inside web', tone: 'warn', actions: [{ id: 'restart', label: 'Restart web', confirm: undefined }] },
+    });
+    await send(3, 'list_dir', { session: 's2', path: '/etc' });
+    expect(reply(3).value[0].name).toBe('db/etc');
+    await send(4, 'list_dir', { session: 'nope', path: '/' });
+    expect(reply(4)).toMatchObject({ ok: false, error: 'This connection is closed' });
+    // conn.ssh asks FilePilot with the connection's session.
+    const action = send(5, 'connection_action', { session: 's1', action: 'restart' });
+    await new Promise((r) => setTimeout(r, 0));
+    const call = messages.find((m) => m.type === 'call' && m.method === 'connectionSsh');
+    expect(call.args).toEqual(['s1', 'docker restart web']);
+    await (ctx.onmessage as (e: unknown) => Promise<void>)({ data: { type: 'result', id: call.id, ok: true, value: 'web' } });
+    await action;
+    expect(reply(5).value).toEqual({ message: 'restart web', banner: undefined });
+    await send(6, 'disconnect', { session: 's1' });
+    expect(messages.some((m) => m.type === 'log' && m.message === 'closed web')).toBe(true);
+    await send(7, 'list_dir', { session: 's1', path: '/' });
+    expect(reply(7).ok).toBe(false);
+  });
+
   it('does not use eval for plugin code', () => {
     const src = buildWorkerSource('/* plugin */', []);
     expect(src).not.toMatch(/new Function|\beval\(/);

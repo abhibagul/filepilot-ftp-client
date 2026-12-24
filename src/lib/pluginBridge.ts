@@ -24,6 +24,7 @@ export interface PluginInfo {
   id: string;
   name: string;
   permissions?: string[];
+  protocol?: { scheme: string; name?: string };
   contributes?: { commands?: PluginCommand[] };
 }
 
@@ -264,6 +265,21 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       useFileSystemStore.getState().addPluginPanelTab(pluginId, panelId, String(o.title ?? panel.title).slice(0, 80), folder ? { folder, state } : server ? { folder: null, state, server } : { folder: null, state });
       return null;
     }
+    case 'openConnection': {
+      // The plugin's connection type in a file tab, through the server this runs for (a container's files).
+      if (!has(pluginId, 'ssh')) throw new Error(`${name} has no permission to work on servers (it needs "ssh")`);
+      if (!inv.interactive) throw new Error(`${name} can only open a connection while you are there`);
+      const scheme = lookup(pluginId)?.manifest.protocol?.scheme;
+      if (!scheme) throw new Error(`${name} has no connection type (manifest "protocol")`);
+      const server = inv.grants.sshServer;
+      if (!server) throw new Error(`${name} has no server here to open a connection through`);
+      const profile = profileOf(server);
+      if (profile && isProduction(profile) && !inv.allowProduction) throw new Error(`${profile.name} is a production server: ${name} may not open connections through it here`);
+      await sshConsent(pluginId, name, server, true);
+      const { openPluginConnection } = await import('./pluginConnections');
+      await openPluginConnection(pluginId, name, scheme, server, a[0]);
+      return null;
+    }
     case 'openDatabase': {
       if (!has(pluginId, 'database')) throw new Error(`${name} has no permission to open databases (it needs "database")`);
       const spec = (a[0] && typeof a[0] === 'object' ? a[0] : {}) as Record<string, unknown>;
@@ -421,7 +437,7 @@ async function askConnectionWebsite(inv: Invocation, pluginName: string, raw: un
 }
 
 /** A plugin runs SSH commands on a server only after you allowed it once. */
-async function sshConsent(pluginId: string, name: string, server: string, interactive: boolean) {
+export async function sshConsent(pluginId: string, name: string, server: string, interactive: boolean) {
   const profile = profileOf(server);
   // Not under plugin:<id>: (a plugin can save its own settings there).
   const key = `plugin-consent:${pluginId}:ssh-ok:${profile?.id ?? useConnectionStore.getState().sessions[server]?.info.host ?? server}`;

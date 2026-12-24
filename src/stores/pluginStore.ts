@@ -6,7 +6,7 @@ import { startPlugin, type PluginRuntime } from '../lib/pluginHost';
 import { useToastStore } from './toastStore';
 import { saveDurable } from '../lib/durableStorage';
 import { checkContributions, type Contributions, type PluginCommand, type PluginFolderView, type PluginPreview } from '../lib/pluginContributions';
-import { connectBridge, handleContextCall, registerPluginSteps, unregisterPluginSteps } from '../lib/pluginBridge';
+import { connectBridge, handleContextCall, registerPluginSteps, sshConsent, unregisterPluginSteps } from '../lib/pluginBridge';
 import { cleanCheck, cleanChoices, normalizeSetting, readSetting, useSetupState, writeSetting, type CheckResult, type RegisteredSetting, type SettingChoice } from '../lib/pluginSettings';
 
 export type { RegisteredSetting } from '../lib/pluginSettings';
@@ -255,6 +255,13 @@ export async function pluginSettingChoices(pluginId: string, key: string): Promi
   return cleanChoices(await rt.request('setting_options', { key }));
 }
 
+/** A button of a plugin connection's note (connection_action). */
+export async function sendConnectionAction(pluginId: string, method: string, params: Record<string, unknown>): Promise<any> {
+  const rt = runtimes.get(pluginId);
+  if (!rt) throw new Error('The plugin is not running');
+  return rt.request(method, params);
+}
+
 /** Tell a plugin which files were uploaded (onUpload); what it reports back. */
 export async function sendUploads(pluginId: string, files: unknown[], kind: 'uploads' | 'changes' = 'uploads'): Promise<unknown> {
   const rt = runtimes.get(pluginId);
@@ -289,6 +296,10 @@ export async function handlePluginCall(pluginId: string, pluginName: string, met
   switch (method) {
     case 'ctx':
       return handleContextCall(pluginId, args);
+    case 'connectionSsh': {
+      const { connectionSsh } = await import('../lib/pluginConnections');
+      return connectionSsh(pluginId, pluginName, !!manifests.get(pluginId)?.permissions?.includes('ssh'), args, sshConsent);
+    }
     case 'startProgram':
     case 'programStatus':
     case 'stopProgram':
@@ -429,6 +440,11 @@ export const usePluginStore = create<PluginState>((set, get) => {
         return;
       }
       const value = await rt.request(method, params || {});
+      if (method === 'connect' || method === 'disconnect') {
+        const { noteConnected, noteDisconnected } = await import('../lib/pluginConnections');
+        if (method === 'connect') noteConnected(params?.session, value);
+        else noteDisconnected(params?.session);
+      }
       await respond(true, value ?? {});
     } catch (err: any) {
       await respond(false, err?.message || String(err)).catch(() => {});

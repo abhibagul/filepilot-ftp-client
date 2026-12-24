@@ -90,6 +90,14 @@ interface PluginContext {
   /** Show this folder of that server in the file pane (needs "ssh"; only while the person is there), e.g. a container's data. */
   openFolder(path: string): Promise<void>;
   /**
+   * Open your connection type (manifest "protocol", registered with
+   * `open`) in a file tab, through the server this panel is for (needs
+   * "ssh"; FilePilot 0.9.1+), e.g. a container's files. Your `open(config,
+   * conn)` gets `options` in config.options, and conn.ssh runs on that
+   * server. The same options open already: that tab comes to the front.
+   */
+  openConnection(options: { title?: string; options?: Record<string, string>; path?: string }): Promise<void>;
+  /**
    * Open a database (needs "database"), as FilePilotAPI.db.open. A SQLite
    * file this command was given may be opened without being chosen first.
    */
@@ -668,8 +676,37 @@ interface WriteSession {
   writeEnd?(): Promise<void> | void;
 }
 
+/** What a connection opened with ProtocolHandler.open may use (FilePilot 0.9.1+). */
+interface ConnectionContext {
+  /** Run a shell command on the server the connection goes through (needs "ssh"); rejects when it fails. Output is text: send files as base64. */
+  ssh(command: string): Promise<string>;
+}
+
+/** A note above the files of a connection, with up to 4 buttons (onAction). */
+interface ConnectionBanner {
+  text: string;
+  tone?: 'info' | 'warn';
+  actions?: { id: string; label: string; confirm?: string }[];
+}
+
+/** One open connection (ProtocolHandler.open): its own state, so several can be open at once. */
+interface OpenConnection extends Omit<ProtocolHandler, 'connect' | 'disconnect' | 'open'> {
+  capabilities?: ProtocolCapabilities;
+  banner?: ConnectionBanner;
+  /** A button of the banner; FilePilot lists the folder again after it. Return a sentence to show it, or { banner } to change the note. */
+  onAction?(id: string): Promise<Outcome | { message?: string; banner?: ConnectionBanner }> | Outcome;
+  close?(): Promise<void> | void;
+}
+
 interface ProtocolHandler {
-  connect(config: ConnectConfig): Promise<{ capabilities?: ProtocolCapabilities } | void>;
+  /**
+   * Open one connection (FilePilot 0.9.1+): return an object with listDir,
+   * readFile… of its own. Opened by a panel's ctx.openConnection, it runs
+   * commands with conn.ssh on the server the panel is for. With open, connect
+   * and disconnect are not used.
+   */
+  open?(config: ConnectConfig, conn: ConnectionContext): Promise<OpenConnection>;
+  connect?(config: ConnectConfig): Promise<{ capabilities?: ProtocolCapabilities } | void>;
   disconnect?(): Promise<void> | void;
   listDir(path: string): Promise<RemoteEntry[]>;
   stat(path: string): Promise<RemoteEntry>;

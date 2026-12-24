@@ -30,7 +30,7 @@ interface ConnectionState {
   profilesLoaded: boolean;
 
   // Actions
-  connect: (request: ConnectRequest, profileId?: string, initialPath?: string) => Promise<void>;
+  connect: (request: ConnectRequest, profileId?: string, initialPath?: string) => Promise<ConnectionInfo>;
   /** Disconnect one connection (default: the active one). */
   disconnect: (connectionId?: string) => Promise<void>;
   /** Connect a saved profile without showing it in a pane (reuses an open
@@ -139,6 +139,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         host: info.host,
         protocol: info.protocol,
       });
+      return info;
     } catch (error) {
       set({ isConnecting: false, connectionError: String(error) });
       throw error;

@@ -447,6 +447,15 @@ export function PluginDocsTabPane() {
                 ['writeFileStart(path, offset, totalSize)', 'Return { writeChunk(bytes), writeEnd() } to receive an upload.'],
               ]}
             />
+            <P>
+              To have several open at once (FilePilot 0.9.1+), register <code className={c}>{'open(config, conn)'}</code> instead of connect:
+              it returns one object per connection with the functions above, and <code className={c}>close()</code>. A panel opens it in a file
+              tab with <code className={c}>{"ctx.openConnection({ title, options: { container: 'web' }, path: '/' })"}</code>, through the
+              server the panel is for: then <code className={c}>{'conn.ssh(command)'}</code> runs there (needs <code className={c}>ssh</code>),
+              which is how the Docker plugin shows a container's files. The object may show a note above the files,{' '}
+              <code className={c}>{"banner: { text, tone: 'warn', actions: [{ id: 'restart', label: 'Restart web' }] }"}</code>; its
+              buttons call <code className={c}>{'onAction(id)'}</code>, then the folder is listed again.
+            </P>
           </Section>
 
           <Section id="panels" title="Panels">
@@ -654,7 +663,8 @@ JSON.parse(r.body);                                      // { IsTor: true, IP: '
               in the other pane): its render(ctx) gets <code className={c}>{'ctx.connection'}</code> (<code className={c}>{'{ id, name, production }'}</code>,
               or null when no SSH server is open), and <code className={c}>ctx.ssh(command)</code> runs there. That is how a plugin shows what
               runs on a server, such as its Docker containers. <code className={c}>{"ctx.openTab('logs', { title, state, server: true })"}</code>{' '}
-              opens a tab that stays with that server.
+              opens a tab that stays with that server, and <code className={c}>{'ctx.openConnection(…)'}</code> opens your connection type through
+              it (see Connection types).
             </P>
             <P>
               <code className={c}>{"ctx.terminal('docker exec -it web sh', { title: 'web' })"}</code> opens FilePilot's own SSH terminal on the

@@ -88,6 +88,8 @@ function __call(method, args) {
 }
 
 let __protocol = null;
+// Connections open with handler.open(config, conn): one object each, by session.
+const __sessions = new Map();
 const __panels = new Map();
 const __steps = new Map();
 const __commands = new Map();
@@ -133,6 +135,8 @@ function __context(invocation, extra) {
     showDiff: (diff) => c('showDiff', [__plain(diff || {})]),
     /** Open one of your panels in a tab, for this folder, with a state of yours (e.g. a commit). */
     openTab: (panelId, options) => c('openTab', [__text(panelId), __plain(options || {})]),
+    /** Open your connection type in a file tab, through the server this runs for (needs "ssh"): { title, options, path }. */
+    openConnection: (options) => c('openConnection', [__plain(options || {})]),
     /** Open a database (needs "database"), as FilePilotAPI.db.open; a SQLite file you were given here may be opened too. */
     openDatabase: (spec) => c('openDatabase', [__plain(spec || {})]),
     /** Back up a database you opened into a file in a folder on this computer you were given ({ to, tables?, data? }; needs "files:write"), e.g. a workflow step's folder. */
@@ -291,25 +295,66 @@ const FilePilotAPI = Object.freeze({
 });
 self.FilePilotAPI = FilePilotAPI;
 
-function __need(name) {
+function __need(name, p) {
   if (!__protocol) throw new Error('This plugin has not registered a connection type');
-  const fn = __protocol[name];
+  // A connection made with open(): its own object; else the handler itself.
+  const target = typeof __protocol.open === 'function' ? __sessions.get(p && p.session) : __protocol;
+  if (!target) throw new Error('This connection is closed');
+  const fn = target[name];
   if (typeof fn !== 'function') throw new Error('The plugin does not support ' + name);
-  return fn.bind(__protocol);
+  return fn.bind(target);
 }
+
+// What a connection made with open(config, conn) may use: SSH on the server it goes through.
+function __connection(session) {
+  return Object.freeze({
+    /** Run a command on the server this connection goes through (needs "ssh"); rejects when it fails. */
+    ssh: (command) => __call('connectionSsh', [session, __text(command)]),
+  });
+}
+const __banner = (b) => {
+  if (!b || typeof b !== 'object') return undefined;
+  return {
+    text: __text(b.text).slice(0, 600),
+    tone: b.tone === 'warn' ? 'warn' : 'info',
+    actions: Array.isArray(b.actions) ? b.actions.slice(0, 4).map((a) => ({ id: __text(a && a.id), label: __text(a && a.label).slice(0, 60), confirm: a && a.confirm ? __text(a.confirm).slice(0, 300) : undefined })) : [],
+  };
+};
 
 async function __handle(method, p) {
   switch (method) {
-    case 'connect': return (await __need('connect')(p)) || {};
-    case 'disconnect': if (__protocol && __protocol.disconnect) await __protocol.disconnect(); return {};
-    case 'list_dir': return await __need('listDir')(p.path);
-    case 'mkdir': await __need('mkdir')(p.path, p.recursive); return {};
-    case 'rmdir': await __need('rmdir')(p.path, p.recursive); return {};
-    case 'stat': return await __need('stat')(p.path);
-    case 'delete_file': await __need('deleteFile')(p.path); return {};
-    case 'rename': await __need('rename')(p.from, p.to); return {};
+    case 'connect': {
+      if (__protocol && typeof __protocol.open === 'function') {
+        const conn = await __protocol.open(p, __connection(p.session));
+        if (!conn || typeof conn !== 'object') throw new Error('open() must return the connection (an object with listDir, readFile…)');
+        __sessions.set(p.session, conn);
+        return { capabilities: conn.capabilities ? __plain(conn.capabilities) : undefined, banner: __banner(conn.banner) };
+      }
+      return (await __need('connect')(p)) || {};
+    }
+    case 'disconnect': {
+      if (__protocol && typeof __protocol.open === 'function') {
+        const conn = __sessions.get(p.session);
+        __sessions.delete(p.session);
+        if (conn && typeof conn.close === 'function') await conn.close();
+        return {};
+      }
+      if (__protocol && __protocol.disconnect) await __protocol.disconnect();
+      return {};
+    }
+    case 'connection_action': {
+      const r = await __need('onAction', p)(__text(p.action));
+      const out = __result(r);
+      return { message: out.message === undefined ? undefined : __text(out.message), banner: r && typeof r === 'object' && r.banner ? __banner(r.banner) : undefined };
+    }
+    case 'list_dir': return await __need('listDir', p)(p.path);
+    case 'mkdir': await __need('mkdir', p)(p.path, p.recursive); return {};
+    case 'rmdir': await __need('rmdir', p)(p.path, p.recursive); return {};
+    case 'stat': return await __need('stat', p)(p.path);
+    case 'delete_file': await __need('deleteFile', p)(p.path); return {};
+    case 'rename': await __need('rename', p)(p.from, p.to); return {};
     case 'read_file': {
-      const read = __need('readFile');
+      const read = __need('readFile', p);
       return await new Promise((resolve, reject) => {
         let done = false;
         const finish = (fn, v) => { if (!done) { done = true; fn(v); } };
@@ -324,7 +369,7 @@ async function __handle(method, p) {
       });
     }
     case 'write_file_start': {
-      const session = await __need('writeFileStart')(p.path, p.offset || 0, p.total_size || null);
+      const session = await __need('writeFileStart', p)(p.path, p.offset || 0, p.total_size || null);
       __writeSessions.set(p.stream_id, session);
       return {};
     }
