@@ -209,5 +209,12 @@ async fn live_against_a_real_mongodb() {
     for c in ["imported_json", "imported_jsonl", "imported_csv"] {
         client.database("shop").collection::<Document>(c).drop().await.unwrap();
     }
+    // The order refunded above, as the test data has it: the test runs again on the same data.
+    client
+        .database("shop")
+        .collection::<Document>("orders")
+        .update_one(doc! { "orderNo": "A-10000" }, doc! { "$set": { "status": "paid" }, "$unset": { "refundedAt": "" } })
+        .await
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
