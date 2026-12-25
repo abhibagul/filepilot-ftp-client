@@ -12,12 +12,15 @@ vi.mock('@tauri-apps/api/core', () => ({
     return handle(cmd, args);
   }),
 }));
-let progress: ((e: { payload: unknown }) => void) | null = null;
+// Listeners by event name. Hoisted with the mock: the plugin store listens as it is imported, before this file's
+// own lines run.
+const heard = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => void>());
+const progress = (e: { payload: unknown }) => heard.get('plugin-install-progress')?.(e);
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: async (_name: string, fn: (e: { payload: unknown }) => void) => {
-    progress = fn;
+  listen: async (name: string, fn: (e: { payload: unknown }) => void) => {
+    heard.set(name, fn);
     return () => {
-      progress = null;
+      if (heard.get(name) === fn) heard.delete(name);
     };
   },
 }));
@@ -89,7 +92,6 @@ const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 beforeEach(() => {
   calls.length = 0;
   handle = () => null;
-  progress = null;
   usePluginInstallStore.setState({ single: null, updates: null });
   usePluginCatalogStore.setState({ busyId: null, autoUpdate: true, catalog: [], appVersion: '0.9.1' });
   useToastStore.setState({ toasts: [] });
@@ -134,13 +136,13 @@ describe('installing from the catalogue', () => {
     await click(button(/^Install$/));
     expect(calls.find(([c]) => c === 'install_plugin_from_url')?.[1]).toMatchObject({ pluginId: 'cf', sha256: SHA('a'), permissions: ['network', 'uploads'] });
     expect(text()).toContain('Installing Cloudflare…');
-    await act(async () => progress?.({ payload: { pluginId: 'cf', step: 'download', received: 20000, total: 35817 } }));
+    await act(async () => progress({ payload: { pluginId: 'cf', step: 'download', received: 20000, total: 35817 } }));
     expect(text()).toContain('Downloading20 KB of 35 KB');
     expect(document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('14');
     // Another plugin's progress is not this one's.
-    await act(async () => progress?.({ payload: { pluginId: 'other', step: 'install', received: 1, total: 1 } }));
+    await act(async () => progress({ payload: { pluginId: 'other', step: 'install', received: 1, total: 1 } }));
     expect(text()).toContain('Downloading');
-    await act(async () => progress?.({ payload: { pluginId: 'cf', step: 'check', received: 35817, total: 35817 } }));
+    await act(async () => progress({ payload: { pluginId: 'cf', step: 'check', received: 35817, total: 35817 } }));
     expect(text()).toContain('DownloadedChecking it is the catalogue’s copy');
     expect(usePluginCatalogStore.getState().busyId).toBe('cf');
 

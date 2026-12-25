@@ -5,6 +5,8 @@ import { createRoot, type Root } from 'react-dom/client';
 
 const ran = vi.fn();
 vi.mock('../../lib/pluginCommands', () => ({ runCommandHere: (c: { id: string }) => ran(c.id) }));
+// No Tauri here: the plugin store listens for the backend's events as it is imported.
+vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 
 import { usePluginStore } from '../../stores/pluginStore';
 import { PluginShortcuts, currentShortcuts } from './PluginShortcuts';
