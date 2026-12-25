@@ -7,10 +7,9 @@ import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { usePluginStore, type PluginManifest } from './pluginStore';
-import { useModalStore } from './modalStore';
 import { useToastStore } from './toastStore';
-import { PERMISSION_TEXT, type Permission } from '../lib/pluginContributions';
 import * as api from '../lib/tauri-api';
+import type { PluginChange, PluginFeature } from '../lib/pluginInstallInfo';
 
 /** One entry of the catalogue. */
 export interface CatalogPlugin {
@@ -32,6 +31,14 @@ export interface CatalogPlugin {
   adds?: string[];
   /** Its icon, as a data: address of an SVG or PNG (see safeIcon). */
   icon?: string;
+  /** What it adds, each with its kind (FilePilot's catalogue; else read from "adds"). */
+  features?: PluginFeature[];
+  /** What changed in this version: the top points of its changelog. */
+  changes?: PluginChange[];
+  /** Why it asks for each permission, in its own words. */
+  permission_reasons?: Record<string, string>;
+  /** Its zip's size in bytes. */
+  size?: number;
 }
 
 /** Compare dotted versions ("1.10.0" > "1.9.2"). */
@@ -73,8 +80,7 @@ export function startPluginUpdates(firstAfterMs = 20_000): () => void {
   };
 }
 
-const installedOf = (id: string) => usePluginStore.getState().plugins.find((p) => p.manifest.id === id && !p.dev);
-const installedVersion = (id: string) => installedOf(id)?.manifest.version;
+export const installedOf = (id: string) => usePluginStore.getState().plugins.find((p) => p.manifest.id === id && !p.dev);
 
 interface CatalogState {
   catalog: CatalogPlugin[] | null;
@@ -153,19 +159,6 @@ let loaded = false;
 export const usePluginCatalogStore = create<CatalogState>((set, get) => {
   const toast = (m: string, kind: 'success' | 'error' | 'info' = 'info', ms?: number) => useToastStore.getState().addToast(m, kind, ms);
 
-  const download = async (p: CatalogPlugin): Promise<boolean> => {
-    set({ busyId: p.id });
-    try {
-      await invoke('install_plugin_from_url', { url: p.download, sha256: p.sha256, pluginId: p.id, permissions: p.permissions ?? [] });
-      return true;
-    } catch (e) {
-      toast(`Could not install ${p.name}: ${e}`, 'error', 10000);
-      return false;
-    } finally {
-      set({ busyId: null });
-    }
-  };
-
   return {
     catalog: null,
     pages: {},
@@ -222,25 +215,9 @@ export const usePluginCatalogStore = create<CatalogState>((set, get) => {
     },
 
     install: async (p) => {
-      const current = installedVersion(p.id);
-      const perms = (p.permissions ?? []) as Permission[];
-      const ok = await useModalStore.getState().confirm(
-        current ? `Update ${p.name}?` : `Install ${p.name}?`,
-        [
-          `${p.name} ${p.version}${p.author ? ` by ${p.author}` : ''}.`,
-          p.verified ? 'This plugin was reviewed by the FilePilot maintainers.' : 'This plugin has NOT been reviewed by the FilePilot maintainers.',
-          ...(p.adds?.length ? [`It adds:\n${p.adds.map((a) => `• ${a}`).join('\n')}`] : []),
-          perms.length
-            ? `It asks to:\n${perms.map((x) => `• ${PERMISSION_TEXT[x]?.title ?? x}. ${PERMISSION_TEXT[x]?.detail ?? ''}`).join('\n')}`
-            : 'It asks for nothing extra: no internet, no files, no server commands.',
-          'It runs isolated from the rest of FilePilot and never sees your saved connections or passwords.',
-        ].join('\n\n'),
-      );
-      if (!ok) return;
-      if (await download(p)) {
-        await usePluginStore.getState().initializePlugins();
-        toast(current ? `${p.name} updated to ${p.version}.` : `${p.name} installed.`, 'success');
-      }
+      // Reviewed in the install dialog first: what it adds and may do, or what an update changes.
+      const { usePluginInstallStore } = await import('./pluginInstallStore');
+      usePluginInstallStore.getState().openEntry(p);
     },
 
     loadPage: async (pluginId) => {
@@ -270,25 +247,9 @@ export const usePluginCatalogStore = create<CatalogState>((set, get) => {
     },
 
     updateAll: async () => {
-      const list = updatable(get().catalog, get().appVersion);
-      // Updates that ask for more than the installed version are reviewed one by one.
-      const asksMore = list.filter(asksForMore);
-      if (asksMore.length) {
-        toast(`${asksMore.map((p) => p.name).join(', ')} ask(s) for more than before: update them one at a time.`, 'info', 8000);
-      }
-      const plain = list.filter((p) => !asksMore.includes(p));
-      if (!plain.length) return;
-      const ok = await useModalStore
-        .getState()
-        .confirm(
-          `Update ${plain.length} plugin(s)?`,
-          plain.map((p) => `• ${p.name}: ${updateKind(p) === 'build' ? `new build of ${p.version}` : `${installedVersion(p.id)} → ${p.version}`}`).join('\n'),
-        );
-      if (!ok) return;
-      let done = 0;
-      for (const p of plain) if (await download(p)) done++;
-      await usePluginStore.getState().initializePlugins();
-      if (done) toast(`${done} plugin(s) updated.`, 'success');
+      // The list of updates: those that ask for more wait to be reviewed one by one.
+      const { usePluginInstallStore } = await import('./pluginInstallStore');
+      usePluginInstallStore.getState().openUpdates();
     },
   };
 });

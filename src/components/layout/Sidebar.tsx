@@ -102,6 +102,7 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
   const workflowCount = useWorkflowStore((s) => s.workflows.length);
   const loadScripts = useMacroStore((s) => s.loadScripts);
   const allPanels = usePluginStore((s) => s.registeredPanels);
+  const panelMeta = usePluginStore((s) => s.panelMeta);
   // Panels a plugin opens only in tabs (manifest "tabOnly") get no button.
   const panels = allPanels.filter((p) => !p.tabOnly);
   const plugins = usePluginStore((s) => s.plugins);
@@ -341,15 +342,19 @@ export function Sidebar({ onConnect, onSettings, onShortcuts, onMigrate }: Sideb
         {panels.length > 0 && <div className="w-6 my-1 border-t border-border" />}
         {panels.map((p) => {
           const id = panelSection(p.pluginId, p.id);
+          // FilePilotAPI.panel(id).setBadge / setTitle.
+          const meta = panelMeta[`${p.pluginId}:${p.id}`];
           return (
             <ActivityButton
               key={id}
-              label={p.title}
+              label={meta?.title || p.title}
               hint={section === id && open ? `${pluginName(p.pluginId)} · click to hide` : `From ${pluginName(p.pluginId)}`}
               icon={<PluginPanelMark pluginId={p.pluginId} icon={p.icon} />}
               active={open && section === id}
               onClick={() => setSection(id)}
               ariaControls="sidebar-panel"
+              badge={meta?.badge}
+              badgeTone={meta?.tone}
             />
           );
         })}

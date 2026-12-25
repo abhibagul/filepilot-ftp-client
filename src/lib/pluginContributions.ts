@@ -6,7 +6,7 @@
 
 // ── Permissions ───────────────────────────────────────────────────────────
 
-export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh', 'uploads', 'programs', 'proxy', 'git', 'database'] as const;
+export const PERMISSIONS = ['network', 'files:read', 'files:write', 'ssh', 'uploads', 'programs', 'proxy', 'git', 'database', 'sockets'] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 /** In plain words, as shown before installing. */
@@ -29,7 +29,12 @@ export const PERMISSION_TEXT: Record<Permission, { title: string; detail: string
   database: {
     title: 'Open databases',
     detail:
-      'MySQL, MariaDB, PostgreSQL and SQLite databases you open in it: it reads and changes their data. It reaches a database through a saved SSH connection only after you allow that connection, and can then read the sites’ database settings there (wp-config.php, .env) to offer their databases. It opens SQLite files only when you choose them, and sees the database passwords you type into it; exports, backups and imports go to and from files you pick.',
+      'MySQL, MariaDB, PostgreSQL, SQLite and MongoDB databases you open in it: it reads and changes their data. It reaches a database through a saved SSH connection only after you allow that connection, and can then read the sites’ database settings there (wp-config.php, .env) to offer their databases. It opens SQLite files only when you choose them, and sees the database passwords you type into it; exports, backups and imports go to and from files you pick.',
+  },
+  sockets: {
+    title: 'Connect to services on the network',
+    detail:
+      'It opens connections to services (any protocol: Redis, MQTT, your own app’s) and speaks to them itself. Internet addresses freely; one on this computer or your local network only after you allow that address, and a service only a server reaches only through a saved SSH connection you allow. It never gets your saved connections’ passwords.',
   },
   proxy: {
     title: 'Send your connections through a proxy',

@@ -30,6 +30,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Bug,
   type LucideIcon,
 } from 'lucide-react';
 import { usePluginStore, type PluginManifest } from '../../stores/pluginStore';
@@ -41,9 +42,11 @@ import { PluginSettingsForm, PluginTile, pluginIconName } from './PluginParts';
 import { allowedPrograms, forgetProgram } from '../../lib/pluginPrograms';
 import { FeatureGroups, PermissionList, featureCount, featureSummary, listCls } from './PluginFeatures';
 import { Markdown } from './Markdown';
+import { PluginInspector } from './PluginInspector';
 import { useSetupState } from '../../lib/pluginSettings';
+import { usePluginDetailsSection, type DetailsSection } from '../../stores/pluginDetailsSection';
 
-type SectionId = 'overview' | 'features' | 'permissions' | 'settings' | 'activity' | 'changes' | 'details';
+type SectionId = DetailsSection;
 
 const showPanel = (pluginId: string, panelId: string) =>
   window.dispatchEvent(new CustomEvent('show-sidebar-section', { detail: `panel:${pluginId}:${panelId}` }));
@@ -70,6 +73,7 @@ const MAY: Record<Permission, string> = {
   proxy: 'Route your connections',
   git: 'Read Git history',
   database: 'Open databases',
+  sockets: 'Connect to services',
 };
 
 const btn =
@@ -196,7 +200,14 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
   const busyId = usePluginCatalogStore((s) => s.busyId);
   const appVersion = usePluginCatalogStore((s) => s.appVersion);
   const pages = usePluginCatalogStore((s) => s.pages);
-  const [section, setSection] = useState<SectionId>('overview');
+  const [section, setSection] = useState<SectionId>(() => usePluginDetailsSection.getState().wanted[pluginId] ?? 'overview');
+  // A section asked for from elsewhere (the install dialog's "Set it up"): shown once.
+  const wantedSection = usePluginDetailsSection((s) => s.wanted[pluginId]);
+  useEffect(() => {
+    if (!wantedSection) return;
+    setSection(wantedSection);
+    usePluginDetailsSection.getState().done(pluginId);
+  }, [wantedSection, pluginId]);
   const missing = useSetupState((s) => s.missing[pluginId]);
   useEffect(() => {
     if (plugin?.enabled && missing === undefined) void useSetupState.getState().check(pluginId, allSettings);
@@ -265,6 +276,7 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
     { id: 'permissions', label: 'Permissions', icon: ShieldCheck, count: perms.length, hint: 'What it may do, and what it never can.' },
     ...(plugin && hasSettings ? [{ id: 'settings' as const, label: 'Settings', icon: Settings2, hint: 'Saved as you type.' }] : []),
     ...(plugin ? [{ id: 'activity' as const, label: 'Activity', icon: Activity, count: errors || undefined, alert: errors > 0, hint: 'What it did, newest last.' }] : []),
+    ...(plugin?.enabled ? [{ id: 'inspector' as const, label: 'Inspector', icon: Bug, hint: 'Every call it makes to FilePilot, and what FilePilot asks of it, with how long each took.' }] : []),
     ...(page?.changelog ? [{ id: 'changes' as const, label: 'What’s new', icon: Sparkles, hint: 'Changes in each version.' }] : []),
     { id: 'details', label: 'Details', icon: Info, hint: 'Where it comes from.' },
   ];
@@ -532,6 +544,8 @@ export function PluginDetailsTabPane({ pluginId }: { pluginId: string }) {
             )}
 
             {current.id === 'activity' && plugin && <ActivityLog pluginId={pluginId} />}
+
+            {current.id === 'inspector' && plugin?.enabled && <PluginInspector pluginId={pluginId} pluginName={name} />}
 
             {current.id === 'changes' && page?.changelog && (
               <div className={`${card} px-5 py-4`}>

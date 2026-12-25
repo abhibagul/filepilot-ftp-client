@@ -285,7 +285,7 @@ pub async fn load_plugin_script(
 
 /// Permissions a plugin may ask for. Anything else is refused at install:
 /// an unknown permission could be one a newer FilePilot gives meaning to.
-pub const KNOWN_PERMISSIONS: [&str; 9] = ["network", "files:read", "files:write", "ssh", "uploads", "programs", "proxy", "git", "database"];
+pub const KNOWN_PERMISSIONS: [&str; 10] = ["network", "files:read", "files:write", "ssh", "uploads", "programs", "proxy", "git", "database", "sockets"];
 
 fn check_known_permissions(manifest: &Value) -> Result<(), String> {
     let unknown: Vec<String> = manifest
@@ -440,6 +440,8 @@ pub async fn delete_plugin(
     // Its saved tokens and passwords go with it.
     if let Ok(pool) = app_handle.state::<AppState>().get_db().await {
         super::plugin_secrets::delete_plugin_secrets(&pool, &plugin_id).await;
+        // And what it stored (FilePilotAPI.storage).
+        super::plugin_store::delete_all(&pool, &plugin_id).await;
     }
     Ok(())
 }
@@ -582,6 +584,11 @@ fn allowed_source_text(url: &str) -> bool {
 
 /// Download at most `limit` bytes from an https URL (or this computer, in development builds).
 async fn download_limited(url: &str, limit: usize) -> Result<Vec<u8>, String> {
+    download_with_progress(url, limit, |_, _| {}).await
+}
+
+/// As download_limited, telling `progress` the bytes received so far and the size when the server says it.
+async fn download_with_progress(url: &str, limit: usize, mut progress: impl FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
     let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid URL {}: {}", url, e))?;
     if !allowed_source(&parsed) {
         return Err(if cfg!(debug_assertions) {
@@ -601,12 +608,15 @@ async fn download_limited(url: &str, limit: usize) -> Result<Vec<u8>, String> {
     if response.content_length().is_some_and(|n| n as usize > limit) {
         return Err(format!("The download is larger than {} MB", limit / 1024 / 1024));
     }
+    let total = response.content_length();
     let mut body = Vec::new();
+    progress(0, total);
     while let Some(chunk) = response.chunk().await.map_err(|e| format!("Download failed: {}", e))? {
         body.extend_from_slice(&chunk);
         if body.len() > limit {
             return Err(format!("The download is larger than {} MB", limit / 1024 / 1024));
         }
+        progress(body.len() as u64, total);
     }
     Ok(body)
 }
@@ -722,8 +732,20 @@ fn check_permissions(manifest: &Value, listed: &[String]) -> Result<(), String> 
     }
 }
 
+/// How an install from the catalogue is going, for its dialog: the step (download, check, install) and,
+/// while downloading, the bytes received and the size when known.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallProgress<'a> {
+    plugin_id: &'a str,
+    step: &'a str,
+    received: u64,
+    total: Option<u64>,
+}
+
 /// Install a plugin from the catalogue: download its zip, check it is the
 /// one the catalogue lists (SHA-256) and that it is the plugin expected.
+/// Says how it goes in "plugin-install-progress" events.
 #[tauri::command]
 pub async fn install_plugin_from_url(
     app_handle: AppHandle,
@@ -737,7 +759,19 @@ pub async fn install_plugin_from_url(
     // Check the id before downloading anything.
     plugin_dir_for(&plugins_dir, &plugin_id)?;
 
-    let bytes = download_limited(&url, MAX_PLUGIN_ZIP_BYTES).await?;
+    let say = |step: &str, received: u64, total: Option<u64>| {
+        let _ = app_handle.emit("plugin-install-progress", InstallProgress { plugin_id: &plugin_id, step, received, total });
+    };
+    // Each step, and the download about every 64 KB (and at its end).
+    let mut said = 0u64;
+    let bytes = download_with_progress(&url, MAX_PLUGIN_ZIP_BYTES, |received, total| {
+        if received == 0 || received >= said + 64 * 1024 || total == Some(received) {
+            said = received;
+            say("download", received, total);
+        }
+    })
+    .await?;
+    say("check", bytes.len() as u64, Some(bytes.len() as u64));
     let actual = format!("{:x}", Sha256::digest(&bytes));
     if !actual.eq_ignore_ascii_case(sha256.trim()) {
         return Err(format!(
@@ -747,6 +781,7 @@ pub async fn install_plugin_from_url(
         ));
     }
 
+    say("install", bytes.len() as u64, Some(bytes.len() as u64));
     let staging = std::env::temp_dir().join(format!("filepilot-plugin-{}", uuid::Uuid::new_v4()));
     let result = (|| -> Result<Value, String> {
         fs::create_dir_all(&staging).map_err(|e| e.to_string())?;

@@ -33,7 +33,11 @@ jobs:
       - name: Plugin starter
         run: |
           npx tsc -p packages/tsconfig.starter.json
+          for t in panel service connection preview blank; do npx tsc -p packages/tsconfig.template-$t.json; done
           node --test packages/plugin-starter/test/*.test.mjs
+          node packages/plugin-starter/scripts/check.mjs
+          # The starter's previews use the kit as FilePilot has it: built from src/, never edited.
+          npm run build:kit && git diff --exit-code packages/plugin-starter/scripts/kit.js
       - name: Build
         run: npx vite build
         env:

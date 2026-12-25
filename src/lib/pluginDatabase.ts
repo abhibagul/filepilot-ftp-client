@@ -71,7 +71,7 @@ function profileById(id: string) {
 }
 
 /** The person allows the plugin to reach databases through `profileId` (asked once). */
-async function viaConsent(pluginId: string, pluginName: string, profileId: string, target: string) {
+export async function viaConsent(pluginId: string, pluginName: string, profileId: string, target: string) {
   const profile = profileById(profileId);
   if (!profile) throw new Error('That saved connection is not there anymore');
   if (String(profile.protocol).toLowerCase() !== 'sftp') throw new Error(`${profile.name} is not an SSH (SFTP) connection: a database can only be reached through SSH`);
@@ -192,7 +192,7 @@ function listenProgress() {
 }
 
 let runSeq = 0;
-async function asRun<T>(pluginId: string, pluginName: string, handle: string, title: string, work: () => Promise<T>): Promise<T> {
+export async function asRun<T>(pluginId: string, pluginName: string, handle: string, title: string, work: () => Promise<T>, cancel = 'db_cancel'): Promise<T> {
   listenProgress();
   const runId = `db-run-${++runSeq}`;
   startRun({ id: runId, pluginId, pluginName, title });
@@ -201,7 +201,7 @@ async function asRun<T>(pluginId: string, pluginName: string, handle: string, ti
   const watch = setInterval(() => {
     if (runStopped(runId)) {
       clearInterval(watch);
-      void invoke('db_cancel', { owner: pluginId, handle }).catch(() => {});
+      void invoke(cancel, { owner: pluginId, handle }).catch(() => {});
     }
   }, 300);
   try {
@@ -213,8 +213,8 @@ async function asRun<T>(pluginId: string, pluginName: string, handle: string, ti
   }
 }
 
-const safeName = (s: string) => s.replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').slice(0, 120) || 'export';
-const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+export const safeName = (s: string) => s.replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').slice(0, 120) || 'export';
+export const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
 
 export async function handleDatabaseCall(pluginId: string, pluginName: string, perms: string[], method: string, args: unknown[]): Promise<unknown> {
   need(perms, pluginName);

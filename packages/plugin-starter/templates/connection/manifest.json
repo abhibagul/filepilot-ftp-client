@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/abhibagul/filepilot-ftp-client/main/packages/plugin-types/manifest.schema.json",
+  "id": "com.example.my-plugin",
+  "name": "My plugin",
+  "version": "0.1.0",
+  "description": "A connection type: its files in FilePilot's file pane.",
+  "author": "",
+  "icon": "Server",
+  "entry": "index.js",
+  "permissions": [],
+  "protocol": { "scheme": "myfs", "name": "My plugin" }
+}

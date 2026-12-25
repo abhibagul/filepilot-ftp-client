@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/abhibagul/filepilot-ftp-client/main/packages/plugin-types/manifest.schema.json",
+  "id": "com.example.my-plugin",
+  "name": "My plugin",
+  "version": "0.1.0",
+  "description": "What this plugin does, in one line.",
+  "author": "",
+  "icon": "Puzzle",
+  "entry": "index.js",
+  "permissions": []
+}

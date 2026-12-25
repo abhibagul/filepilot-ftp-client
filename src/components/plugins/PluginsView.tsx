@@ -14,6 +14,7 @@ import {
   Download,
   FilePlus2,
   FolderOpen,
+  LayoutPanelLeft,
   Link2,
   Loader2,
   MoreHorizontal,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react';
 import { usePluginStore, type PluginDetails } from '../../stores/pluginStore';
 import { usePluginCatalogStore, hasUpdate, needsNewerApp, updatable, updateLabel, type CatalogPlugin } from '../../stores/pluginCatalogStore';
+import { useDocsView } from '../layout/PluginDocsTabPane';
 import { useFileSystemStore } from '../../stores/fileSystemStore';
 import { useModalStore } from '../../stores/modalStore';
 import { getSetting, saveSetting } from '../../lib/tauri-api';
@@ -77,7 +79,25 @@ export function PluginsViewActions() {
     { kind: 'header', label: 'Build your own' },
     { kind: 'item', label: 'New plugin…', icon: <FilePlus2 size={13} />, onSelect: () => void newPlugin() },
     { kind: 'item', label: 'Load a plugin folder…', icon: <Code2 size={13} />, hint: 'Runs it from its folder and reloads it when you save', onSelect: () => void loadDevFolder() },
-    { kind: 'item', label: 'Plugin guide', icon: <BookOpen size={13} />, onSelect: () => useFileSystemStore.getState().addPluginDocsTab() },
+    {
+      kind: 'item',
+      label: 'Plugin guide',
+      icon: <BookOpen size={13} />,
+      onSelect: () => {
+        useDocsView.setState({ view: 'guide' });
+        useFileSystemStore.getState().addPluginDocsTab();
+      },
+    },
+    {
+      kind: 'item',
+      label: 'Plugin kit',
+      icon: <LayoutPanelLeft size={13} />,
+      hint: 'Every part and API, live, with its code',
+      onSelect: () => {
+        useDocsView.setState({ view: 'kit' });
+        useFileSystemStore.getState().addPluginDocsTab();
+      },
+    },
     { kind: 'separator' },
     { kind: 'item', label: 'Plugin catalogue…', icon: <Link2 size={13} />, hint: 'Use another catalogue, e.g. your company’s', onSelect: () => void changeCatalogue() },
   ];

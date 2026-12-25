@@ -44,7 +44,8 @@ export interface PluginHostEvents {
   onRegisterContribution(kind: 'step' | 'command' | 'preview' | 'folderView', id: string): void;
   onLog(level: string, message: string): void;
   /** A call the plugin waits on (settings, notifications, pushing file data). */
-  onCall(method: string, args: unknown[]): Promise<unknown>;
+  /** `at`: where in the plugin's code (while the inspector is open). */
+  onCall(method: string, args: unknown[], at?: string[]): Promise<unknown>;
 }
 
 export interface PluginRuntime {
@@ -79,11 +80,26 @@ const __post = self.postMessage.bind(self);
 
 const __pending = new Map();
 let __seq = 0;
+// The inspector (a plugin's page in FilePilot) is open: each call says where in the plugin's code it came from.
+let __inspecting = false;
+const __codeLine = __PLUGIN_CODE_LINE__;
+function __where() {
+  const out = [];
+  for (const l of String(new Error().stack || '').split('\n').slice(1)) {
+    const m = /(?:at\s+(.*?)\s+\(|at\s+|@)?[^\s(]*?:(\d+):(\d+)\)?\s*$/.exec(l.trim());
+    if (!m) continue;
+    const line = Number(m[2]) - __codeLine + 1;
+    if (line < 1) continue;
+    out.push(((m[1] && m[1] !== 'Object.<anonymous>' ? m[1].replace(/^Object\./, '') : '(anonymous)') + '  line ' + line));
+    if (out.length >= 3) break;
+  }
+  return out;
+}
 function __call(method, args) {
   return new Promise((resolve, reject) => {
     const id = ++__seq;
     __pending.set(id, { resolve, reject });
-    __post({ type: 'call', id, method, args });
+    __post(__inspecting ? { type: 'call', id, method, args, at: __where() } : { type: 'call', id, method, args });
   });
 }
 
@@ -114,6 +130,11 @@ function __context(invocation, extra) {
     writeFile: (path, data, options) => c('writeFile', [__text(path), data instanceof Uint8Array ? data : new TextEncoder().encode(__text(data)), __pane(options)]),
     /** A file you were given as a file on this computer (a server's is downloaded): its path, for a program. */
     localCopy: (path, options) => c('localCopy', [__text(path), __pane(options)]),
+    /** The person picks a file (or folder) on this computer; it may be read in this run → { path, name } or null. */
+    pickFile: (options) => c('pickFile', [__plain(options || {})]),
+    pickFolder: (options) => c('pickFolder', [__plain(options || {})]),
+    /** The person picks where to save; written there → { path, name } or null (needs "files:write"). */
+    saveFile: (name, data, options) => c('saveFile', [__text(name), data instanceof Uint8Array ? data : new TextEncoder().encode(__text(data)), __plain(options || {})]),
     /** The first of these program names or paths that is on this computer: { path, name }, or null (needs "programs"). */
     findProgram: (candidates) => c('findProgram', [Array.isArray(candidates) ? candidates.map(__text) : [__text(candidates)]]),
     /** Start a program (needs "programs"; the person allows each program once). */
@@ -145,13 +166,95 @@ function __context(invocation, extra) {
     exportRows: (handle, options) => c('exportRows', [__text(handle), __plain(options || {})]),
     importDatabase: (handle, options) => c('importDatabase', [__text(handle), __plain(options || {})]),
     copyDatabase: (from, to, options) => c('copyDatabase', [__text(from), __text(to), __plain(options || {})]),
+    /** Open MongoDB (needs "database"), as FilePilotAPI.mongo.open. */
+    openMongo: (spec) => c('openMongo', [__plain(spec || {})]),
+    /** Back up ({ db, collections?, to }) or export ({ db, collection, to, format, filter?… }) into a file in a folder on this computer you were given (needs "files:write"). */
+    mongoBackup: (handle, options) => c('mongoStep', ['backup', __text(handle), __plain(options || {})]),
+    mongoExport: (handle, options) => c('mongoStep', ['export', __text(handle), __plain(options || {})]),
+    /** Workflow steps: restore a backup ({ db, from }) or import a file ({ db, collection, from, mode?, dropFirst? }) you were given, or copy into another connection ({ db, to, toDb?, collections? }); backed up first. */
+    mongoRestore: (handle, options) => c('mongoStep', ['restore', __text(handle), __plain(options || {})]),
+    mongoImport: (handle, options) => c('mongoStep', ['import', __text(handle), __plain(options || {})]),
+    mongoCopy: (handle, options) => c('mongoStep', ['copy', __text(handle), __plain(options || {})]),
   }));
+}
+// A network connection (FilePilotAPI.net.connect): bytes in and out as base64 across to FilePilot, read buffered.
+const __enc = new TextEncoder();
+const __bytesOf = (d) => (typeof d === 'string' ? __enc.encode(d) : d instanceof Uint8Array ? d : d instanceof ArrayBuffer ? new Uint8Array(d) : Array.isArray(d) ? Uint8Array.from(d) : __enc.encode(String(d)));
+const __b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+const __unb64 = (t) => { const s = atob(t || ''); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+const __join = (a, b) => { const u = new Uint8Array(a.length + b.length); u.set(a); u.set(b, a.length); return u; };
+const __find = (hay, needle) => { outer: for (let i = 0; i <= hay.length - needle.length; i++) { for (let j = 0; j < needle.length; j++) if (hay[i + j] !== needle[j]) continue outer; return i; } return -1; };
+function __socket(info) {
+  let buf = new Uint8Array(0);
+  let closed = false;
+  // More bytes from FilePilot: false once the other side closed; until: when to give up (ms since 1970).
+  const more = async (until) => {
+    if (closed) return false;
+    const wait = Math.max(0, until - Date.now());
+    const r = await __call('netRead', [info.id, { timeout: Math.min(wait, 120000) }]);
+    if (r.closed) closed = true;
+    if (r.data) buf = __join(buf, __unb64(r.data));
+    return !closed || !!r.data;
+  };
+  const timedOut = (what) => new Error('Timed out waiting for ' + what + ' from ' + info.remote);
+  const take = (n) => { const out = buf.slice(0, n); buf = buf.slice(n); return out; };
+  return Object.freeze({
+    id: info.id,
+    remote: info.remote,
+    tls: info.tls,
+    tunnel: info.tunnel,
+    production: info.production,
+    get closed() { return closed && buf.length === 0; },
+    async write(data) { const u = __bytesOf(data); if (u.length) await __call('netWrite', [info.id, __b64(u)]); return u.length; },
+    /** What has come (waiting up to timeout ms, default 30 s, for something); null once closed and read. */
+    async read(options) {
+      const o = options || {};
+      const until = Date.now() + (o.timeout === undefined ? 30000 : Number(o.timeout));
+      while (!buf.length) { if (!(await more(until))) return null; if (!buf.length && Date.now() >= until) return new Uint8Array(0); }
+      return take(o.max ? Math.min(o.max, buf.length) : buf.length);
+    },
+    /** Exactly n bytes. */
+    async readExact(n, options) {
+      const until = Date.now() + ((options && options.timeout) ?? 30000);
+      while (buf.length < n) { if (!(await more(until))) throw new Error(info.remote + ' closed the connection'); if (buf.length < n && Date.now() >= until) throw timedOut(n + ' bytes'); }
+      return take(n);
+    },
+    /** Up to and with the delimiter (text or bytes); { max } bytes at most (default 16 MB). */
+    async readUntil(delimiter, options) {
+      const d = __bytesOf(delimiter);
+      const o = options || {};
+      const until = Date.now() + (o.timeout ?? 30000);
+      for (;;) {
+        const at = __find(buf, d);
+        if (at >= 0) return take(at + d.length);
+        if (buf.length > (o.max || 16777216)) throw new Error('No ' + JSON.stringify(String(delimiter)) + ' in the first ' + buf.length + ' bytes from ' + info.remote);
+        if (!(await more(until))) throw new Error(info.remote + ' closed the connection');
+        if (Date.now() >= until && __find(buf, d) < 0) throw timedOut('a delimiter');
+      }
+    },
+    /** One line as text, without its \r\n or \n. */
+    async readLine(options) { const u = await this.readUntil('\n', options); return new TextDecoder().decode(u).replace(/\r?\n$/, ''); },
+    async close() { closed = true; buf = new Uint8Array(0); await __call('netClose', [info.id]); },
+  });
 }
 const __pane = (o) => (o && o.pane === 'other' ? { pane: 'other' } : null);
 // Plain data only crosses to FilePilot (functions and the like are dropped).
 const __plain = (v) => { try { return JSON.parse(JSON.stringify(v === undefined ? null : v)); } catch (_) { return null; } };
 const __result = (r) => (r === undefined || r === null ? {} : typeof r === 'string' ? { message: r } : (__plain(r) || {}));
 const __writeSessions = new Map();
+const __eventFns = new Map();
+let __decorate = null;
+// render()'s { html, … }: its parts' data as plain data.
+const __drawn = (d) => ({
+  html: d.html,
+  grids: __plain(d.grids || {}),
+  code: __plain(d.code || {}),
+  trees: d.trees ? __plain(d.trees) : undefined,
+  charts: d.charts ? __plain(d.charts) : undefined,
+  lists: d.lists ? __plain(d.lists) : undefined,
+  json: d.json ? __plain(d.json) : undefined,
+  logs: d.logs ? __plain(d.logs) : undefined,
+});
 const __text = (v) => (v === undefined || v === null ? '' : String(v));
 
 const FilePilotAPI = Object.freeze({
@@ -236,14 +339,16 @@ const FilePilotAPI = Object.freeze({
   stopProgram(name) { return __call('stopProgram', [__text(name)]); },
   /** A folder of the plugin's own on this computer, e.g. for a program's state (needs "programs"). */
   dataFolder() { return __call('dataFolder', []); },
-  /** Send connections through your proxy (needs "proxy"): { label, host, port, username?, password?, all?, connections?: [ids] }, or null to stop. */
+  /** Send connections through your proxy (needs "proxy"): { label, host, port, username?, password?, all?, connections?: [ids], except?: [ids] }, or null to stop. */
   setRoute(route) { return __call('setRoute', [__plain(route === undefined ? null : route)]); },
-  /** The saved connections, to let the person choose ([{ id, name, protocol, routable }], needs "proxy"). */
+  /** The saved connections, to let the person choose ([{ id, name, protocol, routable, open, failure }], needs "proxy"). */
   connections() { return __call('connections', []); },
   /** Connect again the open connections your route change concerns ({ renew: true }: all of them, e.g. for a new Tor circuit). */
   reconnect(options) { return __call('reconnect', [__plain(options || {})]); },
   /** Is a SOCKS5 proxy answering on this computer at this port (needs "proxy")? */
   probeProxy(port) { return __call('probeProxy', [Number(port) || 0]); },
+  /** Connect a saved connection your route carries, then close it: { ok } or { ok: false, error } (needs "proxy"; 0.9.1). */
+  tryConnection(id) { return __call('tryConnection', [__text(id)]); },
   getSetting(key) { return __call('getSetting', [__text(key)]); },
   /** A secret of the plugin's own (a token per account…), kept in the system keychain. */
   getSecret(name) { return __call('getSecret', [__text(name)]); },
@@ -287,10 +392,135 @@ const FilePilotAPI = Object.freeze({
     /** A SQLite file from a server: put the changed copy back there. */
     saveBack(handle) { return __call('dbSaveBack', [__text(handle)]); },
   }),
+  /**
+   * MongoDB (needs "database"). open({ uri | host, port, user, password | secret, authSource, tls, via, readOnly, production })
+   * → { handle, server, version, topology, database, atlas, tunnel, readOnly, production, name }; via: a saved SSH
+   * connection's id (servers()) to reach it through (the person allows it once). Documents are extended JSON
+   * (canonical out: { $oid }, { $date }, { $numberInt }…; canonical or relaxed in).
+   */
+  mongo: Object.freeze({
+    servers() { return __call('mongoServers', []); },
+    /** Sites' settings files on a saved SSH server (.env and others): [{ path, text }], to offer the MongoDB they use. */
+    findConfigs(server) { return __call('mongoFindConfigs', [__text(server)]); },
+    open(spec) { return __call('mongoOpen', [__plain(spec || {})]); },
+    /** [{ name, sizeOnDisk, empty }] */
+    databases(handle) { return __call('mongoDatabases', [__text(handle)]); },
+    /** listCollections' entries: [{ name, type, options, info }] */
+    collections(handle, db) { return __call('mongoCollections', [__text(handle), __text(db)]); },
+    /** Documents: { sort, projection, skip, limit (≤ 1000, default 20), maxTimeMS, hint }. */
+    find(handle, db, collection, filter, options) { return __call('mongoFind', [__text(handle), __text(db), __text(collection), __plain(filter || {}), __plain(options || {})]); },
+    /** How many match ({ estimate: true }: from the collection's metadata, at once). */
+    count(handle, db, collection, filter, options) { return __call('mongoCount', [__text(handle), __text(db), __text(collection), __plain(filter || {}), __plain(options || {})]); },
+    /** A pipeline's results (≤ 1000); collection null: on the database. */
+    aggregate(handle, db, collection, pipeline, options) { return __call('mongoAggregate', [__text(handle), __text(db), collection ? __text(collection) : null, __plain(Array.isArray(pipeline) ? pipeline : []), __plain(options || {})]); },
+    insertOne(handle, db, collection, document) { return __call('mongoWrite', [__text(handle), __text(db), __text(collection), 'insertOne', { document: __plain(document) }]); },
+    insertMany(handle, db, collection, documents) { return __call('mongoWrite', [__text(handle), __text(db), __text(collection), 'insertMany', { documents: __plain(documents) }]); },
+    /** → { matched, modified, upsertedId }; update: { $set: … } or a pipeline; options { upsert }. */
+    updateOne(handle, db, collection, filter, update, options) { return __call('mongoWrite', [__text(handle), __text(db), __text(collection), 'updateOne', { filter: __plain(filter || {}), update: __plain(update), upsert: !!(options && options.upsert) }]); },
+    updateMany(handle, db, collection, filter, update, options) { return __call('mongoWrite', [__text(handle), __text(db), __text(collection), 'updateMany', { filter: __plain(filter || {}), update: __plain(update), upsert: !!(options && options.upsert) }]); },
+    replaceOne(handle, db, collection, filter, replacement, options) { return __call('mongoWrite', [__text(handle), __text(db), __text(collection), 'replaceOne', { filter: __plain(filter || {}), replacement: __plain(replacement), upsert: !!(options && options.upsert) }]); },
+    /** → { deleted } */
+    deleteOne(handle, db, collection, filter) { return __call('mongoWrite', [__text(handle), __text(db), __text(collection), 'deleteOne', { filter: __plain(filter || {}) }]); },
+    deleteMany(handle, db, collection, filter) { return __call('mongoWrite', [__text(handle), __text(db), __text(collection), 'deleteMany', { filter: __plain(filter || {}) }]); },
+    /** A database command (createIndexes, collStats, explain, …); a read-only connection runs only reading ones. */
+    command(handle, db, command) { return __call('mongoCommand', [__text(handle), __text(db), __plain(command || {})]); },
+    cancel(handle) { return __call('mongoCancel', [__text(handle)]); },
+    close(handle) { return __call('mongoClose', [__text(handle)]); },
+    /** Documents to a file the person picks: { format: 'json' | 'jsonl' | 'csv', filter, sort, projection, pipeline, fields, name } → { path, documents } or null. */
+    export(handle, db, collection, options) { return __call('mongoExport', [__text(handle), __text(db), __text(collection), __plain(options || {})]); },
+    /** A JSON, JSON lines or CSV file the person picks into a collection (FilePilot asks first): { mode: 'insert' | 'upsert', dropFirst } → { path, documents, failed, errors } or null. */
+    import(handle, db, collection, options) { return __call('mongoImport', [__text(handle), __text(db), __text(collection), __plain(options || {})]); },
+    /** The database (or { collections }) to a .mongo.gz file the person picks → { path, collections, views, documents, indexes, notes } or null. */
+    backup(handle, db, options) { return __call('mongoBackup', [__text(handle), __text(db), __plain(options || {})]); },
+    /** A .mongo.gz backup the person picks back into db (FilePilot asks first; its collections are replaced). */
+    restore(handle, db) { return __call('mongoRestore', [__text(handle), __text(db)]); },
+    /** Copy collections into another connection you opened: { fromDb, toDb, collections } (FilePilot asks first). */
+    copy(from, to, options) { return __call('mongoCopy', [__text(from), __text(to), __plain(options || {})]); },
+    /** Back up into FilePilot's own folder without asking, before a change: { name, db, label, collections, filter } (filter: only those documents). */
+    snapshot(handle, options) { return __call('mongoSnapshot', [__text(handle), __plain(options || {})]); },
+    snapshots(name) { return __call('mongoSnapshots', [__text(name)]); },
+    /** Put one of those back ({ name, db, file }; FilePilot asks first). */
+    restoreSnapshot(handle, options) { return __call('mongoRestoreSnapshot', [__text(handle), __plain(options || {})]); },
+  }),
+  /**
+   * Network connections, any protocol (needs "sockets"). connect({ host, port, tls, insecureTls, serverName, via })
+   * → a connection: write(text | bytes), read({ max, timeout }) → Uint8Array (null once closed),
+   * readExact(n), readUntil(delimiter), readLine(), close(). FilePilot does the TLS; an address on this computer
+   * or the local network is asked of the person once; via: a saved SSH server's id (servers()) for a service
+   * only that server reaches.
+   */
+  net: Object.freeze({
+    /** The saved SSH servers a connection can go through: [{ id, name, production }]. */
+    servers() { return __call('netServers', []); },
+    async connect(spec) {
+      const info = await __call('netConnect', [__plain(spec || {})]);
+      return __socket(info);
+    },
+  }),
+  /**
+   * FilePilot's own dialogs, from anywhere in the plugin (FilePilot 0.9.1). One question at a time.
+   * confirm({ title, text, danger, confirmLabel, cancelLabel, checkbox }) → { ok, checked }
+   * form({ title, text, fields, confirmLabel }) → the values, or null (the same form as ctx.ask)
+   * pick({ placeholder, items: [{ id, title, sub, icon }] }) → the id chosen, or null
+   * toast({ title, text, tone, actions: [{ id, label }], seconds }) → the action chosen, or null
+   * openLink(url): http(s) or mailto, in the browser · copy(text): to the clipboard
+   */
+  ui: Object.freeze({
+    confirm(o) { return __call('uiConfirm', [__plain(o || {})]); },
+    form(o) { return __call('uiForm', [__plain(o || {})]); },
+    pick(o) { return __call('uiPick', [__plain(o || {})]); },
+    toast(o) { return __call('uiToast', [typeof o === 'string' ? { text: o } : __plain(o || {})]); },
+    openLink(url) { return __call('uiOpenLink', [__text(url)]); },
+    copy(text) { return __call('uiCopy', [__text(text)]); },
+  }),
+  /** JSON values by name, kept with the plugin (1 MB a value, 5 MB in all) and removed with it. */
+  storage: Object.freeze({
+    get(key, fallback) { return __call('storageGet', arguments.length > 1 ? [__text(key), __plain(fallback)] : [__text(key)]); },
+    set(key, value) { return value === undefined ? __call('storageDelete', [__text(key)]) : __call('storageSet', [__text(key), __plain(value)]); },
+    delete(key) { return __call('storageDelete', [__text(key)]); },
+    keys() { return __call('storageKeys', []); },
+  }),
+  /** One of the plugin's panels in FilePilot's frame: a count on its button, its title. */
+  panel(id) {
+    const pid = __text(id);
+    return Object.freeze({
+      setBadge(value, tone) { return __call('panelMeta', [pid, { badge: value === undefined || value === null || value === false ? null : __text(value), tone: tone ? __text(tone) : undefined }]); },
+      setTitle(title) { return __call('panelMeta', [pid, { title: title ? __text(title) : null }]); },
+    });
+  },
+  /** Up to 3 items in the status bar: set(id, { text, icon, tone, tip, panel | command }), remove(id). */
+  statusBar: Object.freeze({
+    set(id, o) { return __call('statusSet', [__text(id), __plain(o || {})]); },
+    remove(id) { return __call('statusRemove', [__text(id)]); },
+  }),
+  /**
+   * The app's events: theme-changed, connection-opened, connection-closed, folder-changed, selection-changed.
+   * on(name, fn) → a function that stops listening.
+   */
+  events: Object.freeze({
+    on(name, fn) {
+      const n = __text(name);
+      if (typeof fn !== 'function') throw new Error('events.on(name, fn) needs a function');
+      const first = !__eventFns.has(n);
+      if (first) __eventFns.set(n, []);
+      __eventFns.get(n).push(fn);
+      if (first) __call('eventsOn', [n]).catch((e) => FilePilotAPI.log('error', 'events.on(' + n + '): ' + ((e && e.message) || e)));
+      return () => { const l = __eventFns.get(n) || []; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); };
+    },
+  }),
+  /**
+   * Marks in the file list (needs "files:read"): fn({ connection, path, files: [{ name, isDir, size }] })
+   * → [{ name, badge, tone, tip }] for the files to mark. Called for each folder shown.
+   */
+  registerDecorations(fn) {
+    if (typeof fn !== 'function') throw new Error('registerDecorations(fn) needs a function');
+    __decorate = fn;
+    return __call('decorationsOn', []);
+  },
   /** A web request through FilePilot (needs "network"; internet addresses only). */
   http(url, options) {
     options = options || {};
-    return __call('http', [__text(url), { method: __text(options.method || 'GET'), headers: options.headers || {}, body: options.body === undefined ? undefined : __text(options.body), viaRoute: options.viaRoute === true }]);
+    return __call('http', [__text(url), { method: __text(options.method || 'GET'), headers: options.headers || {}, body: options.body === undefined ? undefined : __text(options.body), viaRoute: options.viaRoute === true, via: options.via ? __text(options.via) : undefined }]);
   },
 });
 self.FilePilotAPI = FilePilotAPI;
@@ -323,6 +553,20 @@ const __banner = (b) => {
 
 async function __handle(method, p) {
   switch (method) {
+    case 'inspect':
+      __inspecting = p.on === true;
+      return {};
+    case 'app_event': {
+      for (const fn of (__eventFns.get(p.name) || []).slice()) {
+        try { await fn(p.data); } catch (e) { FilePilotAPI.log('error', 'events.on(' + p.name + '): ' + ((e && e.message) || e)); }
+      }
+      return {};
+    }
+    case 'decorate': {
+      if (!__decorate) return [];
+      const r = await __decorate(p);
+      return Array.isArray(r) ? __plain(r.slice(0, 1000)) : [];
+    }
     case 'connect': {
       if (__protocol && typeof __protocol.open === 'function') {
         const conn = await __protocol.open(p, __connection(p.session));
@@ -410,9 +654,10 @@ async function __handle(method, p) {
       // A panel shown for a folder (or in a tab with a state) gets them in ctx.
       const ctx = p.invocation ? __context(p.invocation, { folder: p.folder || null, state: p.state === undefined ? null : p.state, connection: p.connection || null, platform: __platform }) : undefined;
       const html = await panel.render(ctx);
-      // An HTML string, or { html, grids } with the spreadsheets of its <fp-grid data-grid="…"> elements.
-      if (html && typeof html === 'object' && typeof html.html === 'string') return { html: html.html, grids: __plain(html.grids || {}), code: __plain(html.code || {}) };
-      if (typeof html !== 'string') throw new Error('render() must return an HTML string, or { html, grids }');
+      // An HTML string, or { html, … } with the data of its parts: grids (<fp-grid data-grid>), code (<fp-code>),
+      // trees, charts, lists, json and logs (<fp-tree data-tree>, <fp-chart data-chart>, …).
+      if (html && typeof html === 'object' && typeof html.html === 'string') return __drawn(html);
+      if (typeof html !== 'string') throw new Error('render() must return an HTML string, or { html, grids, trees, charts, … }');
       return html;
     }
     case 'panel_action': {
@@ -420,7 +665,7 @@ async function __handle(method, p) {
       if (!panel || typeof panel.onAction !== 'function') return { rerender: false };
       const ctx = p.invocation ? __context(p.invocation, { folder: p.folder || null, state: p.state === undefined ? null : p.state, connection: p.connection || null, platform: __platform }) : undefined;
       const r = await panel.onAction(p.action, p.values || {}, ctx);
-      return { rerender: r !== false };
+      return { rerender: r !== false, toast: r && typeof r === 'object' && r.toast ? __plain(r.toast) : undefined };
     }
     case 'folder_view_render': {
       const view = __folderViews.get(p.id);
@@ -433,7 +678,7 @@ async function __handle(method, p) {
       const view = __folderViews.get(p.id);
       if (!view || typeof view.onAction !== 'function') return { rerender: false };
       const r = await view.onAction(p.action, p.values || {}, __context(p.invocation, { folder: p.folder, state: null, platform: __platform }));
-      return { rerender: r !== false };
+      return { rerender: r !== false, toast: r && typeof r === 'object' && r.toast ? __plain(r.toast) : undefined };
     }
     case 'step_run': {
       const step = __steps.get(p.id);
@@ -480,8 +725,10 @@ const READY = `\n;__post({ type: 'ready' });\n`;
 
 /** The worker script for one plugin. Exported for tests. */
 export function buildWorkerSource(code: string, permissions: string[]): string {
+  // The line where the plugin's own code starts: calls point at its lines (the inspector).
+  const codeLine = PRELUDE.split('\n').length + 2;
   return (
-    PRELUDE.replace('__PLUGIN_PERMISSIONS__', JSON.stringify(permissions)).replace('__PLUGIN_PLATFORM__', JSON.stringify(platformName())) +
+    PRELUDE.replace('__PLUGIN_PERMISSIONS__', JSON.stringify(permissions)).replace('__PLUGIN_PLATFORM__', JSON.stringify(platformName())).replace('__PLUGIN_CODE_LINE__', String(codeLine)) +
     // The plugin's own code, in its own function scope.
     `\n;(function (FilePilotAPI, self) {\n${code}\n}).call(undefined, FilePilotAPI, self);\n` +
     READY
@@ -613,7 +860,7 @@ export function startPlugin(
         case 'call': {
           let reply: { ok: boolean; value?: unknown; error?: string };
           try {
-            reply = { ok: true, value: await events.onCall(String(m.method), Array.isArray(m.args) ? m.args : []) };
+            reply = { ok: true, value: await events.onCall(String(m.method), Array.isArray(m.args) ? m.args : [], Array.isArray(m.at) ? m.at.slice(0, 3).map(String) : undefined) };
           } catch (e: any) {
             reply = { ok: false, error: e?.message || String(e) };
           }

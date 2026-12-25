@@ -8,7 +8,7 @@ import { invoke } from '@tauri-apps/api/core';
 import * as api from './tauri-api';
 import { resolveConnection } from './macroSandbox';
 import { registerStep, unregisterSteps, placeText, StopRun, type FieldSpec, type StepGroup, type StepDef } from './workflows/catalog';
-import { commandGrants, readGrant, writeGrant, declaredPermissions, type Grants, type Permission, type PluginCommand, type PluginStep, type PluginStepField, type Side } from './pluginContributions';
+import { commandGrants, readGrant, writeGrant, declaredPermissions, type Grant, type Grants, type Permission, type PluginCommand, type PluginStep, type PluginStepField, type Side } from './pluginContributions';
 import type { PluginRuntime } from './pluginHost';
 import type { Location } from './workflows/types';
 import { useConnectionStore } from '../stores/connectionStore';
@@ -161,6 +161,30 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       await invoke('write_file_binary', { connectionId: grant.connectionId, path, contentBase64: toBase64(data) });
       inv.log(`Saved ${path}`);
       return null;
+    }
+    // A file or folder the person picks: the plugin may use it in this run, like a file it was run on.
+    case 'pickFile':
+    case 'pickFolder': {
+      if (!inv.interactive) throw new Error(`${name} can only ask for a file while someone uses it (a panel or a command), not in a workflow step`);
+      if (!has(pluginId, 'files:read')) throw new Error(`${name} has no permission to read files (it needs "files:read")`);
+      const o = (a[0] && typeof a[0] === 'object' ? a[0] : {}) as { title?: unknown; extensions?: unknown };
+      const extensions = Array.isArray(o.extensions) ? o.extensions.map((x) => String(x).replace(/^\./, '')).filter(Boolean).slice(0, 20) : undefined;
+      const picked = await invoke<string | null>('plugin_pick_path', { kind: method === 'pickFolder' ? 'folder' : 'file', title: o.title ? String(o.title).slice(0, 120) : null, name: null, extensions });
+      if (!picked) return null;
+      inv.grants.places.push({ connectionId: 'local', path: picked, kind: method === 'pickFolder' ? 'folder' : 'file' });
+      return { path: picked, name: picked.split(/[\\/]/).pop() || picked };
+    }
+    case 'saveFile': {
+      if (!inv.interactive) throw new Error(`${name} can only ask where to save while someone uses it (a panel or a command)`);
+      if (!has(pluginId, 'files:write')) throw new Error(`${name} has no permission to save files (it needs "files:write")`);
+      const o = (a[2] && typeof a[2] === 'object' ? a[2] : {}) as { title?: unknown; extensions?: unknown };
+      const extensions = Array.isArray(o.extensions) ? o.extensions.map((x) => String(x).replace(/^\./, '')).filter(Boolean).slice(0, 20) : undefined;
+      const to = await invoke<string | null>('plugin_pick_path', { kind: 'save', title: o.title ? String(o.title).slice(0, 120) : null, name: String(a[0] ?? '').slice(0, 200) || null, extensions });
+      if (!to) return null;
+      const data = a[1] instanceof Uint8Array ? a[1] : new TextEncoder().encode(String(a[1] ?? ''));
+      await invoke('write_file_binary', { connectionId: 'local', path: to, contentBase64: toBase64(data) });
+      inv.log(`Saved ${to}`);
+      return { path: to, name: to.split(/[\\/]/).pop() || to };
     }
     case 'localCopy': {
       if (!has(pluginId, 'files:read')) throw new Error(`${name} has no permission to read files (it needs "files:read")`);
@@ -339,6 +363,39 @@ export async function handleContextCall(pluginId: string, args: unknown[]): Prom
       inv.log(method === 'importDatabase' ? `Ran ${arg}` : 'Copied the database');
       return r;
     }
+    case 'openMongo': {
+      if (!has(pluginId, 'database')) throw new Error(`${name} has no permission to open databases (it needs "database")`);
+      const { openMongo } = await import('./pluginMongo');
+      return openMongo(pluginId, name, a[0]);
+    }
+    case 'mongoStep': {
+      if (!has(pluginId, 'database')) throw new Error(`${name} has no permission to open databases (it needs "database")`);
+      const kind = String(a[0]) as 'backup' | 'export' | 'restore' | 'import' | 'copy';
+      if (!['backup', 'export', 'restore', 'import', 'copy'].includes(kind)) throw new Error('Unknown MongoDB step');
+      const handle = String(a[1] ?? '');
+      const o = (a[2] && typeof a[2] === 'object' ? a[2] : {}) as Record<string, unknown>;
+      if (kind === 'backup' || kind === 'export') {
+        if (!has(pluginId, 'files:write')) throw new Error(`${name} has no permission to save files (it needs "files:write")`);
+        const to = String(o.to ?? '');
+        // Only a file on this computer, in a folder this run was given.
+        const grant = writeGrant(inv.grants, to, 'this');
+        if (!grant || grant.connectionId !== 'local') throw new Error(`${name} may only save into a folder on this computer it was given, not ${to}`);
+        if (!/\.(mongo\.gz|gz|json|jsonl|csv)$/i.test(to)) throw new Error('Save as .mongo.gz, .json, .jsonl or .csv');
+      } else {
+        // Workflow steps only: the workflow is the consent, so nothing is asked.
+        if (!inv.signal) throw new Error(`${name}: mongo${kind[0].toUpperCase()}${kind.slice(1)} works in workflow steps; elsewhere use FilePilotAPI.mongo, which asks first`);
+        if (kind !== 'copy') {
+          if (!has(pluginId, 'files:read')) throw new Error(`${name} has no permission to read files (it needs "files:read")`);
+          const fromFile = String(o.from ?? '');
+          const grant = readGrant(inv.grants, fromFile, 'this');
+          if (!grant || grant.connectionId !== 'local') throw new Error(`${name} may only read a file on this computer it was given, not ${fromFile}`);
+        }
+      }
+      const { stepMongo } = await import('./pluginMongo');
+      const r = await stepMongo(pluginId, kind, handle, o, inv.allowProduction);
+      inv.log(kind === 'backup' || kind === 'export' ? `Saved ${String(o.to ?? '')}` : kind === 'copy' ? 'Copied into the other database' : `Put ${String(o.from ?? '')} in`);
+      return r;
+    }
     case 'openFolder': {
       // A folder of the server this runs for, shown in the file pane (e.g. a container's data).
       if (!has(pluginId, 'ssh')) throw new Error(`${name} has no permission to work on servers (it needs "ssh")`);
@@ -460,13 +517,15 @@ export function runInFolder<T>(
   folder: FolderContext | null,
   run: (invocation: string, info: ReturnType<typeof folderInfo> | null, connection: PanelConnection | null) => Promise<T>,
   server?: string | null,
+  /** More it may read: files dropped on the panel, or picked there. */
+  extra: Grant[] = [],
 ): Promise<T> {
   const conn = folder?.connectionId ?? 'local';
   // A panel that follows a server (no folder): SSH commands there, no files.
   const sshServer = folder?.connectionId ?? server ?? undefined;
   const inv: Invocation = {
     pluginId,
-    grants: { places: folder ? [{ connectionId: conn, path: folder.root, kind: 'folder' }] : [], sshServer },
+    grants: { places: [...(folder ? [{ connectionId: conn, path: folder.root, kind: 'folder' as const }] : []), ...extra.map((g) => ({ connectionId: g.connectionId, path: g.path, kind: g.kind }))], sshServer },
     interactive: true,
     allowProduction: false,
     log: (line) => logTo(pluginId, 'info', line),

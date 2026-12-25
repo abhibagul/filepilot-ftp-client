@@ -134,6 +134,8 @@ export function TextDiffHost() {
   );
 }
 
+const NO_PLACE = { folder: null };
+
 /** A plugin's side panel; one that follows a folder view (manifest panel "folderView") gets the folder. */
 export function SidebarPluginPanel({ pluginId, panelId }: { pluginId: string; panelId: string }) {
   const spec = usePluginStore(
@@ -144,7 +146,8 @@ export function SidebarPluginPanel({ pluginId, panelId }: { pluginId: string; pa
   );
   const folderPlace = usePanelFolder(pluginId, spec.viewId);
   const server = usePanelServer();
-  const place = spec.viewId ? folderPlace : spec.server ? { folder: null, server } : undefined;
+  // Every panel's actions get a ctx (openTab, …); one that follows nothing is given no files.
+  const place = spec.viewId ? folderPlace : spec.server ? { folder: null, server } : NO_PLACE;
   return <PluginPanelView pluginId={pluginId} panelId={panelId} place={place} />;
 }
 

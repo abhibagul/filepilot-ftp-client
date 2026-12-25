@@ -1,8 +1,6 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
 import {
-  BellRing, Box, Braces, Copy, FileArchive, FileText, FolderInput, FolderPlus, GitBranch, Globe, History, Link, Lock, LockOpen, MessageCircleQuestion, MessageSquare, OctagonX, PackageOpen, PencilLine, Puzzle, RefreshCcw, Repeat, ScrollText, Send, ShieldCheck, SquareTerminal, Timer, Trash2, Webhook, Workflow as WorkflowIcon,
-  FolderOpen, Image as ImageIcon,
-  type LucideIcon,
+  Box, Braces, FolderOpen,
 } from 'lucide-react';
 import { Select, type SelectOption } from '../ui/Select';
 import { Switch } from '../layout/settings/PreferencesCards';
@@ -30,10 +28,8 @@ export const GROUP_COLORS: Record<StepGroup, string> = {
   Plugins: 'text-teal-500 bg-teal-500/12',
 };
 
-/** Icons steps may name (catalog.ts, plugins' steps); also used for plugin icons. */
-export const STEP_ICONS: Record<string, LucideIcon> = {
-  BellRing, Box, Braces, Copy, FileArchive, FileText, FolderInput, FolderPlus, GitBranch, Globe, History, Link, Lock, LockOpen, MessageCircleQuestion, MessageSquare, OctagonX, PackageOpen, PencilLine, Puzzle, RefreshCcw, Repeat, ScrollText, Send, ShieldCheck, SquareTerminal, Timer, Trash2, Webhook, Workflow: WorkflowIcon, Image: ImageIcon,
-};
+export { STEP_ICONS } from './stepIcons';
+import { STEP_ICONS } from './stepIcons';
 
 /** The plugin of a step kind ("plugin:<id>/<step>"), or null for FilePilot's own steps. */
 const pluginOfKind = (kind?: string) => (kind && kind.startsWith('plugin:') ? kind.slice(7).split('/')[0] : null);

@@ -19,6 +19,97 @@ export function placeTip(target: DOMRect, tip: { width: number; height: number }
   return { top: Math.round(Math.max(MARGIN, top)), left: Math.round(left), below: under };
 }
 
+/** A card tooltip's parts besides data-tip: data-tip-title, -sub, -tone, -tags, and -part (a part the plugin drew). */
+export interface TipCard {
+  title?: string | null;
+  sub?: string | null;
+  tone?: string | null;
+  tags?: string | null;
+  part?: Element | null;
+}
+
+/** What a copy shown in a tooltip loses: what would make it a second copy (ids), hidden, or something to click. */
+const PART_DROP = ['id', 'hidden', 'name', 'tabindex', 'data-action', 'data-tip', 'data-tip-part', 'contenteditable', 'autofocus'];
+
+/** A copy of a panel's part for a tooltip: drawn like it, nothing in it to click or focus. */
+function partCopy(part: Element) {
+  const copy = part.cloneNode(true) as Element;
+  for (const el of [copy, ...Array.from(copy.querySelectorAll('*'))]) for (const a of PART_DROP) el.removeAttribute(a);
+  for (const el of Array.from(copy.querySelectorAll('button, input, select, textarea, a, fp-grid, fp-code'))) el.setAttribute('inert', '');
+  return copy;
+}
+
+const TONES: Record<string, string> = { ok: 'var(--fp-ok)', warn: 'var(--fp-warn)', error: 'var(--fp-error)', info: 'var(--fp-info)', brand: 'var(--fp-brand)' };
+
+/**
+ * A tooltip's content, as text only (never HTML). One line and nothing else: as it is. Else a card: a title
+ * (data-tip-title) with a line under it (data-tip-sub), its colour (data-tip-tone: ok, warn, error, info, brand
+ * or #rrggbb), tags (data-tip-tags, "a, b"), then data-tip's lines: "Label\tvalue" a row, any other line a note.
+ * With a part (data-tip-part="id": a hidden element of the panel, already cleaned like the rest of it) the card
+ * shows a copy of that part in place of data-tip's lines, which stay what older apps and screen readers get.
+ */
+export function fillTip(el: HTMLElement, card: TipCard | string | null, text: string) {
+  const c: TipCard = typeof card === 'string' || card === null ? { title: card } : card;
+  el.textContent = '';
+  el.style.removeProperty('--tip-tone');
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const plain = !c.part && !c.title && !c.sub && !c.tags && lines.length <= 1 && !text.includes('\t');
+  el.toggleAttribute('data-card', !plain);
+  if (plain) {
+    el.textContent = text;
+    return;
+  }
+  const tone = String(c.tone || '').trim().toLowerCase();
+  const color = TONES[tone] || (/^#[0-9a-f]{3,8}$/.test(tone) ? tone : '');
+  if (color) el.style.setProperty('--tip-tone', color);
+  const part = (cls: string, words?: string | null) => {
+    const d = document.createElement('div');
+    d.className = cls;
+    if (words !== undefined && words !== null) d.textContent = words;
+    return d;
+  };
+  if (c.title || c.sub) {
+    const head = part('fp-tip-head');
+    head.append(part('fp-tip-dot'));
+    const words = part('fp-tip-words');
+    if (c.title) words.append(part('fp-tip-title', c.title));
+    if (c.sub) words.append(part('fp-tip-sub', c.sub));
+    head.append(words);
+    el.append(head);
+  }
+  const tags = String(c.tags || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  if (tags.length) {
+    const row = part('fp-tip-tags');
+    for (const t of tags) {
+      const tag = document.createElement('span');
+      tag.textContent = t;
+      row.append(tag);
+    }
+    el.append(row);
+  }
+  if (c.part) {
+    const box = part('fp-tip-part');
+    box.append(partCopy(c.part));
+    el.append(box);
+    return;
+  }
+  const rows = lines.filter((l) => l.includes('\t'));
+  if (rows.length) {
+    const grid = part('fp-tip-rows');
+    for (const line of rows) {
+      const at = line.indexOf('\t');
+      grid.append(part('fp-tip-k', line.slice(0, at).trim()), part('fp-tip-v', line.slice(at + 1).trim()));
+    }
+    el.append(grid);
+  }
+  const notes = lines.filter((l) => !l.includes('\t'));
+  if (notes.length) el.append(part('fp-tip-note', notes.join(' ')));
+}
+
 /** Tooltips for everything in `root` with data-tip, now and after each redraw. Returns a stop function. */
 export function attachTips(root: ShadowRoot): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -45,7 +136,9 @@ export function attachTips(root: ShadowRoot): () => void {
     const text = target.getAttribute('data-tip');
     if (!text || !target.isConnected) return hide();
     const el = box();
-    el.textContent = text;
+    const partId = (target.getAttribute('data-tip-part') || '').replace(/^#/, '');
+    const part = partId ? root.getElementById(partId) : null;
+    fillTip(el, { title: target.getAttribute('data-tip-title'), sub: target.getAttribute('data-tip-sub'), tone: target.getAttribute('data-tip-tone'), tags: target.getAttribute('data-tip-tags'), part }, text);
     el.setAttribute('data-show', '');
     el.style.left = '0px';
     el.style.top = '0px';

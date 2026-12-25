@@ -239,8 +239,48 @@ export interface PluginRun {
   stopped: boolean;
 }
 
+/** A quick pick (FilePilotAPI.ui.pick): one of a list, found by typing. */
+export interface PickItem {
+  id: string;
+  title: string;
+  sub?: string;
+  icon?: string;
+}
+export interface PickRequest {
+  pluginId: string;
+  pluginName: string;
+  placeholder: string;
+  items: PickItem[];
+  resolve: (id: string | null) => void;
+}
+
+/** A plugin's list for a quick pick, cleaned: at most 2,000 items, words as text. */
+export function cleanPick(raw: unknown): { placeholder: string; items: PickItem[] } {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const str = (v: unknown, max: number) => (v === undefined || v === null ? '' : String(v).slice(0, max));
+  const items = (Array.isArray(o.items) ? o.items : [])
+    .slice(0, 2000)
+    .map((x, i) => {
+      const it = (x && typeof x === 'object' ? x : { title: x }) as Record<string, unknown>;
+      return { id: str(it.id ?? it.title ?? i, 300), title: str(it.title ?? it.label ?? it.id, 200), sub: it.sub ? str(it.sub, 200) : undefined, icon: it.icon ? str(it.icon, 40) : undefined };
+    })
+    .filter((x) => x.title);
+  return { placeholder: str(o.placeholder, 120) || 'Type to find', items };
+}
+
+/** Choose one of a list; null when the person closes it. One at a time. */
+export async function pickOne(pluginId: string, pluginName: string, raw: unknown): Promise<string | null> {
+  if (usePluginUi.getState().pick || usePluginUi.getState().ask) throw new Error('Another question is open');
+  const { placeholder, items } = cleanPick(raw);
+  if (!items.length) return null;
+  const id = await new Promise<string | null>((resolve) => usePluginUi.setState({ pick: { pluginId, pluginName, placeholder, items, resolve } }));
+  usePluginUi.setState({ pick: null });
+  return id;
+}
+
 interface PluginUiState {
   ask: { pluginId: string; pluginName: string; form: AskForm; values: AskValues; resolve: (v: AskValues | null) => void } | null;
+  pick: PickRequest | null;
   runs: PluginRun[];
   result: (PluginOutcome & { pluginId: string; pluginName: string; heading: string }) | null;
   stopRun: (id: string) => void;
@@ -249,6 +289,7 @@ interface PluginUiState {
 
 export const usePluginUi = create<PluginUiState>((set, get) => ({
   ask: null,
+  pick: null,
   runs: [],
   result: null,
   stopRun: (id) => set({ runs: get().runs.map((r) => (r.id === id ? { ...r, stopped: true, text: 'Stopping…' } : r)) }),
@@ -260,7 +301,7 @@ const rememberKey = (pluginId: string, name: string) => `plugin:${pluginId}:ask:
 /** Ask the person; resolves with the values, or null when they cancel. One question at a time. */
 export async function askPerson(pluginId: string, pluginName: string, rawForm: unknown): Promise<AskValues | null> {
   const form = cleanAskForm(rawForm);
-  if (usePluginUi.getState().ask) throw new Error('Another question is open');
+  if (usePluginUi.getState().ask || usePluginUi.getState().pick) throw new Error('Another question is open');
   let remembered: AskValues | null = null;
   if (form.remember) {
     try {

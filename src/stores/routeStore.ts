@@ -17,6 +17,8 @@ export interface RouteView {
   port: number;
   all: boolean;
   profiles: string[];
+  /** With `all`: saved connections that go directly all the same. */
+  except?: string[];
 }
 
 interface RouteState {
@@ -34,7 +36,8 @@ export const useRouteStore = create<RouteState>((set) => ({
 
 /** The route a connection goes through when it connects now (a saved one by its id), if any. */
 export function routeFor(profileId: string | null | undefined, routes = useRouteStore.getState().routes): RouteView | null {
-  return routes.find((r) => r.all || (!!profileId && r.profiles.includes(profileId))) ?? null;
+  const named = (list: string[] | undefined) => !!profileId && !!list && list.includes(profileId);
+  return routes.find((r) => (r.all && !named(r.except)) || named(r.profiles)) ?? null;
 }
 
 /**
@@ -63,8 +66,10 @@ export async function reconnectRouted(owner?: string, force = false): Promise<{ 
         activeConnection: s.activeConnection?.connection_id === id ? { ...s.activeConnection, ...info } : s.activeConnection,
       }));
       reconnected++;
+      cs.noteOutcome(session.profileId, null);
     } catch (e) {
       failed.push(`${name}: ${e instanceof Error ? e.message : String(e)}`);
+      cs.noteOutcome(session.profileId, e);
     }
   }
   return { reconnected, failed };

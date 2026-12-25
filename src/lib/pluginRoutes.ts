@@ -6,7 +6,7 @@
 import * as api from './tauri-api';
 import { launchArgs, programConsent } from './pluginPrograms';
 import { useConnectionStore } from '../stores/connectionStore';
-import { reconnectRouted, useRouteStore } from '../stores/routeStore';
+import { reconnectRouted, routeFor, useRouteStore } from '../stores/routeStore';
 
 const NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;
 
@@ -37,7 +37,10 @@ export async function handleRouteCall(pluginId: string, pluginName: string, perm
       if (typeof o.cwd === 'string' && o.cwd) {
         const own = await api.pluginDataFolder(pluginId);
         const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-        if (!norm(o.cwd).startsWith(norm(own))) throw new Error(`${pluginName} may only start programs in its own folder (dataFolder())`);
+        // Its own folder, or the program's: Tor finds its helpers (bridges) by paths relative to that,
+        // as Tor Browser starts it, since Tor cannot read a helper's path that holds a space.
+        const programDir = norm(program.path).replace(/\/[^/]*$/, '');
+        if (!norm(o.cwd).startsWith(norm(own)) && norm(o.cwd) !== programDir) throw new Error(`${pluginName} may only start programs in its own folder (dataFolder()) or the program’s own folder`);
         cwd = o.cwd;
       }
       await programConsent(pluginId, pluginName, program, shown, true);
@@ -58,6 +61,7 @@ export async function handleRouteCall(pluginId: string, pluginName: string, perm
       } else {
         const o = (typeof r === 'object' ? r : {}) as Record<string, unknown>;
         const profiles = Array.isArray(o.connections) ? o.connections.map(String) : [];
+        const except = Array.isArray(o.except) ? o.except.map(String) : [];
         const known = new Set(useConnectionStore.getState().profiles.map((p) => p.id));
         await api.setPluginRoute(pluginId, {
           label: String(o.label ?? pluginName).slice(0, 40) || pluginName,
@@ -69,20 +73,43 @@ export async function handleRouteCall(pluginId: string, pluginName: string, perm
           all: o.all === true,
           // Only saved connections that exist.
           profiles: profiles.filter((id) => known.has(id)),
+          // With all: those that go directly all the same (a server that refuses the route).
+          except: o.all === true ? except.filter((id) => known.has(id)) : [],
         });
       }
       await useRouteStore.getState().load();
       return null;
     }
-    case 'connections':
+    case 'connections': {
       need(perms, 'proxy', pluginName, 'route your connections');
+      const cs = useConnectionStore.getState();
+      const open = new Set(Object.values(cs.sessions).map((x) => x.profileId).filter(Boolean));
       // Names only: never the addresses, users or passwords.
-      return useConnectionStore.getState().profiles.map((p) => ({
+      return cs.profiles.map((p) => ({
         id: p.id,
         name: p.name,
         protocol: String(p.protocol).toLowerCase(),
         routable: !['local', 'custom'].includes(String(p.protocol).toLowerCase()) && !String(p.protocol).includes('://'),
+        open: open.has(p.id),
+        failure: routedFailure(pluginId, p),
       }));
+    }
+    case 'tryConnection': {
+      need(perms, 'proxy', pluginName, 'route your connections');
+      const p = useConnectionStore.getState().profiles.find((x) => x.id === String(args[0] ?? ''));
+      if (!p) throw new Error('No saved connection with that id');
+      const route = routeFor(p.id);
+      if (!route || route.owner !== pluginId) throw new Error(`${p.name} does not go through ${pluginName}’s route`);
+      // Opened through the route and closed at once, as a connection test does (nothing is kept open).
+      try {
+        await api.testConnection({ protocol: p.protocol, host: p.host, port: p.port, username: p.username, password: p.credential_id || undefined, options: p.options, profile_id: p.id });
+        useConnectionStore.getState().noteOutcome(p.id, null);
+        return { ok: true };
+      } catch (e) {
+        useConnectionStore.getState().noteOutcome(p.id, e);
+        return { ok: false, error: routedFailure(pluginId, p) ?? hideAddress(p, e instanceof Error ? e.message : String(e)) };
+      }
+    }
     case 'reconnect': {
       need(perms, 'proxy', pluginName, 'route your connections');
       const o = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as { renew?: unknown };
@@ -97,6 +124,24 @@ export async function handleRouteCall(pluginId: string, pluginName: string, perm
     default:
       throw new Error(`Unknown call ${method}`);
   }
+}
+
+/** A saved connection's address, user and port left out of a text a plugin is given (its name instead). */
+function hideAddress(p: { name: string; host: string; username?: string | null }, text: string): string {
+  let out = text;
+  for (const word of [p.host, p.username].filter((x): x is string => !!x && x.length > 2)) out = out.split(word).join(p.name);
+  return out;
+}
+
+/**
+ * Why a saved connection last failed through this plugin's route, or null: only a failure through
+ * the route (its error starts "Through <label>"), of a connection the route carries now.
+ */
+function routedFailure(pluginId: string, p: { id: string; name: string; host: string; username?: string | null }): string | null {
+  const route = routeFor(p.id);
+  const text = useConnectionStore.getState().lastFailures[p.id];
+  if (!route || route.owner !== pluginId || !text || !text.startsWith(`Through ${route.label}`)) return null;
+  return hideAddress(p, text);
 }
 
 /** A plugin is turned off or removed: its route ends, its background programs stop. */

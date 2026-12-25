@@ -39,6 +39,15 @@ interface PluginContext {
    */
   localCopy(path: string, options?: PaneOption): Promise<string>;
   /**
+   * The person picks a file on this computer (needs "files:read"; a panel or a command, FilePilot 0.9.1); the
+   * plugin may read it in this run, as a file it was run on. null when they cancel.
+   */
+  pickFile(options?: { title?: string; extensions?: string[] }): Promise<{ path: string; name: string } | null>;
+  /** The person picks a folder on this computer; the plugin may list and read it in this run. */
+  pickFolder(options?: { title?: string }): Promise<{ path: string; name: string } | null>;
+  /** The person picks where to save (needs "files:write"); the data is written there. null when they cancel. */
+  saveFile(name: string, data: string | Uint8Array, options?: { title?: string; extensions?: string[] }): Promise<{ path: string; name: string } | null>;
+  /**
    * The first of these that is on this computer (needs "programs"): names
    * are looked for on PATH ("putty", "code"), paths may use %VAR%, $VAR and
    * ~ ("%ProgramFiles%\\PuTTY\\putty.exe", "/Applications/iTerm.app").
@@ -121,6 +130,18 @@ interface PluginContext {
   importDatabase(handle: string, options: { from: string; keepGoing?: boolean; backupName?: string }): Promise<{ statements: number; failed: number; errors: Array<{ line: number; message: string; statement: string }>; backup: DatabaseSnapshot }>;
   /** Workflow steps only: copy a database (or some tables) into another of the same kind, `to` backed up first, as importDatabase. */
   copyDatabase(from: string, to: string, options?: { tables?: string[]; data?: boolean; backupName?: string }): Promise<{ statements: number; failed: number; backup: DatabaseSnapshot }>;
+  /** Open MongoDB (needs "database"), as FilePilotAPI.mongo.open. FilePilot 0.9.1. */
+  openMongo?(spec: MongoSpec): Promise<MongoInfo>;
+  /** Back a MongoDB database (or { collections }) up into a .mongo.gz file in a folder on this computer you were given (needs "files:write"). */
+  mongoBackup?(handle: string, options: { db: string; collections?: string[]; to: string }): Promise<MongoBackupSummary & { path: string }>;
+  /** Documents into a .json, .jsonl or .csv file in a folder on this computer you were given (needs "files:write"). */
+  mongoExport?(handle: string, options: { db: string; collection: string; to: string; format?: 'json' | 'jsonl' | 'csv'; filter?: object; sort?: object; projection?: object; pipeline?: object[] }): Promise<{ path: string; documents: number }>;
+  /** Workflow steps: a .mongo.gz backup you were given back into db (its collections replaced); backed up first. */
+  mongoRestore?(handle: string, options: { db: string; from: string; backupName?: string }): Promise<MongoBackupSummary & { backup: DatabaseSnapshot }>;
+  /** Workflow steps: a JSON, JSON lines or CSV file you were given into a collection; backed up first. */
+  mongoImport?(handle: string, options: { db: string; collection: string; from: string; mode?: 'insert' | 'upsert'; dropFirst?: boolean; backupName?: string }): Promise<{ documents: number; failed: number; errors: Array<{ line: number; message: string }>; backup: DatabaseSnapshot }>;
+  /** Workflow steps: copy collections into another connection you opened ({ to: its handle }); backed up first. */
+  mongoCopy?(handle: string, options: { db: string; to: string; toDb?: string; collections?: string[]; backupName?: string }): Promise<MongoBackupSummary & { backup: DatabaseSnapshot }>;
   /**
    * Say how far it got: a card with a bar and Stop for commands, a line in
    * the run log for steps. Resolves to false once the person pressed Stop:
@@ -172,6 +193,12 @@ interface RouteSpec {
   all?: boolean;
   /** Saved connections by id (FilePilotAPI.connections()). */
   connections?: string[];
+  /**
+   * With `all`: saved connections that go directly all the same (e.g. a
+   * server that refuses Tor); every other connection, new ones too, still
+   * goes through the route (FilePilot 0.9.1).
+   */
+  except?: string[];
 }
 
 /** What a plugin with "programs" learns of the connection a command runs on (never its password or key). */
@@ -369,7 +396,19 @@ interface PanelOptions {
    * onAction; data-confirm="Clear everything?" asks first; a text box with
    * data-submit="run" runs that action on Enter (Ctrl+Enter in a text area).
    * <div class="fp-fill"> as the first element fills the tab edge to edge.
-   * Return { html, grids } for spreadsheets: see PanelGrid.
+   * Return { html, grids, trees, charts, lists, json, logs } for the kit's parts that draw data: see PanelDrawing.
+   * Parts drawn from their own HTML (FilePilot 0.9.1): <fp-dialog>, <fp-menu> (data-menu, data-context-menu),
+   * <fp-popover>, <fp-segmented>, <fp-chips>, <fp-pager>, <fp-steps>, <fp-skeleton>, <fp-meter>, <fp-spark>,
+   * <fp-markdown>, <fp-drop>, fields that check themselves (data-required, data-min…), .fp-timeline, dl.fp-props.
+   * Their options: <fp-dialog data-size="sm|md|lg|full" data-placement="right" (a drawer) data-no-dismiss>,
+   * data-align="end" on a data-menu / data-popover button, <fp-json data-tools> (expand, collapse, copy),
+   * <fp-log data-tools> (find, a level filter, wrap, follow), <fp-segmented> options "value:Label:Icon".
+   *
+   * Your own look: set the kit's tokens in a <style> of your HTML, `:host { --fp-accent: #7c3aed;
+   * --fp-radius: 4px; }`: --fp-accent, --fp-radius (-md, -lg), --fp-font, --fp-font-mono, --fp-font-size,
+   * --fp-control-h (-sm), --fp-row-h, --fp-pad, --fp-gap, --fp-shadow, --fp-chart-1 … -6. class="fp-compact" or
+   * "fp-comfortable" on the first element sets the density of the whole panel, on any other just that part.
+   * Plugins → ⋯ → Plugin kit shows each with its code, and its Theme page writes the style for you.
    */
   render(ctx?: FolderContext): Promise<string | PanelDrawing> | string | PanelDrawing;
   /**
@@ -378,8 +417,113 @@ interface PanelOptions {
    * for a panel that follows a folder view (manifest panel "folderView"),
    * or one opened in a tab with ctx.openTab.
    */
-  onAction?(action: string, values: Record<string, string | boolean>, ctx?: FolderContext): unknown;
+  onAction?(action: string, values: PanelValues, ctx?: FolderContext): unknown | false | { toast?: ToastOptions } | Promise<unknown>;
 }
+
+/**
+ * What onAction gets: the panel's inputs by name (text, or true/false for a checkbox), and the kit's parts:
+ * a tree's ticked ids (an array), chips (an array), a segmented control's choice, a long list's chosen row;
+ * `context` from a right-click menu; `files` from an <fp-drop>.
+ */
+type PanelValues = Record<string, any> & {
+  context?: string;
+  files?: Array<{ name: string; size: number; path: string; connection: string | null }>;
+};
+
+/** A toast: onAction may return { toast }, and FilePilotAPI.ui.toast shows one anywhere. */
+interface ToastOptions {
+  title?: string;
+  text?: string;
+  tone?: 'ok' | 'info' | 'warn' | 'error';
+  /** Buttons; ui.toast resolves with the one chosen (or null). */
+  actions?: Array<{ id: string; label: string }>;
+  /** How long it stays (0: until closed). */
+  seconds?: number;
+}
+
+/** A node of <fp-tree data-tree="id"> (render()'s trees[id]). */
+interface TreeNode {
+  id: string;
+  label: string;
+  /** An icon name (the guide lists them). */
+  icon?: string;
+  count?: string | number;
+  sub?: string;
+  tone?: 'ok' | 'warn' | 'error' | 'info' | 'brand' | 'muted';
+  /** Its children, or 'later': opening it runs the action tree-open:<id> (values.tree), and the next render gives them. */
+  children?: TreeNode[] | 'later';
+  checked?: boolean;
+  /** A small label after it, in its tone's colour (FilePilot 0.9.1). */
+  badge?: string;
+  /** The badge filled with a colour of your own, "#rrggbb" (its text stays readable). */
+  badgeColor?: string;
+  /** Its own buttons (instead of the tree's actions); a click runs <id>:<node id>. */
+  actions?: RowAction[];
+}
+
+/** A button on each row of a tree or long list, shown on hover and on the chosen row: a click runs <id>:<row id>. */
+interface RowAction {
+  id: string;
+  /** An icon name (the guide lists them); without one the label shows. */
+  icon?: string;
+  label: string;
+}
+
+/**
+ * render()'s trees[id]: the nodes, or { nodes, actions } for buttons on every node. The element's attributes:
+ * data-action, data-checkboxes, data-find, data-open, data-lines (guide lines), data-indent="20",
+ * data-row-menu="<fp-menu id>" (a right-click on a node; values.context = its id), data-folders="toggle" (a click
+ * on a node with children opens or closes it), selected="<node id>" (a new one given is chosen again).
+ */
+type TreeSpec = TreeNode[] | { nodes: TreeNode[]; actions?: RowAction[] };
+
+type Tone = 'ok' | 'warn' | 'error' | 'info' | 'brand' | 'muted';
+
+/** A chart of <fp-chart data-chart="id"> (render()'s charts[id]); FilePilot draws axes, legend and a hover card. */
+type ChartSpec =
+  | {
+      type: 'line' | 'area' | 'bar' | 'stacked';
+      x: Array<string | number>;
+      /** Each in its tone's colour, its own color ("#rrggbb"), or else the palette --fp-chart-1 … -6. */
+      series: Array<{ name: string; values: Array<number | null>; tone?: Tone; color?: string }>;
+      unit?: string;
+      max?: number;
+      /** A span to mark, by index: [from, to]. */
+      mark?: [number, number];
+      /** Lines across: a limit, a target (FilePilot 0.9.1; up to 6). */
+      lines?: Array<{ value: number; label?: string; tone?: Tone }>;
+      /** Curves through the points (line and area). */
+      smooth?: boolean;
+      /** false: no legend. */
+      legend?: boolean;
+      /** false: no grid lines. */
+      grid?: boolean;
+    }
+  | { type: 'donut'; value?: number; max?: number; label?: string; sub?: string; tone?: string; parts?: Array<{ name: string; value: number; tone?: string; color?: string }>; unit?: string }
+  | { type: 'meter'; value?: number; max?: number; label?: string; tone?: string; parts?: Array<{ name: string; value: number; tone?: string; color?: string }>; unit?: string }
+  | { type: 'spark'; series: Array<{ name?: string; values: Array<number | null>; tone?: string }> };
+
+/**
+ * A long list of <fp-list data-list="id"> (render()'s lists[id]): only what shows is drawn. The element's
+ * attributes: data-action (choosing a row runs <action>:<row id>), data-more, data-multiple (Ctrl, Shift and
+ * Ctrl+A choose several; values[<list id>] is then an array), data-sort="sort" (the plugin sorts:
+ * sort:<key>:<asc|desc>), data-row-menu="<fp-menu id>", data-row-height.
+ */
+interface ListSpec {
+  /** cells: a value for each column's key, when the list has columns; badgeColor: "#rrggbb", the badge filled with it. */
+  rows: Array<string | { id: string; label: string; sub?: string; icon?: string; tone?: string; badge?: string; badgeColor?: string; right?: string; cells?: Record<string, string | number> }>;
+  /** More than the rows given: near the end, the element's data-more action runs (values.list, values.from). */
+  total?: number;
+  /** The chosen row's id (with data-multiple it starts chosen). */
+  selected?: string;
+  /** A table with headers (FilePilot 0.9.1): a click on a header sorts the rows given (sort: false, not that one). width: 80, "80px", "20%" or "2fr". */
+  columns?: Array<{ key: string; title?: string; width?: number | string; align?: 'right' | 'center'; sort?: boolean }>;
+  /** Buttons on each row. */
+  actions?: RowAction[];
+}
+
+/** Lines of <fp-log data-log="id"> (render()'s logs[id]). */
+type LogSpec = Array<string | { text: string; level?: 'error' | 'warn' | 'info' | 'debug'; time?: string }> | { lines: LogSpec; follow?: boolean };
 
 /**
  * What a folder view, a panel following one, or a tab opened with
@@ -416,6 +560,16 @@ interface PanelDrawing {
    * values[`${name}_selection`]; Ctrl+Enter runs the element's data-submit.
    */
   code?: Record<string, { language?: string; completions?: string[] }>;
+  /** <fp-tree data-tree="id">: its nodes, or { nodes, actions } (FilePilot 0.9.1). */
+  trees?: Record<string, TreeSpec>;
+  /** <fp-chart data-chart="id"> */
+  charts?: Record<string, ChartSpec>;
+  /** <fp-list data-list="id"> */
+  lists?: Record<string, ListSpec>;
+  /** <fp-json data-json="id" data-ejson data-open="1">: any value, folded open to a depth. */
+  json?: Record<string, unknown>;
+  /** <fp-log data-log="id" data-tools> */
+  logs?: Record<string, LogSpec>;
 }
 
 /**
@@ -546,6 +700,123 @@ interface DatabaseSnapshot {
   /** Seconds since 1970. */
   made: number;
   label: string;
+}
+
+/** What to open (FilePilotAPI.mongo.open): a connection string, or a host. */
+interface MongoSpec {
+  /** mongodb:// or mongodb+srv:// (Atlas). A password in it is better kept as a secret of yours (secret). */
+  uri?: string;
+  host?: string;
+  /** Default 27017. */
+  port?: number;
+  user?: string;
+  password?: string;
+  /** Instead of password: the name of a secret of yours (saveSecret), read by FilePilot, not by you. */
+  secret?: string;
+  /** The database the user is defined in (default admin). */
+  authSource?: string;
+  /** "on", "off" or "insecure" (no certificate check); the address decides when not given (mongodb+srv: on). */
+  tls?: 'on' | 'off' | 'insecure';
+  /** A saved SSH connection's id (servers()) to reach it through: a direct connection to the server it sees. */
+  via?: string;
+  /** No writes, no commands that change anything, checked by FilePilot. */
+  readOnly?: boolean;
+  /** Treat it as production (more careful); a connection through a production SSH server always is. */
+  production?: boolean;
+}
+
+interface MongoInfo {
+  handle: string;
+  /** "MongoDB 8.0.4" */
+  server: string;
+  version: string;
+  topology: 'standalone' | 'replica set' | 'replica set member' | 'sharded cluster';
+  /** The database the address names. */
+  database: string | null;
+  atlas: boolean;
+  tunnel: boolean;
+  readOnly: boolean;
+  production: boolean;
+  /** "cluster0.x1y2z.mongodb.net", "MongoDB on prod-web". */
+  name: string;
+}
+
+interface MongoBackupSummary {
+  collections: number;
+  views: number;
+  documents: number;
+  indexes: number;
+  notes: string[];
+}
+
+/** A document as extended JSON: canonical when FilePilot gives it ({ $oid }, { $date: { $numberLong } }, { $numberInt }…). */
+type MongoDocument = Record<string, unknown>;
+
+/** MongoDB (needs "database"). FilePilot 0.9.1. */
+interface MongoAPI {
+  servers(): Promise<Array<{ id: string; name: string; production: boolean }>>;
+  findConfigs(server: string): Promise<Array<{ path: string; text: string }>>;
+  open(spec: MongoSpec): Promise<MongoInfo>;
+  databases(handle: string): Promise<Array<{ name: string; sizeOnDisk: number | null; empty: boolean }>>;
+  /** listCollections' entries, as extended JSON. */
+  collections(handle: string, db: string): Promise<Array<{ name: string; type: 'collection' | 'view' | 'timeseries'; options: MongoDocument; info?: MongoDocument }>>;
+  find(handle: string, db: string, collection: string, filter?: MongoDocument, options?: { sort?: MongoDocument; projection?: MongoDocument; skip?: number; limit?: number; maxTimeMS?: number; hint?: string | MongoDocument }): Promise<MongoDocument[]>;
+  count(handle: string, db: string, collection: string, filter?: MongoDocument, options?: { estimate?: boolean; maxTimeMS?: number }): Promise<number>;
+  aggregate(handle: string, db: string, collection: string | null, pipeline: MongoDocument[], options?: { limit?: number; maxTimeMS?: number }): Promise<MongoDocument[]>;
+  insertOne(handle: string, db: string, collection: string, document: MongoDocument): Promise<{ insertedId: unknown }>;
+  insertMany(handle: string, db: string, collection: string, documents: MongoDocument[]): Promise<{ insertedCount: number }>;
+  updateOne(handle: string, db: string, collection: string, filter: MongoDocument, update: MongoDocument | MongoDocument[], options?: { upsert?: boolean }): Promise<{ matched: number; modified: number; upsertedId: unknown }>;
+  updateMany(handle: string, db: string, collection: string, filter: MongoDocument, update: MongoDocument | MongoDocument[], options?: { upsert?: boolean }): Promise<{ matched: number; modified: number; upsertedId: unknown }>;
+  replaceOne(handle: string, db: string, collection: string, filter: MongoDocument, replacement: MongoDocument, options?: { upsert?: boolean }): Promise<{ matched: number; modified: number; upsertedId: unknown }>;
+  deleteOne(handle: string, db: string, collection: string, filter: MongoDocument): Promise<{ deleted: number }>;
+  deleteMany(handle: string, db: string, collection: string, filter: MongoDocument): Promise<{ deleted: number }>;
+  /** A database command; on a read-only connection only reading ones. Never shutdown and the like. */
+  command(handle: string, db: string, command: MongoDocument): Promise<MongoDocument>;
+  cancel(handle: string): Promise<boolean>;
+  close(handle: string): Promise<void>;
+  export(handle: string, db: string, collection: string, options?: { format?: 'json' | 'jsonl' | 'csv'; filter?: MongoDocument; sort?: MongoDocument; projection?: MongoDocument; pipeline?: MongoDocument[]; fields?: string[]; name?: string }): Promise<{ path: string; documents: number } | null>;
+  import(handle: string, db: string, collection: string, options?: { format?: 'json' | 'jsonl' | 'csv'; mode?: 'insert' | 'upsert'; dropFirst?: boolean }): Promise<{ path: string; documents: number; failed: number; errors: Array<{ line: number; message: string }> } | null>;
+  backup(handle: string, db: string, options?: { collections?: string[]; name?: string }): Promise<(MongoBackupSummary & { path: string }) | null>;
+  restore(handle: string, db: string): Promise<(MongoBackupSummary & { path: string }) | null>;
+  copy(from: string, to: string, options: { fromDb: string; toDb?: string; collections?: string[] }): Promise<MongoBackupSummary | null>;
+  snapshot(handle: string, options: { name?: string; db: string; label?: string; collections?: string[]; filter?: MongoDocument }): Promise<DatabaseSnapshot>;
+  snapshots(name: string): Promise<DatabaseSnapshot[]>;
+  restoreSnapshot(handle: string, options: { name: string; db: string; file: string }): Promise<MongoBackupSummary | null>;
+}
+
+/** Network connections (FilePilotAPI.net, needs "sockets"). FilePilot 0.9.1. */
+interface NetAPI {
+  /** The saved SSH servers a connection can go through (`via`): ids and names only. */
+  servers(): Promise<Array<{ id: string; name: string; production: boolean }>>;
+  /**
+   * Connect to a service: an internet address at once; one on this computer or the local network once the person
+   * allowed it (asked once per address and port); via: a saved SSH server's id for a service only it reaches.
+   * FilePilot does TLS (tls: true) with the system's certificates; insecureTls for a self-signed one.
+   */
+  connect(spec: { host: string; port: number; tls?: boolean; insecureTls?: boolean; serverName?: string; via?: string }): Promise<NetSocket>;
+}
+
+interface NetSocket {
+  readonly id: string;
+  /** "redis.example.com:6380 (203.0.113.7)", or "127.0.0.1:6379 through the SSH server". */
+  readonly remote: string;
+  readonly tls: boolean;
+  readonly tunnel: boolean;
+  /** Through a server marked as production. */
+  readonly production: boolean;
+  /** The other side closed, and everything it sent was read. */
+  readonly closed: boolean;
+  /** Send text (as UTF-8) or bytes. */
+  write(data: string | Uint8Array | ArrayBuffer | number[]): Promise<number>;
+  /** What has come, waiting up to timeout ms (default 30 000) for something: empty when nothing came, null once closed. */
+  read(options?: { max?: number; timeout?: number }): Promise<Uint8Array | null>;
+  /** Exactly n bytes. */
+  readExact(n: number, options?: { timeout?: number }): Promise<Uint8Array>;
+  /** Up to and with the delimiter. */
+  readUntil(delimiter: string | Uint8Array, options?: { timeout?: number; max?: number }): Promise<Uint8Array>;
+  /** One line as text, without its line end. */
+  readLine(options?: { timeout?: number }): Promise<string>;
+  close(): Promise<void>;
 }
 
 interface DatabaseAPI {
@@ -774,7 +1045,59 @@ declare const FilePilotAPI: {
    * viaRoute: through your route (needs "proxy"), e.g. to ask which address
    * servers see through Tor; it fails while the route is off.
    */
-  http(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string; viaRoute?: boolean }): Promise<HttpResponse>;
+  http(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string; viaRoute?: boolean; via?: string }): Promise<HttpResponse>;
+  /** Network connections, any protocol (needs "sockets"). FilePilot 0.9.1. */
+  net?: NetAPI;
+  /** FilePilot's own dialogs, from anywhere in the plugin (FilePilot 0.9.1). One question at a time. */
+  ui?: {
+    confirm(o: { title: string; text?: string; danger?: boolean; confirmLabel?: string; cancelLabel?: string; checkbox?: string }): Promise<{ ok: boolean; checked: boolean }>;
+    /** The same form as ctx.ask: the values, or null when cancelled. */
+    form(o: AskForm): Promise<Record<string, string | number | boolean> | null>;
+    /** One of a list, found by typing: its id, or null. */
+    pick(o: { placeholder?: string; items: Array<{ id: string; title: string; sub?: string; icon?: string }> }): Promise<string | null>;
+    /** A toast; resolves with the action chosen, or null when it goes. */
+    toast(o: ToastOptions | string): Promise<string | null>;
+    /** An http(s) or mailto link in the browser (one every 2 seconds). */
+    openLink(url: string): Promise<void>;
+    copy(text: string): Promise<void>;
+  };
+  /** JSON values by name, kept with the plugin (1 MB a value, 5 MB in all) and removed with it. FilePilot 0.9.1. */
+  storage?: {
+    get<T = any>(key: string, fallback?: T): Promise<T>;
+    /** undefined removes it. */
+    set(key: string, value: unknown): Promise<void>;
+    delete(key: string): Promise<void>;
+    keys(): Promise<string[]>;
+  };
+  /** One of the plugin's panels in FilePilot's frame (FilePilot 0.9.1). */
+  panel(id: string): {
+    /** A count or short word on its activity-bar button; null, 0 or "" removes it. */
+    setBadge(value: string | number | null, tone?: 'ok' | 'warn' | 'error' | 'info'): Promise<void>;
+    /** Its title now (null: the manifest's). */
+    setTitle(title: string | null): Promise<void>;
+  };
+  /** Up to 3 items in the status bar (FilePilot 0.9.1); a click opens the panel or runs the command named. */
+  statusBar?: {
+    set(id: string, item: { text: string; icon?: string; tone?: 'ok' | 'warn' | 'error' | 'info'; tip?: string; panel?: string; command?: string }): Promise<void>;
+    remove(id: string): Promise<void>;
+  };
+  /**
+   * The app's events (FilePilot 0.9.1): theme-changed { theme }; connection-opened / -closed { id, name, protocol }
+   * (needs "files:read", "ssh" or "proxy"); folder-changed { pane, connection, path } and selection-changed
+   * { pane, connection, paths } (need "files:read"). on() returns a function that stops listening.
+   */
+  events?: {
+    on(name: 'theme-changed' | 'connection-opened' | 'connection-closed' | 'folder-changed' | 'selection-changed', fn: (data: any) => void | Promise<void>): () => void;
+  };
+  /**
+   * Marks in the file list (needs "files:read"; FilePilot 0.9.1): asked for each folder a pane shows (its first
+   * 2,000 entries); answer within 3 seconds with the files to mark.
+   */
+  registerDecorations(
+    fn: (folder: { connection: { id: string | null; name: string } | null; path: string; files: Array<{ name: string; isDir: boolean; size: number }> }) =>
+      | Array<{ name: string; badge: string; tone?: 'ok' | 'warn' | 'error' | 'info'; tip?: string }>
+      | Promise<Array<{ name: string; badge: string; tone?: 'ok' | 'warn' | 'error' | 'info'; tip?: string }>>,
+  ): Promise<void>;
   /** A line in the plugin's log (Plugins view → the plugin → Log). */
   log(level: 'info' | 'warn' | 'error', message: string): void;
   /** "windows", "mac" or "linux". */
@@ -805,7 +1128,18 @@ declare const FilePilotAPI: {
    */
   setRoute(route: RouteSpec | null): Promise<void>;
   /** The saved connections, for the person to choose (names only; needs "proxy"). */
-  connections(): Promise<Array<{ id: string; name: string; protocol: string; routable: boolean }>>;
+  connections(): Promise<
+    Array<{
+      id: string;
+      name: string;
+      protocol: string;
+      routable: boolean;
+      /** Open now in FilePilot (0.9.1). */
+      open?: boolean;
+      /** Why it last failed through your route while FilePilot runs, its address left out; null when it did not (0.9.1). */
+      failure?: string | null;
+    }>
+  >;
   /**
    * Connect again the open connections a change of your route concerns, in
    * place (their tabs stay); renew: all that use it (a new Tor circuit).
@@ -813,6 +1147,14 @@ declare const FilePilotAPI: {
   reconnect(options?: { renew?: boolean }): Promise<{ reconnected: number; failed: string[] }>;
   /** Is a SOCKS5 proxy answering on this computer at this port (Tor Browser: 9150, a Tor service: 9050; needs "proxy")? */
   probeProxy(port: number): Promise<boolean>;
+  /**
+   * Connect a saved connection your route carries, through it, then close it
+   * at once: { ok: true }, or { ok: false, error } with its address left out
+   * (needs "proxy"; FilePilot 0.9.1). E.g. to try a new Tor circuit.
+   */
+  tryConnection(id: string): Promise<{ ok: boolean; error?: string | null }>;
   /** Databases (needs "database"): MySQL / MariaDB, PostgreSQL, SQLite. */
   db: DatabaseAPI;
+  /** MongoDB (needs "database"). FilePilot 0.9.1. */
+  mongo?: MongoAPI;
 };

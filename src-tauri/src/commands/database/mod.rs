@@ -120,8 +120,8 @@ impl Conn {
 
 /// Port forwarding through an SSH connection: a port on 127.0.0.1 that
 /// leads to the database as the server sees it. Ends when dropped.
-struct Tunnel {
-    port: u16,
+pub(crate) struct Tunnel {
+    pub(crate) port: u16,
     stop: Option<oneshot::Sender<()>>,
 }
 
@@ -134,7 +134,7 @@ impl Drop for Tunnel {
 }
 
 /// Why the server would not forward, in words.
-fn forwarding_reason(err: &str, host: &str, port: u16) -> String {
+pub(crate) fn forwarding_reason(err: &str, host: &str, port: u16) -> String {
     let e = err.to_ascii_lowercase();
     if e.contains("prohibited") {
         "The server does not allow forwarding connections (its SSH setting AllowTcpForwarding is off). Ask your host to allow it, or connect to the database directly if your host offers remote database access.".to_string()
@@ -145,7 +145,7 @@ fn forwarding_reason(err: &str, host: &str, port: u16) -> String {
     }
 }
 
-async fn open_tunnel(state: &AppState, creds: &SshCredentials, host: &str, port: u16) -> Result<Tunnel, String> {
+pub(crate) async fn open_tunnel(state: &AppState, creds: &SshCredentials, host: &str, port: u16) -> Result<Tunnel, String> {
     let mut provider = crate::commands::ssh::connect_ssh(state, creds).await?;
     // The first forwarded connection now: if the server refuses, say why
     // (the database driver would only see a closed connection).
@@ -724,7 +724,7 @@ pub struct DbProgress {
 }
 
 /// Progress of `handle` as "db-progress" events.
-fn reporter(app: &AppHandle, handle: &str) -> impl Fn(u64, Option<u64>, String) + Send + Sync {
+pub(crate) fn reporter(app: &AppHandle, handle: &str) -> impl Fn(u64, Option<u64>, String) + Send + Sync {
     let app = app.clone();
     let handle = handle.to_string();
     move |done, total, text| {
@@ -803,16 +803,16 @@ pub async fn db_save_back(app: AppHandle, state: State<'_, AppState>, owner: Str
 
 // ── Snapshots: backups FilePilot keeps by itself (before a risky change) ──
 
-const KEEP_SNAPSHOTS: usize = 20;
+pub(crate) const KEEP_SNAPSHOTS: usize = 20;
 
-fn safe_part(s: &str) -> String {
+pub(crate) fn safe_part(s: &str) -> String {
     let out: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect();
     let out = out.trim_matches('.').to_string();
     if out.is_empty() { "database".into() } else { out.chars().take(80).collect() }
 }
 
 /// The folder of a plugin's snapshots of one database (`name`).
-fn snapshot_dir(owner: &str, name: &str) -> std::path::PathBuf {
+pub(crate) fn snapshot_dir(owner: &str, name: &str) -> std::path::PathBuf {
     filepilot_core::paths::app_data_dir().join("db-snapshots").join(safe_part(owner)).join(safe_part(name))
 }
 
@@ -829,15 +829,20 @@ pub struct Snapshot {
 }
 
 fn list_snapshots(dir: &std::path::Path) -> Vec<Snapshot> {
+    list_snapshots_ending(dir, ".sql.gz")
+}
+
+/// The snapshots in `dir` whose files end with `ending` (".sql.gz", ".mongo.gz"), newest first.
+pub(crate) fn list_snapshots_ending(dir: &std::path::Path, ending: &str) -> Vec<Snapshot> {
     let mut out: Vec<Snapshot> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
-                .filter(|e| e.file_name().to_string_lossy().ends_with(".sql.gz"))
+                .filter(|e| e.file_name().to_string_lossy().ends_with(ending))
                 .filter_map(|e| {
                     let meta = e.metadata().ok()?;
                     let file = e.file_name().to_string_lossy().to_string();
                     let made = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-                    let label = file.trim_end_matches(".sql.gz").splitn(2, "--").nth(1).unwrap_or("").replace('_', " ");
+                    let label = file.trim_end_matches(ending).splitn(2, "--").nth(1).unwrap_or("").replace('_', " ");
                     Some(Snapshot { path: e.path().to_string_lossy().to_string(), file, size: meta.len(), made, label })
                 })
                 .collect()

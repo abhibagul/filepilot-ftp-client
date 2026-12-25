@@ -32,15 +32,31 @@
       "type": "array",
       "uniqueItems": true,
       "items": {
-        "enum": ["network", "files:read", "files:write", "ssh", "uploads", "programs", "proxy", "git", "database"],
+        "enum": ["network", "files:read", "files:write", "ssh", "uploads", "programs", "proxy", "git", "database", "sockets"],
         "enumDescriptions": [
           "Web requests with FilePilotAPI.http (internet addresses only)",
           "Read the files a step or command is given",
           "Save files next to the files it is given",
           "Run commands over SSH on the server it is given (the user allows it once per server)",
-          "Learn which files are uploaded, deleted or renamed on servers (FilePilotAPI.onUpload, onChange, ctx.changed in steps): their paths, server and web addresses"
+          "Learn which files are uploaded, deleted or renamed on servers (FilePilotAPI.onUpload, onChange, ctx.changed in steps): their paths, server and web addresses",
+          "Open programs on this computer (FilePilotAPI.startProgram, ctx.launch), each allowed by the person",
+          "Send connections through a proxy it provides (FilePilotAPI.setRoute)",
+          "Run git in Git folders (ctx.git); changes confirmed by the person",
+          "Open databases: MySQL, MariaDB, PostgreSQL, SQLite (FilePilotAPI.db) and MongoDB (FilePilotAPI.mongo)",
+          "Connect to services on the network, any protocol (FilePilotAPI.net): TCP and TLS, directly or through a saved SSH server"
         ]
       }
+    },
+    "accent": {
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}$",
+      "description": "The plugin's own colour, \"#rrggbb\" (FilePilot 0.9.1): its panels use it for primary buttons, what is chosen, charts and icons in place of FilePilot's green. Errors and warnings keep FilePilot's colours."
+    },
+    "permission_reasons": {
+      "description": "Why it asks for each of its permissions, in a short sentence the user reads before installing or updating (FilePilot 0.9.1), e.g. \"network\": \"To reach Cloudflare's API with the token you give it.\"",
+      "type": "object",
+      "propertyNames": { "enum": ["network", "files:read", "files:write", "ssh", "uploads", "programs", "proxy", "git", "database", "sockets"] },
+      "additionalProperties": { "type": "string", "maxLength": 200 }
     },
     "settings": {
       "description": "Settings the user fills in on the plugin's page in the Plugins view (or call FilePilotAPI.registerSetting).",

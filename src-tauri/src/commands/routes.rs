@@ -22,6 +22,9 @@ pub struct RouteInput {
     pub all: bool,
     #[serde(default)]
     pub profiles: Vec<String>,
+    /// With `all`: saved connections that go directly all the same.
+    #[serde(default)]
+    pub except: Vec<String>,
 }
 
 fn socks5() -> String {
@@ -38,6 +41,7 @@ pub struct RouteView {
     pub port: u16,
     pub all: bool,
     pub profiles: Vec<String>,
+    pub except: Vec<String>,
 }
 
 fn clean(owner: &str, r: RouteInput) -> Result<Route, String> {
@@ -64,6 +68,7 @@ fn clean(owner: &str, r: RouteInput) -> Result<Route, String> {
         password: cut(r.password),
         all: r.all,
         profiles: r.profiles.into_iter().filter(|p| !p.trim().is_empty()).take(1000).collect(),
+        except: r.except.into_iter().filter(|p| !p.trim().is_empty()).take(1000).collect(),
     })
 }
 
@@ -86,7 +91,7 @@ pub async fn list_routes(state: State<'_, AppState>) -> Result<Vec<RouteView>, S
     Ok(routes::load(&pool)
         .await
         .into_iter()
-        .map(|r| RouteView { owner: r.owner, label: r.label, host: r.host, port: r.port, all: r.all, profiles: r.profiles })
+        .map(|r| RouteView { owner: r.owner, label: r.label, host: r.host, port: r.port, all: r.all, profiles: r.profiles, except: r.except })
         .collect())
 }
 
@@ -124,7 +129,7 @@ mod tests {
 
     #[test]
     fn routes_are_checked() {
-        let ok = RouteInput { label: "Tor".into(), proxy_type: "socks5".into(), host: "127.0.0.1".into(), port: 9150, username: Some("a".into()), password: None, all: false, profiles: vec!["p1".into(), " ".into()] };
+        let ok = RouteInput { label: "Tor".into(), proxy_type: "socks5".into(), host: "127.0.0.1".into(), port: 9150, username: Some("a".into()), password: None, all: false, profiles: vec!["p1".into(), " ".into()], except: vec![] };
         let r = clean("com.filepilot.tor", ok.clone()).unwrap();
         assert_eq!((r.owner.as_str(), r.profiles.len()), ("com.filepilot.tor", 1));
         assert!(clean("x", RouteInput { proxy_type: "ftp".into(), ..ok.clone() }).is_err());

@@ -3,12 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsc -p jsconfig.json",
+    "check": "tsc -p jsconfig.json && node scripts/check.mjs",
     "test": "node --test test/*.test.mjs",
+    "preview": "node scripts/preview.mjs",
     "package": "node scripts/package.mjs"
   },
   "devDependencies": {
-    "filepilot-plugin-types": "^0.5.0",
+    "filepilot-plugin-types": "^0.9.1",
     "typescript": "^5.8.3"
   }
 }

@@ -24,6 +24,14 @@ interface ConnectionState {
   lastConnectRequest: ConnectRequest | null;
   isConnecting: boolean;
   connectionError: string | null;
+  /**
+   * Why each saved connection last failed to connect, while FilePilot runs
+   * (cleared when it connects). A plugin whose route carries it (Tor) reads
+   * it, to say which servers refuse the route.
+   */
+  lastFailures: Record<string, string>;
+  /** Note a saved connection's outcome: its error, or null when it connected. */
+  noteOutcome: (profileId: string | null | undefined, error: unknown) => void;
 
   // Saved profiles
   profiles: ConnectionProfile[];
@@ -77,6 +85,16 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
   activeConnection: null,
   activeProfileId: null,
   lastConnectRequest: null,
+  lastFailures: {},
+  noteOutcome: (profileId, error) => {
+    if (!profileId) return;
+    set((state) => {
+      const next = { ...state.lastFailures };
+      if (error === null || error === undefined) delete next[profileId];
+      else next[profileId] = (error instanceof Error ? error.message : String(error)).slice(0, 500);
+      return { lastFailures: next };
+    });
+  },
   isConnecting: false,
   connectionError: null,
   profiles: [],
@@ -105,7 +123,11 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         }
       },
       () => get().loadProfiles()
-    );
+    ).catch((error) => {
+      get().noteOutcome(profile.id, error);
+      throw error;
+    });
+    get().noteOutcome(profile.id, null);
     // Known as a session (so it can be closed later) but not shown in a pane.
     set((state) => ({
       sessions: { ...state.sessions, [info.connection_id]: { info, profileId: profile.id, request } },
@@ -131,6 +153,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         isConnecting: false,
       }));
       if (profileId) recordRecent(profileId);
+      get().noteOutcome(profileId, null);
       emitAutomationEvent({
         type: 'connected',
         connectionId: info.connection_id,
@@ -142,6 +165,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       return info;
     } catch (error) {
       set({ isConnecting: false, connectionError: String(error) });
+      get().noteOutcome(profileId, error);
       throw error;
     }
   },

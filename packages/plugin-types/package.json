@@ -1,6 +1,6 @@
 {
   "name": "filepilot-plugin-types",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Types of the FilePilot plugin API (FilePilotAPI) and the JSON Schema of manifest.json",
   "license": "MIT",
   "types": "index.d.ts",

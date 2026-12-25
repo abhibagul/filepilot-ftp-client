@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/abhibagul/filepilot-ftp-client/main/packages/plugin-types/manifest.schema.json",
+  "id": "com.example.my-plugin",
+  "name": "My plugin",
+  "version": "0.1.0",
+  "description": "Notes kept in FilePilot: a side panel to add them, each opened in a tab.",
+  "author": "",
+  "icon": "FileText",
+  "entry": "index.js",
+  "min_app_version": "0.9.1",
+  "permissions": [],
+  "panels": [
+    { "id": "main", "title": "Notes", "icon": "FileText" },
+    { "id": "note", "title": "Note", "icon": "FileText", "tabOnly": true }
+  ]
+}

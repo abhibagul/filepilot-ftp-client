@@ -17,6 +17,7 @@ export function ActivityButton({
   dot,
   tone = 'default',
   ariaControls,
+  badgeTone,
 }: {
   label: string;
   /** Shown under the label in the tooltip, e.g. a shortcut. */
@@ -24,13 +25,17 @@ export function ActivityButton({
   icon: ReactNode;
   active?: boolean;
   onClick: () => void;
-  /** A small count in the corner. */
-  badge?: number;
+  /** A small count (or a short word, from a plugin) in the corner. */
+  badge?: number | string;
+  /** The badge's colour (a plugin's: ok, warn, error, info). */
+  badgeTone?: 'ok' | 'warn' | 'error' | 'info';
   /** A status dot in the corner (CSS colour). */
   dot?: string;
   tone?: 'default' | 'primary';
   ariaControls?: string;
 }) {
+  const shown = typeof badge === 'number' ? (badge > 0 ? (badge > 99 ? '99+' : String(badge)) : '') : (badge ?? '');
+  const toneCls = { ok: 'bg-accent-green text-white border-transparent', warn: 'bg-accent-amber text-black border-transparent', error: 'bg-accent-red text-white border-transparent', info: 'bg-accent-cyan text-white border-transparent' };
   const base =
     tone === 'primary'
       ? 'bg-brand-500 hover:bg-brand-400 text-white shadow-sm shadow-brand-500/30'
@@ -46,16 +51,18 @@ export function ActivityButton({
         type="button"
         onClick={onClick}
         // The count is part of the name ("Macros, 3"), as it is visible.
-        aria-label={badge ? `${label}, ${badge > 99 ? '99+' : badge}` : label}
+        aria-label={shown ? `${label}, ${shown}` : label}
         aria-keyshortcuts={keyShortcut(hint)}
         aria-pressed={tone === 'primary' ? undefined : !!active}
         aria-controls={ariaControls}
         className={`relative flex items-center justify-center w-9 h-9 rounded-lg border-none cursor-pointer transition-colors ${base}`}
       >
         {icon}
-        {badge !== undefined && badge > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-0.5 rounded-full bg-surface-3 border border-border text-[9px] font-bold leading-[13px] text-text-secondary text-center">
-            {badge > 99 ? '99+' : badge}
+        {shown && (
+          <span
+            className={`absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-0.5 rounded-full border text-[9px] font-bold leading-[13px] text-center ${badgeTone ? toneCls[badgeTone] : 'bg-surface-3 border-border text-text-secondary'}`}
+          >
+            {shown}
           </span>
         )}
         {dot && <span aria-hidden className="absolute top-1 right-1 w-2 h-2 rounded-full ring-2 ring-surface-2" style={{ background: dot }} />}

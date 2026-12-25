@@ -1,0 +1,19 @@
+{
+  "//": "The \"preview\" template of New plugin\u2026 against the published types, on its own (plugin files are scripts: each has its own globals).",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    "target": "ES2022",
+    "lib": [
+      "ES2022",
+      "WebWorker"
+    ],
+    "types": []
+  },
+  "files": [
+    "plugin-starter/templates/preview/index.js",
+    "plugin-types/index.d.ts"
+  ]
+}

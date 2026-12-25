@@ -656,6 +656,8 @@ export async function webRequest(request: {
   publicOnly?: boolean;
   /** Through this plugin's route (Tor). */
   routeOwner?: string;
+  /** Through a saved SSH connection (its credentials): the address as that server sees it. */
+  via?: unknown;
 }): Promise<WebResponse> {
   return invoke('web_request', {
     request: {
@@ -665,6 +667,7 @@ export async function webRequest(request: {
       body: request.body,
       public_only: !!request.publicOnly,
       route_owner: request.routeOwner ?? null,
+      via: request.via ?? null,
     },
   });
 }
@@ -798,6 +801,8 @@ export interface RouteInput {
   password?: string;
   all?: boolean;
   profiles?: string[];
+  /** With all: saved connections that go directly all the same. */
+  except?: string[];
 }
 
 export async function setPluginRoute(pluginId: string, route: RouteInput | null): Promise<void> {

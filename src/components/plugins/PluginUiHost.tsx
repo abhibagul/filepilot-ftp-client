@@ -5,11 +5,12 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { Check, ChevronRight, CircleAlert, CircleCheck, ExternalLink, Square, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronRight, CircleAlert, CircleCheck, ExternalLink, Search, Square, TriangleAlert, X } from 'lucide-react';
 import { usePluginStore } from '../../stores/pluginStore';
 import { askProblems, fieldShown, finalValues, usePluginUi, type AskField, type AskValues, type PluginRun, type ResultStatus } from '../../lib/pluginUi';
 import { Switch } from '../layout/settings/PreferencesCards';
-import { PluginTile, pluginIconName } from './PluginParts';
+import { PanelIcon, PluginTile, pluginIconName } from './PluginParts';
+import { NewPluginDialog } from './NewPluginDialog';
 
 const inputCls =
   'w-full h-8 px-2.5 rounded-lg bg-surface-1 border border-border text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:border-brand-500';
@@ -402,11 +403,94 @@ function ResultDialog() {
   );
 }
 
+// ── A quick pick (FilePilotAPI.ui.pick) ─────────────────────────────────
+
+function PickDialog() {
+  const pick = usePluginUi((s) => s.pick);
+  const [q, setQ] = useState('');
+  const [at, setAt] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setQ('');
+    setAt(0);
+  }, [pick]);
+  useEscape(() => pick?.resolve(null), !!pick);
+  if (!pick) return null;
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = pick.items.filter((i) => words.every((w) => `${i.title} ${i.sub ?? ''}`.toLowerCase().includes(w))).slice(0, 200);
+  const choose = (i: number) => shown[i] && pick.resolve(shown[i].id);
+  const move = (d: number) => {
+    const n = Math.max(0, Math.min(shown.length - 1, at + d));
+    setAt(n);
+    listRef.current?.querySelectorAll('[role="option"]')[n]?.scrollIntoView({ block: 'nearest' });
+  };
+  return (
+    <div className="fixed inset-0 z-[9998] flex justify-center pt-[12vh] bg-black/40" onMouseDown={(e) => e.target === e.currentTarget && pick.resolve(null)}>
+      <div role="dialog" aria-label={pick.placeholder} className="w-[min(520px,calc(100vw-32px))] h-fit max-h-[60vh] flex flex-col rounded-xl border border-border-hover bg-surface-3 shadow-2xl overflow-hidden">
+        <div className="flex items-center gap-2 px-3 h-11 border-b border-border">
+          <Search size={15} className="text-text-muted shrink-0" />
+          <input
+            autoFocus
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setAt(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                move(e.key === 'ArrowDown' ? 1 : -1);
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                choose(at);
+              }
+            }}
+            placeholder={pick.placeholder}
+            aria-label={pick.placeholder}
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="plugin-pick-list"
+            className="flex-1 min-w-0 bg-transparent border-none outline-none text-[13px] text-text-primary placeholder:text-text-muted"
+          />
+          <span className="text-[11px] text-text-muted shrink-0">{pick.pluginName}</span>
+        </div>
+        <div ref={listRef} id="plugin-pick-list" role="listbox" className="overflow-y-auto p-1.5">
+          {shown.length === 0 && <div className="p-4 text-center text-xs text-text-muted">Nothing matches</div>}
+          {shown.map((it, i) => (
+            <button
+              key={`${it.id}-${i}`}
+              type="button"
+              role="option"
+              aria-selected={i === at}
+              onMouseEnter={() => setAt(i)}
+              onClick={() => choose(i)}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg border-none text-left cursor-pointer ${i === at ? 'bg-surface-4' : 'bg-transparent hover:bg-surface-hover'}`}
+            >
+              {it.icon && <PanelIcon name={it.icon} size={15} />}
+              <span className="flex-1 min-w-0 flex flex-col">
+                <span className="text-[12.5px] font-semibold text-text-primary truncate">{it.title}</span>
+                {it.sub && <span className="text-[11px] text-text-muted truncate">{it.sub}</span>}
+              </span>
+              {i === at && <span className="text-[10.5px] text-text-muted">Enter</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function PluginUiHost() {
+  // Marks plugins put on files (registerDecorations): watched from here, once.
+  useEffect(() => {
+    void import('../../lib/pluginFileMarks').then((m) => m.startFileMarks());
+  }, []);
   return (
     <>
       <RunCards />
       <AskDialog />
+      <PickDialog />
+      <NewPluginDialog />
       <ResultDialog />
     </>
   );

@@ -74,23 +74,24 @@ export function CustomModalContainer() {
             {confirmConfig.checkbox && (
               <label
                 className={`flex items-start gap-2.5 p-3 rounded-[9px] border cursor-pointer transition-colors ${
-                  checked ? 'border-red-500/60 bg-red-500/10' : 'border-border bg-surface-2/60 hover:border-border-hover'
+                  checked && !confirmConfig.checkbox.neutral ? 'border-red-500/60 bg-red-500/10' : 'border-border bg-surface-2/60 hover:border-border-hover'
                 }`}
               >
                 <input
                   type="checkbox"
                   checked={checked}
                   onChange={(e) => setChecked(e.target.checked)}
-                  className="mt-0.5 accent-red-600 cursor-pointer"
+                  className={`mt-0.5 cursor-pointer ${confirmConfig.checkbox.neutral ? 'accent-brand-500' : 'accent-red-600'}`}
                 />
                 <span className="flex flex-col gap-0.5">
-                  <span className={`text-xs font-semibold ${checked ? 'text-red-600 dark:text-red-400' : 'text-text-primary'}`}>{confirmConfig.checkbox.label}</span>
+                  <span className={`text-xs font-semibold ${checked && !confirmConfig.checkbox.neutral ? 'text-red-600 dark:text-red-400' : 'text-text-primary'}`}>{confirmConfig.checkbox.label}</span>
                   {confirmConfig.checkbox.hint && <span className="text-[11px] text-text-muted leading-snug">{confirmConfig.checkbox.hint}</span>}
                 </span>
               </label>
             )}
             
             <div className="flex items-center justify-end gap-2 pt-1">
+              {confirmConfig.source && <span className="mr-auto text-[11px] text-text-muted truncate">Asked by {confirmConfig.source}</span>}
               <button
                 onClick={() => closeConfirm(false)}
                 className="h-8 px-3 rounded-[7px] border border-border bg-transparent text-[12px] font-semibold text-text-secondary hover:text-text-primary hover:bg-surface-hover cursor-pointer transition-colors"

@@ -7,6 +7,7 @@
   "scripts": {
     "predev": "node scripts/stop-dev-mcp.mjs",
     "dev": "vite",
+    "build:kit": "node scripts/build-kit.mjs",
     "build": "tsc && node --max-old-space-size=4096 node_modules/vite/bin/vite.js build",
     "build:e2e": "tsc && node --max-old-space-size=4096 node_modules/vite/bin/vite.js build --mode e2e",
     "preview": "vite preview",

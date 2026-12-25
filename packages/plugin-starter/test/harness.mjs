@@ -16,6 +16,154 @@ const root = new URL('../', import.meta.url);
 
 const ENTRY_TYPES = ['file', 'directory', 'symlink', 'other'];
 
+const joinBytes = (a, b) => {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+};
+const findBytes = (hay, needle) => {
+  outer: for (let i = 0; i + needle.length <= hay.length; i++) {
+    for (let j = 0; j < needle.length; j++) if (hay[i + j] !== needle[j]) continue outer;
+    return i;
+  }
+  return -1;
+};
+const bytesOf = (d) => (typeof d === 'string' ? new TextEncoder().encode(d) : d instanceof ArrayBuffer ? new Uint8Array(d) : Uint8Array.from(d));
+
+/**
+ * A connection as FilePilot 0.9.1's worker gives it to a plugin (pluginHost's __socket): read, readExact,
+ * readUntil, readLine, write, close; `raw` is the test's end ({ write, read(waitMs) → { data, closed }, close }).
+ */
+let socketSeq = 0;
+function socketOf(raw, info) {
+  let buf = new Uint8Array(0);
+  let closed = false;
+  const more = async (until) => {
+    if (closed) return false;
+    const r = await raw.read(Math.max(0, until - Date.now()));
+    if (r.closed) closed = true;
+    if (r.data && r.data.length) buf = joinBytes(buf, Uint8Array.from(r.data));
+    return !closed || !!(r.data && r.data.length);
+  };
+  const timedOut = (what) => new Error(`Timed out waiting for ${what} from ${info.remote}`);
+  const take = (n) => {
+    const out = buf.slice(0, n);
+    buf = buf.slice(n);
+    return out;
+  };
+  return Object.freeze({
+    id: `n${++socketSeq}`,
+    remote: info.remote,
+    tls: info.tls,
+    tunnel: info.tunnel,
+    production: info.production,
+    get closed() {
+      return closed && buf.length === 0;
+    },
+    async write(data) {
+      const u = bytesOf(data);
+      if (u.length) await raw.write(u);
+      return u.length;
+    },
+    async read(o = {}) {
+      const until = Date.now() + (o.timeout === undefined ? 30000 : Number(o.timeout));
+      while (!buf.length) {
+        if (!(await more(until))) return null;
+        if (!buf.length && Date.now() >= until) return new Uint8Array(0);
+      }
+      return take(o.max ? Math.min(o.max, buf.length) : buf.length);
+    },
+    async readExact(n, o = {}) {
+      const until = Date.now() + (o.timeout ?? 30000);
+      while (buf.length < n) {
+        if (!(await more(until))) throw new Error(`${info.remote} closed the connection`);
+        if (buf.length < n && Date.now() >= until) throw timedOut(`${n} bytes`);
+      }
+      return take(n);
+    },
+    async readUntil(delimiter, o = {}) {
+      const d = bytesOf(delimiter);
+      const until = Date.now() + (o.timeout ?? 30000);
+      for (;;) {
+        const at = findBytes(buf, d);
+        if (at >= 0) return take(at + d.length);
+        if (buf.length > (o.max || 16777216)) throw new Error(`No ${JSON.stringify(String(delimiter))} in the first ${buf.length} bytes from ${info.remote}`);
+        if (!(await more(until))) throw new Error(`${info.remote} closed the connection`);
+        if (Date.now() >= until && findBytes(buf, d) < 0) throw timedOut('a delimiter');
+      }
+    },
+    async readLine(o) {
+      return new TextDecoder().decode(await this.readUntil('\n', o)).replace(/\r?\n$/, '');
+    },
+    async close() {
+      closed = true;
+      buf = new Uint8Array(0);
+      await raw.close();
+    },
+  });
+}
+
+/**
+ * `net` for loadPlugin that connects for real with Node (TCP, TLS): a test's own server, or a Redis in Docker.
+ * `to(spec)`: where a spec really goes (e.g. a "via" connection to a local port); `production`: as FilePilot says.
+ */
+export function nodeNet({ to = (s) => s, production } = {}) {
+  const opened = [];
+  return {
+    opened,
+    async connect(spec) {
+      const { default: netMod } = await import('node:net');
+      const { default: tlsMod } = await import('node:tls');
+      const t = to(spec);
+      const sock = await new Promise((resolve, reject) => {
+        const s = t.tls ? tlsMod.connect({ host: t.host, port: t.port, servername: t.serverName || t.host, rejectUnauthorized: !t.insecureTls }) : netMod.connect({ host: t.host, port: t.port });
+        s.once(t.tls ? 'secureConnect' : 'connect', () => resolve(s));
+        s.once('error', reject);
+      });
+      let chunks = [];
+      let ended = false;
+      let wake = null;
+      sock.on('data', (d) => {
+        chunks.push(d);
+        if (wake) wake();
+      });
+      sock.on('close', () => {
+        ended = true;
+        if (wake) wake();
+      });
+      sock.on('error', () => {});
+      opened.push(sock);
+      return {
+        remote: `${spec.host}:${spec.port}`,
+        production: production === undefined ? undefined : production(spec),
+        write: (u) => new Promise((resolve, reject) => sock.write(Buffer.from(u), (err) => (err ? reject(err) : resolve()))),
+        async read(waitMs) {
+          if (!chunks.length && !ended) {
+            await new Promise((resolve) => {
+              const timer = setTimeout(resolve, Math.min(waitMs, 120000));
+              wake = () => {
+                clearTimeout(timer);
+                resolve();
+              };
+            });
+            wake = null;
+          }
+          const data = chunks.length ? new Uint8Array(Buffer.concat(chunks)) : null;
+          chunks = [];
+          return { data, closed: ended && !data };
+        },
+        async close() {
+          sock.destroy();
+        },
+      };
+    },
+    closeAll() {
+      for (const s of opened) s.destroy();
+    },
+  };
+}
+
 /** A listing entry as FilePilot reads it, or an error saying what is wrong. */
 function checkEntry(e, where) {
   const bad = (why) => new Error(`${where}: ${why} (got ${JSON.stringify(e)})`);
@@ -68,6 +216,20 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  * `connections`: the saved connections (FilePilotAPI.connections());
  * `proxies`: ports where a SOCKS5 proxy answers (probeProxy);
  * `programOutput`: the lines a background program writes (programStatus).
+ * `tryConnection(id, route)`: how a saved connection answers through the route
+ * (FilePilotAPI.tryConnection, FilePilot 0.9.1), { ok, error }; connections
+ * may say `open` and `failure` (0.9.1). `apiWithout`: FilePilotAPI calls an
+ * older FilePilot does not have, e.g. ['tryConnection'] for 0.9.0.
+ * `net`: how connections answer (FilePilotAPI.net, FilePilot 0.9.1): its
+ * connect(spec) gives { write(bytes), read(waitMs) → { data, closed },
+ * close(), remote?, production? }; nodeNet() below connects for real (a test
+ * server, a Redis in Docker). None: an older FilePilot, without FilePilotAPI.net.
+ * `ui`: how the person answers FilePilotAPI.ui (FilePilot 0.9.1): confirm (true, false,
+ * { ok, checked } or a function), form (the values, or null), pick (an id, or
+ * null), toast (the action chosen, or null); each a value or a function of what
+ * was asked. `storage`: what FilePilotAPI.storage holds at first (by name).
+ * `pick`: what the person picks for ctx.pickFile / pickFolder / saveFile
+ * ({ file, folder, save }: paths, or null for Cancel).
  * `git`: what git answers (ctx.git), e.g. by its first argument;
  * `confirmGit: false`: the person declines git commands that change things.
  * `database`: what databases answer (FilePilotAPI.db): `query` gives the
@@ -75,7 +237,7 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  * may throw to fail a connection, `pick` is what the person picks in the
  * file dialogs (null: cancels), `confirmImport: false` declines imports.
  */
-export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {}, programs = [], platform = 'windows', launch, allowPrograms = true, connections = [], proxies = [], programOutput, git, confirmGit = true, database = {} } = {}) {
+export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {}, programs = [], platform = 'windows', launch, allowPrograms = true, connections = [], proxies = [], programOutput, git, confirmGit = true, database = {}, mongo, net, noAccess = [], tryConnection, apiWithout = [], ui = {}, storage: storageInit = {}, pick = {} } = {}) {
   // `dir`: another plugin folder (a URL or a path), e.g. a test fixture.
   const base = dir ? (dir instanceof URL ? dir : pathToFileURL(String(dir))) : root;
   const folder = base.href.endsWith('/') ? base : new URL(`${base.href}/`);
@@ -85,17 +247,34 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
   const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), folderViews: new Map(), settings: new Map(), protocol: null, check: null, onUpload: null };
   // Settings listed in manifest.json come first; the code may add more.
   for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
-  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {}, git: [], diffs: [], tabs: [], terminals: [], folders: [], grids: {}, db: { opened: [], queries: [], exports: [], dumps: [], imports: [], closed: [], savedBack: [], snapshots: {}, restored: [], copies: [] }, code: {} };
+  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], tries: [], refreshes: [], background: {}, git: [], diffs: [], tabs: [], terminals: [], folders: [], connections: [], grids: {}, db: { opened: [], queries: [], exports: [], dumps: [], imports: [], closed: [], savedBack: [], snapshots: {}, restored: [], copies: [] }, mongo: [], mongoSteps: [], net: [], code: {}, ui: [], toasts: [], badges: {}, statusBar: {}, parts: {}, picked: [], warnings: [] };
   const store = new Map(Object.entries(files).map(([p, d]) => [norm(p), typeof d === 'string' ? new TextEncoder().encode(d) : d]));
   const need = (p, what) => {
     if (!permissions.has(p)) throw new Error(`${manifest.name} has no permission to ${what} (it needs "${p}" in manifest.json)`);
+  };
+  const plainOf = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+  // FilePilotAPI.storage (0.9.1): JSON by name, 1 MB a value, 5 MB and 500 names in all.
+  const stored = new Map(Object.entries(storageInit).map(([k, v]) => [k, JSON.stringify(v)]));
+  Object.defineProperty(record, 'storage', { enumerable: true, get: () => Object.fromEntries([...stored].map(([k, v]) => [k, JSON.parse(v)])) });
+  const eventFns = new Map();
+  let decorate = null;
+  const answer = async (kind, asked, fallback) => {
+    const a = ui[kind];
+    const got = typeof a === 'function' ? await a(asked) : a === undefined ? fallback : a;
+    record.ui.push({ kind, asked, answer: got });
+    return plainOf(got);
+  };
+  const ownPanel = (id) => {
+    if (!(manifest.panels || []).some((p) => p.id === id)) throw new Error(`${manifest.name} has no panel “${id}”`);
   };
 
   const programName = (p) => String(p).replace(/\\/g, '/').split('/').pop().replace(/\.(exe|cmd|bat|com|app)$/i, '');
   /** A program "on this computer": by its path, or by its name as on PATH. */
   const findOne = (c) => {
     const want = String(c);
-    if (/[\\/]/.test(want)) return programs.find((p) => norm(p).toLowerCase() === norm(want).toLowerCase()) ?? null;
+    // A path with ".." in it finds the file it leads to, as the file system does.
+    const resolved = (x) => norm(x).split('/').reduce((out, part) => (part === '..' ? out.slice(0, -1) : [...out, part]), []).join('/').toLowerCase();
+    if (/[\\/]/.test(want)) return programs.find((p) => resolved(p) === resolved(want)) ?? null;
     return programs.find((p) => programName(p).toLowerCase() === programName(want).toLowerCase()) ?? null;
   };
     // Databases the plugin opened (FilePilotAPI.db), as FilePilot keeps them.
@@ -126,9 +305,10 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     if (database.open) await database.open(JSON.parse(JSON.stringify(spec)));
     const handle = `db-${++dbSeq}`;
     const kind = engine === 'mariadb' ? 'mysql' : engine;
-    dbOpenHandles.set(handle, { spec: JSON.parse(JSON.stringify(spec)) });
+    dbOpenHandles.set(handle, { spec: JSON.parse(JSON.stringify(spec)), production });
     record.db.opened.push({ handle, ...JSON.parse(JSON.stringify(spec)) });
-    const server = { mysql: engine === 'mariadb' ? 'MariaDB 10.11' : 'MySQL 8.0', postgres: 'PostgreSQL 16', sqlite: 'SQLite 3.45' }[kind];
+    // database.server: the server as FilePilot would report it (e.g. 'PostgreSQL 9.6.24'), to test older versions.
+    const server = database.server || { mysql: engine === 'mariadb' ? 'MariaDB 10.11' : 'MySQL 8.0', postgres: 'PostgreSQL 16', sqlite: 'SQLite 3.45' }[kind];
     return { handle, engine: kind, server, version: server.split(' ')[1], database: engine === 'sqlite' ? spec.file : spec.database ?? null, tunnel: !!spec.via, production, name: `${spec.database || spec.file || engine}` };
   };
 
@@ -157,7 +337,77 @@ const FilePilotAPI = Object.freeze({
       if (typeof fn !== 'function') throw new Error('registerCheck needs a function');
       registered.check = fn;
     },
-    refreshPanel: () => {},
+    refreshPanel: (id) => void record.refreshes.push(String(id)),
+    // ── FilePilot 0.9.1: the kit's API ──
+    ui: Object.freeze({
+      confirm: async (o = {}) => {
+        const a = await answer('confirm', plainOf(o), true);
+        return a && typeof a === 'object' ? { ok: !!a.ok, checked: !!a.checked } : { ok: !!a, checked: false };
+      },
+      form: async (o = {}) => answer('form', plainOf(o), null),
+      pick: async (o = {}) => answer('pick', plainOf(o), null),
+      toast: async (o = {}) => {
+        const t = typeof o === 'string' ? { text: o } : plainOf(o);
+        record.toasts.push(t);
+        return answer('toast', t, null);
+      },
+      openLink: async (url) => {
+        if (!/^(https?:\/\/\S+|mailto:\S+)$/i.test(String(url))) throw new Error('openLink opens http(s) and mailto links only');
+        record.ui.push({ kind: 'openLink', asked: String(url) });
+      },
+      copy: async (text) => void record.ui.push({ kind: 'copy', asked: String(text) }),
+    }),
+    storage: Object.freeze({
+      get: async (key, ...fallback) => (stored.has(String(key)) ? JSON.parse(stored.get(String(key))) : fallback.length ? plainOf(fallback[0]) : null),
+      set: async (key, value) => {
+        const k = String(key);
+        if (value === undefined) return void stored.delete(k);
+        const text = JSON.stringify(value);
+        if (text.length > 1024 * 1024) throw new Error(`“${k}” is ${Math.round(text.length / 1024)} KB: a stored value is limited to 1 MB`);
+        if (!stored.has(k) && stored.size >= 500) throw new Error('A plugin may store at most 500 values');
+        const others = [...stored].filter(([n]) => n !== k).reduce((sum, [, v]) => sum + v.length, 0);
+        if (others + text.length > 5 * 1024 * 1024) throw new Error('A plugin may store at most 5 MB: remove values it no longer needs');
+        stored.set(k, text);
+      },
+      delete: async (key) => void stored.delete(String(key)),
+      keys: async () => [...stored.keys()].sort(),
+    }),
+    panel: (id) => {
+      ownPanel(String(id));
+      const meta = () => (record.badges[id] ||= {});
+      return Object.freeze({
+        setBadge: async (value, tone) => {
+          const m = meta();
+          m.badge = value === null || value === undefined || value === false || value === '' || value === 0 ? undefined : String(value);
+          m.tone = m.badge ? tone : undefined;
+        },
+        setTitle: async (title) => void (meta().title = title ? String(title) : undefined),
+      });
+    },
+    statusBar: Object.freeze({
+      set: async (id, item = {}) => {
+        if (!id || !item.text) throw new Error('statusBar.set(id, { text }) needs an id and a text');
+        if (!(id in record.statusBar) && Object.keys(record.statusBar).length >= 3) throw new Error('A plugin may show at most 3 items in the status bar');
+        if (item.panel) ownPanel(item.panel);
+        record.statusBar[id] = plainOf(item);
+      },
+      remove: async (id) => void delete record.statusBar[id],
+    }),
+    events: Object.freeze({
+      on: (name, fn) => {
+        const n = String(name);
+        if (!['theme-changed', 'connection-opened', 'connection-closed', 'folder-changed', 'selection-changed'].includes(n)) throw new Error(`No event “${n}”`);
+        if ((n === 'folder-changed' || n === 'selection-changed') && !permissions.has('files:read')) throw new Error(`${manifest.name} has no permission to follow the file list (it needs "files:read")`);
+        if (n.startsWith('connection-') && !['files:read', 'ssh', 'proxy'].some((x) => permissions.has(x))) throw new Error(`${manifest.name} has no permission to see connections (it needs "files:read", "ssh" or "proxy")`);
+        if (!eventFns.has(n)) eventFns.set(n, []);
+        eventFns.get(n).push(fn);
+        return () => eventFns.set(n, eventFns.get(n).filter((f) => f !== fn));
+      },
+    }),
+    registerDecorations: async (fn) => {
+      need('files:read', 'see the files in the file list');
+      decorate = fn;
+    },
     // The saved value, else the default the settings form shows, else null.
     getSetting: async (key) => record.settings[key] ?? (registered.settings.get(key)?.default != null ? String(registered.settings.get(key).default) : null),
     saveSetting: async (key, value) => void (record.settings[key] = String(value)),
@@ -216,11 +466,23 @@ const FilePilotAPI = Object.freeze({
       }
       if (!route.host || !(Number(route.port) > 0)) throw new Error('A route needs the proxy’s host and port');
       const known = new Set(connections.map((c) => c.id));
-      record.route = { label: route.label || manifest.name, type: route.type === 'http' ? 'http' : 'socks5', host: String(route.host), port: Number(route.port), username: route.username ?? null, password: route.password ?? null, all: route.all === true, connections: (route.connections || []).filter((id) => known.has(id)) };
+      record.route = { label: route.label || manifest.name, type: route.type === 'http' ? 'http' : 'socks5', host: String(route.host), port: Number(route.port), username: route.username ?? null, password: route.password ?? null, all: route.all === true, connections: (route.connections || []).filter((id) => known.has(id)), except: route.all === true && !apiWithout.includes('tryConnection') ? (route.except || []).filter((id) => known.has(id)) : [] };
     },
     connections: async () => {
       need('proxy', 'route your connections');
-      return connections.map((c) => ({ id: c.id, name: c.name, protocol: c.protocol || 'sftp', routable: !['local', 'custom'].includes(c.protocol || 'sftp') }));
+      const recent = !apiWithout.includes('tryConnection');
+      return connections.map((c) => ({ id: c.id, name: c.name, protocol: c.protocol || 'sftp', routable: !['local', 'custom'].includes(c.protocol || 'sftp'), ...(recent ? { open: !!c.open, failure: c.failure ?? null } : {}) }));
+    },
+    tryConnection: async (id) => {
+      need('proxy', 'route your connections');
+      const c = connections.find((x) => x.id === id);
+      if (!c) throw new Error('No saved connection with that id');
+      const r = record.route;
+      if (!r || !(r.all ? !r.except.includes(id) : r.connections.includes(id))) throw new Error(`${c.name} does not go through ${manifest.name}’s route`);
+      record.tries.push({ id, circuit: r.username });
+      const out = tryConnection ? await tryConnection(id, JSON.parse(JSON.stringify(r))) : { ok: true };
+      c.failure = out.ok ? null : out.error || 'Through Tor: refused';
+      return { ok: !!out.ok, ...(out.ok ? {} : { error: c.failure }) };
     },
     reconnect: async (options = {}) => {
       need('proxy', 'route your connections');
@@ -231,6 +493,45 @@ const FilePilotAPI = Object.freeze({
       need('proxy', 'route your connections');
       return proxies.includes(Number(port));
     },
+    // FilePilot 0.9.1's network connections, read and written as the app's worker does (see socketOf).
+    net: net
+      ? Object.freeze({
+          servers: async () => {
+            need('sockets', 'connect to services');
+            return connections.filter((c) => (c.protocol || 'sftp') === 'sftp').map((c) => ({ id: c.id, name: c.name, production: !!c.production }));
+          },
+          connect: async (spec = {}) => {
+            need('sockets', 'connect to services');
+            const s = JSON.parse(JSON.stringify(spec));
+            if (!String(s.host || '').trim()) throw new Error('Give the host to connect to');
+            if (!(Number(s.port) > 0 && Number(s.port) < 65536)) throw new Error('Give the port (1–65535)');
+            const via = s.via ? connections.find((c) => c.id === s.via) : null;
+            if (s.via && !via) throw new Error('That saved connection is not there anymore');
+            record.net.push({ ...s });
+            const raw = await net.connect(s);
+            return socketOf(raw, { remote: raw.remote || `${s.host}:${s.port}`, tls: !!s.tls, tunnel: !!via, production: raw.production ?? !!(via && via.production) });
+          },
+        })
+      : undefined,
+    // FilePilot 0.9.1's MongoDB: `mongo` is the test's stand-in for the server (its methods by name); none: an
+    // older FilePilot, without FilePilotAPI.mongo.
+    mongo: mongo
+      ? Object.freeze(
+          Object.fromEntries(
+            ['servers', 'findConfigs', 'open', 'databases', 'collections', 'find', 'count', 'aggregate', 'insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'command', 'cancel', 'close', 'export', 'import', 'backup', 'restore', 'copy', 'snapshot', 'snapshots', 'restoreSnapshot'].map((m) => [
+              m,
+              async (...args) => {
+                need('database', 'open databases');
+                const plainArgs = JSON.parse(JSON.stringify(args === undefined ? null : args));
+                record.mongo.push({ call: m, args: plainArgs });
+                if (typeof mongo[m] !== 'function') throw new Error(`The test's MongoDB has no ${m}`);
+                const r = await mongo[m](...plainArgs);
+                return r === undefined ? undefined : JSON.parse(JSON.stringify(r));
+              },
+            ]),
+          ),
+        )
+      : undefined,
     db: Object.freeze({
       servers: async () => {
         need('database', 'open databases');
@@ -269,7 +570,9 @@ const FilePilotAPI = Object.freeze({
       },
       cancel: async (handle) => {
         dbHandle(handle);
-        return false;
+        // database.cancel(handle): the pretend server's answer (true: it took it).
+        (record.db.cancelled ||= []).push(handle);
+        return database.cancel ? !!(await database.cancel(handle)) : false;
       },
       close: async (handle) => {
         need('database', 'open databases');
@@ -313,6 +616,7 @@ const FilePilotAPI = Object.freeze({
         dbHandle(handle);
         const s = { file: `20261223-120000--${String(options.label || 'backup').replace(/[^A-Za-z0-9._-]/g, '_')}.sql.gz`, path: `/data/db-snapshots/${options.name}/x.sql.gz`, size: 1024, made: 1766491200, label: String(options.label || 'backup') };
         (record.db.snapshots[options.name] ||= []).unshift(s);
+        record.db.snapshotTables = [...(record.db.snapshotTables || []), options.tables || null];
         return s;
       },
       snapshots: async (name) => {
@@ -331,8 +635,10 @@ const FilePilotAPI = Object.freeze({
         const a = dbHandle(from);
         const b = dbHandle(to);
         if ((a.spec.engine === 'mariadb' ? 'mysql' : a.spec.engine) !== (b.spec.engine === 'mariadb' ? 'mysql' : b.spec.engine)) throw new Error('Both databases must be of the same kind (MySQL with MySQL, PostgreSQL with PostgreSQL…)');
+        if (from === to) throw new Error('Choose another database to copy into');
         if (database.confirm === false) return null;
         record.db.copies.push({ from, to, ...JSON.parse(JSON.stringify(options)) });
+        if (database.copy) await database.copy(a.spec, b.spec, options);
         return { statements: 10, failed: 0, errors: [] };
       },
       readTable: async () => {
@@ -361,7 +667,9 @@ const FilePilotAPI = Object.freeze({
   // What a plugin has in FilePilot: the language, FilePilotAPI, and (with
   // "network") fetch. No require, no file system, no process. `globals`: what
   // the test lends of the browser Node lacks, e.g. a stand-in OffscreenCanvas.
-  const sandbox = { FilePilotAPI, console, TextEncoder, TextDecoder, URL, URLSearchParams, setTimeout, clearTimeout, atob, btoa, Blob, ...globals };
+  // An older FilePilot: the calls it does not have are not there.
+  const api = apiWithout.length ? Object.freeze(Object.fromEntries(Object.entries(FilePilotAPI).filter(([k]) => !apiWithout.includes(k)))) : FilePilotAPI;
+  const sandbox = { FilePilotAPI: api, console, TextEncoder, TextDecoder, URL, URLSearchParams, setTimeout, clearTimeout, atob, btoa, Blob, ...globals };
   if (permissions.has('network')) sandbox.fetch = fetch;
   vm.runInNewContext(code, sandbox, { filename: manifest.entry || 'index.js' });
 
@@ -417,6 +725,32 @@ const FilePilotAPI = Object.freeze({
       record.written[to] = `<${kind} of ${handle}>`;
       return kind === 'dump' ? { path: to, tables: 0, rows: 0, views: 0, notes: [] } : { path: to, rows: 0 };
     };
+    // Workflow steps only: import a given .sql file, or copy a database; the one changed backed up first.
+    const dbChange = async (kind, handle, arg, options) => {
+      need('database', 'open databases');
+      const fn = kind === 'import' ? 'importDatabase' : 'copyDatabase';
+      if (!run.step) throw new Error(`${manifest.name}: ${fn} works in workflow steps; elsewhere use FilePilotAPI.db.${kind}, which asks first`);
+      const target = kind === 'copy' ? arg : handle;
+      const into = dbHandle(target);
+      if (kind === 'copy') dbHandle(handle);
+      if (kind === 'import') {
+        need('files:read', 'read files');
+        const given = places.some((p) => (p.side ?? 'this') === 'this' && !p.connection && (p.kind === 'folder' ? within(p.path, arg) : norm(p.path) === norm(arg)));
+        if (!given) throw new Error(`${manifest.name} may only run a file on this computer it was given, not ${arg}`);
+        if (!/\.(sql|sql\.gz|gz)$/i.test(arg)) throw new Error('Give a .sql or .sql.gz file');
+      }
+      if (into.production && !run.allowProduction) throw new Error(`${into.spec.database || 'The database'} is on a production server: this workflow may not change production servers (turn that on in its settings)`);
+      const name = String(options.backupName || into.spec.database || into.spec.file || 'database');
+      const backup = { file: `20261223-120000--before_a_workflow_${kind}.sql.gz`, path: `/data/db-snapshots/${name}/x.sql.gz`, size: 1024, made: 1766491200, label: `before a workflow ${kind}` };
+      (record.db.snapshots[name] ||= []).unshift(backup);
+      if (kind === 'import') record.db.imports.push({ handle, from: arg, ...JSON.parse(JSON.stringify(options)) });
+      else {
+        record.db.copies.push({ from: handle, to: arg, ...JSON.parse(JSON.stringify(options)) });
+        // database.copy(fromSpec, toSpec, options): a test's real copy between its pretend databases.
+        if (database.copy) await database.copy(dbHandle(handle).spec, into.spec, options);
+      }
+      return { statements: 10, failed: 0, errors: [], backup };
+    };
     const ctx = Object.freeze({
       ...extra,
       log: async (m) => void log.push(String(m)),
@@ -469,6 +803,8 @@ const FilePilotAPI = Object.freeze({
         if (!places.some((p) => onSide(p, sideOf(options)) && p.kind === 'folder' && within(p.path, path))) {
           throw new Error(`${manifest.name} may only list the folders it was given, not ${path}`);
         }
+        // A folder the test made unreadable (noAccess), as a server without permission says it.
+        if (noAccess.some((f) => norm(f).replace(/\/+$/, '') === norm(path).replace(/\/+$/, ''))) throw new Error(`Permission denied: ${path}`);
         // The files of the test, and the folders their paths go through.
         const base = norm(path).replace(/\/+$/, '');
         const out = new Map();
@@ -489,6 +825,36 @@ const FilePilotAPI = Object.freeze({
         const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
         store.set(norm(path), bytes);
         record.written[norm(path)] = bytes;
+      },
+      // The person picks a file or folder (0.9.1): it may be read in this run.
+      pickFile: async (o = {}) => {
+        if (run.step) throw new Error(`${manifest.name} can only ask for a file while someone uses it (a panel or a command), not in a workflow step`);
+        need('files:read', 'read files');
+        const path = pick.file ?? null;
+        record.picked.push({ kind: 'file', asked: plainOf(o), path });
+        if (!path) return null;
+        places.push({ path, kind: 'file' });
+        return { path, name: path.split('/').pop() };
+      },
+      pickFolder: async (o = {}) => {
+        if (run.step) throw new Error(`${manifest.name} can only ask for a folder while someone uses it (a panel or a command), not in a workflow step`);
+        need('files:read', 'read files');
+        const path = pick.folder ?? null;
+        record.picked.push({ kind: 'folder', asked: plainOf(o), path });
+        if (!path) return null;
+        places.push({ path, kind: 'folder' });
+        return { path, name: path.split('/').pop() };
+      },
+      saveFile: async (name, data, o = {}) => {
+        if (run.step) throw new Error(`${manifest.name} can only ask where to save while someone uses it (a panel or a command)`);
+        need('files:write', 'save files');
+        const path = pick.save === undefined ? `/picked/${name}` : pick.save;
+        record.picked.push({ kind: 'save', asked: { name: String(name), ...plainOf(o) }, path });
+        if (!path) return null;
+        const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+        store.set(norm(path), bytes);
+        record.written[norm(path)] = bytes;
+        return { path, name: path.split('/').pop() };
       },
       localCopy: async (path, options) => {
         notStopped();
@@ -584,6 +950,14 @@ const FilePilotAPI = Object.freeze({
         if (!c.trim() || /[\r\n]/.test(c)) throw new Error('terminal(): give one command line');
         record.terminals.push({ server: sshServer, command: c, title: options.title ?? manifest.name });
       },
+      /** FilePilot 0.9.1: the plugin's connection type in a file tab, through this server. */
+      openConnection: async (options = {}) => {
+        need('ssh', 'work on servers');
+        if (run.step) throw new Error(`${manifest.name} can only open a connection while you are there`);
+        if (!manifest.protocol) throw new Error(`${manifest.name} has no connection type (manifest "protocol")`);
+        if (!sshServer) throw new Error(`${manifest.name} has no server here to open a connection through`);
+        record.connections.push({ server: sshServer, ...JSON.parse(JSON.stringify(options)) });
+      },
       openFolder: async (path) => {
         need('ssh', 'work on servers');
         if (run.step) throw new Error(`${manifest.name} can only open a folder while you are there`);
@@ -591,7 +965,37 @@ const FilePilotAPI = Object.freeze({
         if (!String(path).startsWith('/')) throw new Error('openFolder: give a full path on the server, e.g. /var/www');
         record.folders.push({ server: sshServer, path: String(path) });
       },
+      // FilePilot 0.9.1: MongoDB in workflow steps (files the step was given; changes backed up first).
+      ...(mongo
+        ? Object.fromEntries(
+            ['backup', 'export', 'restore', 'import', 'copy'].map((kind) => [
+              `mongo${kind[0].toUpperCase()}${kind.slice(1)}`,
+              async (handle, options = {}) => {
+                need('database', 'open databases');
+                const o = JSON.parse(JSON.stringify(options));
+                if (kind === 'backup' || kind === 'export') {
+                  need('files:write', 'save files');
+                  const to = String(o.to || '');
+                  const ok = places.some((p) => (p.side ?? 'this') === 'this' && !p.connection && (p.kind === 'folder' ? within(p.path, to) : norm(parentOf(p.path)) === norm(parentOf(to))));
+                  if (!ok) throw new Error(`${manifest.name} may only save into a folder on this computer it was given, not ${to}`);
+                  record.written[to] = `<mongo ${kind} of ${handle}>`;
+                } else {
+                  if (!run.step) throw new Error(`${manifest.name}: mongo${kind} works in workflow steps`);
+                  if (kind !== 'copy') {
+                    need('files:read', 'read files');
+                    const from = String(o.from || '');
+                    if (!places.some((p) => p.kind === 'file' && norm(p.path) === norm(from))) throw new Error(`${manifest.name} may only read a file it was given, not ${from}`);
+                  }
+                }
+                record.mongoSteps.push({ kind, handle: String(handle), ...o });
+                return mongo.step ? mongo.step(kind, String(handle), o) : { collections: 0, views: 0, documents: 0, indexes: 0, notes: [], path: o.to };
+              },
+            ]),
+          )
+        : {}),
       dumpDatabase: async (handle, options = {}) => dbToFile('dump', handle, options),
+      importDatabase: async (handle, options = {}) => dbChange('import', handle, String(options.from || ''), options),
+      copyDatabase: async (from, to, options = {}) => dbChange('copy', from, String(to || ''), options),
       exportRows: async (handle, options = {}) => dbToFile('export', handle, options),
       openDatabase: async (spec = {}) => {
         need('database', 'open databases');
@@ -625,7 +1029,8 @@ const FilePilotAPI = Object.freeze({
     place: (path, server = null) => ({ path, server }),
 
     /** Run a step with its values; { message, log }. A test run only calls steps with "changes": false. */
-    async runStep(id, params = {}, { testRun = false, changed = [] } = {}) {
+    /** `without`: calls an older FilePilot does not have (e.g. ['importDatabase'] for 0.9.0); `stopAfter`: Stop after that many progress reports. */
+    async runStep(id, params = {}, { testRun = false, changed = [], allowProduction = false, without = [], stopAfter } = {}) {
       const def = (c.steps || []).find((s) => s.id === id);
       if (testRun && def?.changes !== false) throw new Error(`FilePilot does not call “${id}” in test runs: it does not say "changes": false`);
       const places = [];
@@ -638,8 +1043,9 @@ const FilePilotAPI = Object.freeze({
         }
         if (f.type === 'connection' && v) sshServer ??= v;
       }
-      const { ctx, log, progress } = context(places, { testRun, changed: permissions.has('uploads') ? changed : [] }, sshServer, { connection: null, step: true });
-      const r = await registered.steps.get(id)(params, ctx);
+      const { ctx, log, progress } = context(places, { testRun, mayChangeProduction: !!allowProduction, changed: permissions.has('uploads') ? changed : [] }, sshServer, { connection: null, step: true, allowProduction, stopAfter });
+      const given0 = without.length ? Object.freeze(Object.fromEntries(Object.entries(ctx).filter(([k]) => !without.includes(k)))) : ctx;
+      const r = await registered.steps.get(id)(params, given0);
       // Values for later steps: only those manifest.json declares ("outputs").
       const declared = (def?.outputs || []).map((o) => o.key);
       const given = r && typeof r === 'object' && r.values && typeof r.values === 'object' ? r.values : {};
@@ -767,6 +1173,20 @@ const FilePilotAPI = Object.freeze({
     /** Fill in a setting, as the user does on the plugin's page. */
     setSetting: (key, value) => void (record.settings[key] = String(value)),
 
+    /** An app event, as FilePilot sends it to listeners (FilePilotAPI.events.on). */
+    async emit(name, data) {
+      for (const fn of eventFns.get(String(name)) || []) await fn(JSON.parse(JSON.stringify(data ?? null)));
+    },
+
+    /** The marks the plugin gives a folder's files (registerDecorations): { connection, path, files: [{ name, isDir, size }] }. */
+    async decorate(folder) {
+      if (!decorate) throw new Error(`${manifest.name} marks no files (registerDecorations)`);
+      const r = await decorate(JSON.parse(JSON.stringify(folder)));
+      if (!Array.isArray(r)) throw new Error('registerDecorations: return a list of { name, badge, tone, tip }');
+      const names = new Set((folder.files || []).map((f) => f.name));
+      return JSON.parse(JSON.stringify(r)).filter((m) => names.has(m.name) && m.badge);
+    },
+
     /**
      * The HTML a panel shows now. `place`: { folder, state } for a panel
      * that follows a folder view or a tab opened with ctx.openTab; folder:
@@ -777,16 +1197,26 @@ const FilePilotAPI = Object.freeze({
       const panel = registered.panels.get(id);
       if (!panel) throw new Error(`No panel ${id}`);
       if (typeof panel.render !== 'function') throw new Error(`The panel ${id} has no render()`);
-      const drawn = await panel.render(place === undefined ? undefined : folderCtx(place));
-      // { html, grids }: the spreadsheets of its <fp-grid data-grid="…"> (record.grids).
+      // Every panel gets a ctx (FilePilot 0.9.1): one that follows nothing is given no files.
+      const drawn = await panel.render(folderCtx(place ?? {}));
+      // { html, grids, trees, charts, lists, json, logs }: the data of its parts (record.grids, record.parts).
       if (drawn && typeof drawn === 'object' && typeof drawn.html === 'string') {
         record.grids = JSON.parse(JSON.stringify(drawn.grids || {}));
         record.code = JSON.parse(JSON.stringify(drawn.code || {}));
         for (const id of Object.keys(record.grids)) if (!drawn.html.includes(`data-grid="${id}"`)) throw new Error(`The grid "${id}" has no <fp-grid data-grid="${id}"> in the HTML`);
+        record.parts = {};
+        for (const [kind, tag, attr] of [['trees', 'fp-tree', 'data-tree'], ['charts', 'fp-chart', 'data-chart'], ['lists', 'fp-list', 'data-list'], ['json', 'fp-json', 'data-json'], ['logs', 'fp-log', 'data-log']]) {
+          if (!drawn[kind]) continue;
+          record.parts[kind] = JSON.parse(JSON.stringify(drawn[kind]));
+          // Data without its element: shown nowhere (a typo, or a part drawn only sometimes).
+          for (const id of Object.keys(record.parts[kind])) if (!drawn.html.includes(`${attr}="${id}"`)) record.warnings.push(`render() gave ${kind}.${id}, but the HTML has no <${tag} ${attr}="${id}">`);
+        }
         return drawn.html;
       }
       if (typeof drawn !== 'string') throw new Error('render() must return an HTML string, or { html, grids }');
+      // Plain HTML: no parts drawn from data now (none left from a render before).
       record.grids = {};
+      record.parts = {};
       return drawn;
     },
 
@@ -797,9 +1227,12 @@ const FilePilotAPI = Object.freeze({
     async panelAction(id, action, values = {}, place) {
       const panel = registered.panels.get(id);
       if (!panel) throw new Error(`No panel ${id}`);
-      const r = typeof panel.onAction === 'function' ? await panel.onAction(action, values, place === undefined ? undefined : folderCtx(place)) : false;
+      const r = typeof panel.onAction === 'function' ? await panel.onAction(action, values, folderCtx(place ?? {})) : false;
       const redraw = typeof panel.onAction === 'function' && r !== false;
-      return { redraw, html: redraw ? await this.renderPanel(id, place) : undefined };
+      // { toast }: a message after the action (record.toasts).
+      const toast = r && typeof r === 'object' && r.toast ? JSON.parse(JSON.stringify(r.toast)) : undefined;
+      if (toast) record.toasts.push(toast);
+      return { redraw, ...(toast ? { toast } : {}), html: redraw ? await this.renderPanel(id, place) : undefined };
     },
 
     /** The bar a folder view shows above the file list for `folder` ({ root, path?, server? }). */
@@ -826,23 +1259,39 @@ const FilePilotAPI = Object.freeze({
      */
     async connect(config = {}) {
       if (!registered.protocol) throw new Error('This plugin has not registered a connection type');
-      const h = registered.protocol.handler;
-      const need = (name) => {
+      const handler = registered.protocol.handler;
+      const cfg = { host: '', port: null, username: null, credential_id: null, options: {}, ...config };
+      // FilePilot 0.9.1: open(config, conn) gives one object per connection; conn.ssh runs on the server it goes through.
+      const opened = typeof handler.open === 'function';
+      const h = opened
+        ? await handler.open(cfg, {
+            ssh: async (command) => {
+              need('ssh', 'run SSH commands');
+              record.commands.push(String(command));
+              return ssh ? ssh(String(command)) : '';
+            },
+          })
+        : handler;
+      if (!h || typeof h !== 'object') throw new Error('open() must return the connection (an object with listDir, readFile…)');
+      const need2 = (name) => {
         if (typeof h[name] !== 'function') throw new Error(`The plugin does not support ${name}`);
         return h[name].bind(h);
       };
-      const r = (await need('connect')({ host: '', port: null, username: null, credential_id: null, options: {}, ...config })) || {};
-      return {
+      const r = opened ? h : (await need2('connect')(cfg)) || {};
+      const self = {
         capabilities: { ...(r.capabilities ?? {}) },
+        banner: opened && h.banner ? JSON.parse(JSON.stringify(h.banner)) : null,
+        /** A button of the banner (onAction), as FilePilot presses it. */
+        action: async (id) => need2('onAction')(String(id)),
         async list(path) {
-          const entries = await need('listDir')(path);
+          const entries = await need2('listDir')(path);
           if (!Array.isArray(entries)) throw new Error('listDir must return a list of entries');
           return Array.from(entries, (e, i) => checkEntry(e, `listDir('${path}')[${i}]`));
         },
-        stat: async (path) => checkEntry(await need('stat')(path), `stat('${path}')`),
+        stat: async (path) => checkEntry(await need2('stat')(path), `stat('${path}')`),
         /** The whole file (from `offset`), through onChunk and onEnd. */
         async read(path, offset = 0) {
-          const read = need('readFile');
+          const read = need2('readFile');
           const chunks = [];
           await new Promise((resolve, reject) => {
             let done = false;
@@ -880,19 +1329,22 @@ const FilePilotAPI = Object.freeze({
         /** Upload `data` in chunks of `chunkSize` bytes. */
         async write(path, data, { offset = 0, chunkSize = 64 * 1024 } = {}) {
           const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
-          const session = await need('writeFileStart')(path, offset, bytes.length);
+          const session = await need2('writeFileStart')(path, offset, bytes.length);
           if (!session || typeof session.writeChunk !== 'function') throw new Error('writeFileStart must return { writeChunk, writeEnd }');
           for (let i = 0; i < bytes.length; i += chunkSize) await session.writeChunk(bytes.slice(i, i + chunkSize));
           if (typeof session.writeEnd === 'function') await session.writeEnd();
         },
-        mkdir: (path, recursive = false) => need('mkdir')(path, recursive),
-        rmdir: (path, recursive = false) => need('rmdir')(path, recursive),
-        delete: (path) => need('deleteFile')(path),
-        rename: (from, to) => need('rename')(from, to),
+        mkdir: (path, recursive = false) => need2('mkdir')(path, recursive),
+        rmdir: (path, recursive = false) => need2('rmdir')(path, recursive),
+        delete: (path) => need2('deleteFile')(path),
+        rename: (from, to) => need2('rename')(from, to),
         disconnect: async () => {
-          if (typeof h.disconnect === 'function') await h.disconnect();
+          if (opened) {
+            if (typeof h.close === 'function') await h.close();
+          } else if (typeof h.disconnect === 'function') await h.disconnect();
         },
       };
+      return self;
     },
 
     /** The HTML a preview shows for a file. */

@@ -34,6 +34,11 @@ pub struct Route {
     /// Saved connections by id (when not `all`).
     #[serde(default)]
     pub profiles: Vec<String>,
+    /// With `all`: saved connections that go directly all the same (e.g. a
+    /// server that refuses Tor). Every other connection, new ones too, still
+    /// goes through the route.
+    #[serde(default)]
+    pub except: Vec<String>,
 }
 
 pub async fn load(pool: &SqlitePool) -> Vec<Route> {
@@ -59,9 +64,10 @@ pub async fn save(pool: &SqlitePool, routes: &[Route]) -> Result<(), String> {
 
 /// The route that carries a connection (a saved one by its id), if any.
 pub fn route_for<'a>(routes: &'a [Route], profile_id: Option<&str>) -> Option<&'a Route> {
-    routes
-        .iter()
-        .find(|r| r.all || profile_id.is_some_and(|id| r.profiles.iter().any(|p| p == id)))
+    routes.iter().find(|r| {
+        let named = |list: &[String]| profile_id.is_some_and(|id| list.iter().any(|p| p == id));
+        (r.all && !named(&r.except)) || named(&r.profiles)
+    })
 }
 
 /// Connection types whose traffic FilePilot can send through a proxy.
@@ -145,6 +151,7 @@ mod tests {
             password: Some("x".into()),
             all,
             profiles: profiles.iter().map(|s| s.to_string()).collect(),
+            except: Vec::new(),
         }
     }
 
@@ -156,6 +163,15 @@ mod tests {
         assert!(route_for(&routes, None).is_none());
         let all = vec![tor(true, &[])];
         assert!(route_for(&all, None).is_some() && route_for(&all, Some("p9")).is_some());
+        // All but one: that one goes directly, every other (and unsaved ones) still through it.
+        let mut but = tor(true, &[]);
+        but.except = vec!["p2".into()];
+        let but = vec![but];
+        assert!(route_for(&but, Some("p2")).is_none());
+        assert!(route_for(&but, Some("p1")).is_some() && route_for(&but, None).is_some());
+        // Routes saved before "except" existed read as none left out.
+        let old: Route = serde_json::from_str(r#"{"owner":"t","label":"Tor","proxyType":"socks5","host":"127.0.0.1","port":9150,"all":true}"#).unwrap();
+        assert!(old.except.is_empty() && route_for(&[old], Some("p2")).is_some());
     }
 
     #[test]

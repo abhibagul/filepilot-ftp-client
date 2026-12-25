@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useFileMarks } from '../../lib/pluginFileMarks';
 import { useShallow } from 'zustand/react/shallow';
 import { createPortal } from 'react-dom';
 import {
@@ -93,6 +94,15 @@ interface FileRowProps {
   idNames?: IdNames;
 }
 
+const MARK_TONE: Record<string, string> = {
+  ok: 'bg-accent-green/15 text-accent-green',
+  warn: 'bg-accent-amber/15 text-accent-amber',
+  error: 'bg-accent-red/15 text-accent-red',
+  info: 'bg-accent-cyan/15 text-accent-cyan',
+  none: 'bg-surface-2 border border-border text-text-secondary',
+};
+const EMPTY_NAMES: Record<string, string> = {};
+
 export function FileRow({
   pane,
   entry,
@@ -147,6 +157,9 @@ export function FileRow({
       }))
     );
 
+  // Marks from plugins (registerDecorations).
+  const marks = useFileMarks((s) => s.marks[pane][entry.name]);
+  const pluginNames = usePluginStore(useShallow((s) => (marks ? Object.fromEntries(s.plugins.map((p) => [p.manifest.id, p.manifest.name])) : EMPTY_NAMES)));
   const gitStatus = (pane === 'local' && !leftConnectionId)
     ? localGitStatuses[entry.name] || null
     : null;
@@ -789,6 +802,15 @@ export function FileRow({
           >
             {entry.name}
           </span>
+          {marks?.map((m, i) => (
+            <span
+              key={`${m.pluginId}-${i}`}
+              title={m.tip ? `${m.tip} · ${pluginNames[m.pluginId] ?? 'A plugin'}` : pluginNames[m.pluginId]}
+              className={`shrink-0 h-4 px-1.5 rounded-full text-[10px] font-semibold leading-4 ${MARK_TONE[m.tone ?? 'none']}`}
+            >
+              {m.badge}
+            </span>
+          ))}
           {gitStatus && (
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${

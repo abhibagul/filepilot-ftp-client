@@ -25,6 +25,10 @@ pub struct WebRequest {
     /// Through this plugin's route (Tor): the plugin's id, set by the app.
     #[serde(default)]
     pub route_owner: Option<String>,
+    /// Through a saved SSH connection (port forwarding), for a service only the server reaches (its 127.0.0.1):
+    /// the address is as the server sees it. Set by the app once the person allowed that server.
+    #[serde(default)]
+    pub via: Option<crate::commands::ssh::SshCredentials>,
 }
 
 fn default_method() -> String {
@@ -82,7 +86,41 @@ pub async fn web_request(state: tauri::State<'_, crate::AppState>, request: WebR
         ),
         None => None,
     };
+    // Through an SSH server: forward a port here to the service as the server sees it.
+    if let Some(creds) = request.via.clone() {
+        let url = reqwest::Url::parse(request.url.trim()).map_err(|e| format!("Not a web address ({}): {}", request.url, e))?;
+        let host = url.host_str().ok_or("The address has no host")?.to_string();
+        let port = url.port_or_known_default().unwrap_or(80);
+        let tunnel = crate::commands::database::open_tunnel(&state, &creds, &host, port).await?;
+        let r = send_tunneled(request, tunnel.port).await;
+        drop(tunnel);
+        return r;
+    }
     send_via(request, proxy).await
+}
+
+/// A request through a forwarded port: the name kept (its certificate checked), the connection made to 127.0.0.1:<port>.
+pub async fn send_tunneled(mut request: WebRequest, local_port: u16) -> Result<WebResponse, String> {
+    let mut url = reqwest::Url::parse(request.url.trim()).map_err(|e| format!("Not a web address ({}): {}", request.url, e))?;
+    let host = url.host_str().ok_or("The address has no host")?.to_string();
+    let local = std::net::SocketAddr::from(([127, 0, 0, 1], local_port));
+    let mut builder = reqwest::Client::builder().user_agent(concat!("FilePilot/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(60)).redirect(reqwest::redirect::Policy::none());
+    if host.parse::<IpAddr>().is_ok() || host.starts_with('[') {
+        // An address, not a name: sent to the forwarded port, its Host header kept.
+        let original = format!("{}{}", host, url.port().map(|p| format!(":{}", p)).unwrap_or_default());
+        url.set_host(Some("127.0.0.1")).map_err(|e| e.to_string())?;
+        url.set_port(Some(local_port)).map_err(|_| "Could not use the forwarded port".to_string())?;
+        request.headers.entry("Host".into()).or_insert(original);
+        if url.scheme() == "https" {
+            builder = builder.danger_accept_invalid_certs(true);
+        }
+    } else {
+        builder = builder.resolve(&host, local);
+        let _ = url.set_port(Some(local_port));
+    }
+    request.url = url.to_string();
+    let client = builder.build().map_err(|e| e.to_string())?;
+    send_with(client, request).await
 }
 
 #[cfg(test)]
@@ -126,6 +164,11 @@ pub async fn send_via(request: WebRequest, proxy: Option<String>) -> Result<WebR
         builder = builder.redirect(reqwest::redirect::Policy::limited(5));
     }
     let client = builder.build().map_err(|e| e.to_string())?;
+    send_with(client, request).await
+}
+
+async fn send_with(client: reqwest::Client, request: WebRequest) -> Result<WebResponse, String> {
+    let url = reqwest::Url::parse(request.url.trim()).map_err(|e| format!("Not a web address ({}): {}", request.url, e))?;
 
     let method = reqwest::Method::from_bytes(request.method.trim().to_uppercase().as_bytes()).map_err(|_| format!("Unknown method {}", request.method))?;
     let mut req = client.request(method, url);
@@ -181,12 +224,13 @@ mod tests {
             body: None,
             public_only: true,
             route_owner: None,
+            via: None,
         })
         .await
         .unwrap_err();
         assert!(err.contains("local network"), "{}", err);
         let err = send_via(
-            WebRequest { method: "GET".into(), url: "http://localhost:8080/".into(), headers: HashMap::new(), body: None, public_only: true, route_owner: None },
+            WebRequest { method: "GET".into(), url: "http://localhost:8080/".into(), headers: HashMap::new(), body: None, public_only: true, route_owner: None, via: None },
             Some("socks5h://127.0.0.1:9".into()),
         )
         .await
@@ -199,6 +243,7 @@ mod tests {
             body: None,
             public_only: false,
             route_owner: None,
+            via: None,
         })
         .await
         .unwrap_err();

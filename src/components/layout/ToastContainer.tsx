@@ -43,7 +43,9 @@ export function ToastContainer() {
         >
           {getIcon(toast.type)}
           <div className="flex-1 min-w-0 break-words select-text text-[11px] font-semibold text-text-primary leading-snug font-sans">
-            {toast.message}
+            {toast.title && <div className="font-bold text-[12px] mb-0.5">{toast.title}</div>}
+            <span className={toast.title ? 'font-normal text-text-secondary' : undefined}>{toast.message}</span>
+            {toast.source && <div className="mt-1 text-[10.5px] font-normal text-text-muted">{toast.source}</div>}
             {toast.actions && toast.actions.length > 0 && (
               <div className="mt-2 flex items-center gap-1.5">
                 {toast.actions.map((a) => (
@@ -51,8 +53,9 @@ export function ToastContainer() {
                     key={a.label}
                     type="button"
                     onClick={() => {
-                      removeToast(toast.id);
+                      // The choice first: closing then says nothing was chosen.
                       a.onClick();
+                      removeToast(toast.id);
                     }}
                     className="h-6 px-2.5 rounded-md border border-border bg-surface-1 hover:bg-surface-hover text-[11px] font-semibold text-text-primary cursor-pointer"
                   >

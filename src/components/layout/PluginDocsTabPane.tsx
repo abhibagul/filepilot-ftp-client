@@ -1,5 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow, Waypoints, GitBranch, SquareTerminal, Database, Table2 , Keyboard } from 'lucide-react';
+import { create } from 'zustand';
+import { KitGallery } from '../plugins/KitGallery';
+import { Globe, Puzzle, Download, ShieldCheck, Power, Rocket, FileJson, Workflow, MousePointerClick, Eye, Server, LayoutPanelLeft, KeyRound, Bug, Send, Code2, Copy, AppWindow, Waypoints, GitBranch, SquareTerminal, Database, Table2, Keyboard, Network, Bell, Radio, FolderOpen, Palette } from 'lucide-react';
 import { PERMISSIONS, PERMISSION_TEXT } from '../../lib/pluginContributions';
 import { PLUGIN_TYPES, starterFiles } from '../../lib/pluginStarter';
 import { PANEL_ICON_NAMES } from '../plugins/PluginParts';
@@ -35,7 +37,25 @@ const PARTS = [
       { id: 'grids', label: 'Spreadsheets in panels', icon: Table2 },
       { id: 'servers', label: 'Server panels and the terminal', icon: SquareTerminal },
       { id: 'databases', label: 'Databases', icon: Database },
+      { id: 'network', label: 'Network connections', icon: Network },
       { id: 'settings', label: 'Settings', icon: KeyRound },
+    ],
+  },
+  {
+    title: 'The plugin kit (0.9.1)',
+    sections: [
+      { id: 'kit', label: 'Panel parts', icon: LayoutPanelLeft },
+      { id: 'look', label: 'Your own look', icon: Palette },
+      { id: 'ui', label: 'Dialogs, toasts, quick picks', icon: MousePointerClick },
+      { id: 'storage', label: 'Storage', icon: Database },
+      { id: 'frame', label: 'Badges and the status bar', icon: Bell },
+      { id: 'events', label: 'App events and file marks', icon: Radio },
+      { id: 'pickers', label: 'Files people pick', icon: FolderOpen },
+    ],
+  },
+  {
+    title: 'Testing and publishing',
+    sections: [
       { id: 'debug', label: 'Testing and debugging', icon: Bug },
       { id: 'publish', label: 'Publishing', icon: Send },
       { id: 'api', label: 'The whole API', icon: Code2 },
@@ -108,7 +128,45 @@ function Table({ rows, head }: { rows: [string, string][]; head: [string, string
 
 const starter = starterFiles('Word tools');
 
+/** Which the guide's tab shows: the guide, or the plugin kit's gallery (Plugins → ⋯ → Plugin kit). */
+export const useDocsView = create<{ view: 'guide' | 'kit' }>(() => ({ view: 'guide' }));
+
 export function PluginDocsTabPane() {
+  const view = useDocsView((s) => s.view);
+  const tab = (v: 'guide' | 'kit', label: string, Icon: typeof Puzzle) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={view === v}
+      onClick={() => useDocsView.setState({ view: v })}
+      className={`h-7 px-3 inline-flex items-center gap-1.5 rounded-md border-none text-xs font-semibold cursor-pointer ${view === v ? 'bg-surface-3 text-text-primary shadow-sm' : 'bg-transparent text-text-secondary hover:text-text-primary'}`}
+    >
+      <Icon size={13} aria-hidden /> {label}
+    </button>
+  );
+  return (
+    <div className="flex-1 flex flex-col min-h-0 bg-surface-2">
+      <div className="shrink-0 flex items-center gap-3 px-4 h-11 border-b border-border">
+        <div role="tablist" aria-label="Plugin guide or kit" className="flex p-0.5 rounded-lg border border-border bg-surface-1">
+          {tab('guide', 'Guide', Puzzle)}
+          {tab('kit', 'Plugin kit', LayoutPanelLeft)}
+        </div>
+        <span className="text-[11.5px] text-text-muted truncate">
+          {view === 'kit' ? 'Every part and API, live: try it, copy its code.' : 'How plugins work, and how to make one.'}
+        </span>
+      </div>
+      {view === 'kit' ? (
+        <div className="@container flex-1 min-h-0 flex p-3">
+          <KitGallery />
+        </div>
+      ) : (
+        <PluginGuide />
+      )}
+    </div>
+  );
+}
+
+function PluginGuide() {
   const bodyRef = useRef<HTMLDivElement>(null);
   const [current, setCurrent] = useState('what');
   const go = (id: string) => {
@@ -218,8 +276,9 @@ export function PluginDocsTabPane() {
           <Section id="start" title="Start in a minute">
             <ol className="list-decimal pl-5 space-y-2 text-[13px] text-text-secondary leading-relaxed">
               <li>
-                <b>Plugins → ⋯ → New plugin…</b>, give it a name and choose a folder. FilePilot makes a working plugin there (a
-                workflow step, a command and a preview) and loads it.
+                <b>Plugins → ⋯ → New plugin…</b>: choose what kind (a panel app, workflow steps, a service over the network, a
+                connection type, a file preview, or blank), give it a name and a folder. FilePilot makes a working plugin of that kind
+                there and loads it.
               </li>
               <li>
                 Open the folder in your editor. <code className={c}>filepilot-plugin.d.ts</code> gives it the API’s types.
@@ -227,7 +286,11 @@ export function PluginDocsTabPane() {
               <li>
                 Change <code className={c}>index.js</code> and save: FilePilot reloads the plugin at once (marked <b>Developing</b>).
               </li>
-              <li>Try it: right-click a .txt file → Count words, or add the “Count lines” step to a workflow.</li>
+              <li>Try it: a panel app’s button is in the activity bar; workflow steps show among the blocks of a workflow.</li>
+              <li>
+                Its page (Plugins → the plugin) has an <b>Inspector</b>: every call it makes, how long each took, and for one that failed,
+                why and which line of your code made it.
+              </li>
             </ol>
             <P>Already have a plugin folder? <b>Plugins → ⋯ → Load a plugin folder…</b> runs it from where it is, with the same reloading.</P>
             <P>
@@ -250,6 +313,8 @@ export function PluginDocsTabPane() {
                 ['README.md, CHANGELOG.md', 'Files next to manifest.json, shown on the plugin’s page (Overview, Changelog) in Markdown. Images and HTML are not shown.'],
                 ['entry', 'The JavaScript file (default index.js), inside the folder.'],
                 ['permissions', `Any of: ${PERMISSIONS.join(', ')}. Ask for as little as you can.`],
+                ['accent', 'Its own colour, "#rrggbb" (FilePilot 0.9.1): its panels use it in place of FilePilot’s green for primary buttons, what is chosen, charts and icons; text on it stays readable, errors and warnings keep FilePilot’s colours.'],
+                ['permission_reasons', 'Why it asks for each permission, one short sentence each (at most 200 characters): { "network": "To reach Cloudflare’s API with the token you give it." }. Shown under the permission when people install or update it (FilePilot 0.9.1); FilePilot’s own limits are shown with it.'],
                 ['contributes.steps', 'Workflow steps (see below).'],
                 ['contributes.commands', 'Right-click and palette commands.'],
                 ['contributes.previews', 'File previews.'],
@@ -507,6 +572,9 @@ FilePilotAPI.registerPanel('counter', {
                 ['button[data-shortcut="ctrl+p"]', 'That key runs the button’s action while the panel has the keys (Ctrl, Alt, Shift and a key, or F1–F12).'],
                 ['data-resize="list"', 'A part of a flex row (or column) people drag to size: FilePilot puts a handle on its edge and keeps the size, per panel, each time it is drawn. data-resize-edge: right (default), left, bottom or top; data-resize-min / data-resize-max in pixels. Double-click the handle for the plugin’s own size again; arrow keys work too.'],
                 ['data-tip="…", fp-info, tip-below', 'A tooltip on hover and keyboard focus, drawn by FilePilot above the whole panel: no card or scrolling box cuts it off, and it moves to stay in the window. tip-below puts it under the element. fp-info is a small “i” to hang an explanation on (give it tabindex="0").'],
+                ['data-tip-title="…", data-tip with lines', 'A tooltip as a small card (FilePilot 0.9.1): data-tip-title is its bold title, and each line of data-tip is a row: "Label⇥value" (a tab between them) for a label and its value, any other line a note. Text only, never HTML. Older FilePilot shows the lines as one paragraph.'],
+                ['data-tip-sub, data-tip-tone, data-tip-tags', 'More of the card: a line under the title; its colour (ok, warn, error, info, brand or #rrggbb: the stripe on top, the dot, the tags); tags as small pills ("Fast, Stable").'],
+                ['data-tip-part="id"', 'The card shows a copy of a part you drew, under its title, in place of data-tip’s lines: put it in the panel hidden, <div hidden id="…">…</div> (its first child may set its own display). Your styles and SVG apply; --tip-tone is the card’s colour. In the copy ids, data-action and tabindex are taken out and buttons and fields made inert, so draw without url(#id) references. Keep data-tip: it is what older FilePilot shows.'],
                 ['fp-tabs > button[aria-selected]', 'A row of tabs inside the panel (each a button with data-action).'],
               ]}
             />
@@ -595,7 +663,16 @@ if (!res.ok) throw new Error('The API answered ' + res.status);`}</Code>
               <code className={c}>{'reconnect({ renew: true })'}</code> for a new address. With <code className={c}>programs</code>,{' '}
               <code className={c}>startProgram(name, program, args)</code> keeps a program such as tor running without a window (FilePilot
               stops it when the plugin is turned off and when FilePilot closes), <code className={c}>programStatus(name)</code> gives its last
-              lines, and <code className={c}>dataFolder()</code> a folder of the plugin's own for its state.
+              lines, and <code className={c}>dataFolder()</code> a folder of the plugin's own for its state. A program starts in that folder,
+              or with <code className={c}>{'{ cwd }'}</code> set to the program's own folder (where tor finds its bridge program by a relative path).
+            </P>
+            <P>
+              FilePilot 0.9.1 and later: with <code className={c}>all: true</code>, <code className={c}>except: [ids]</code> lets some saved
+              connections go directly (a server that refuses Tor) while every other, new ones too, stays on the route.{' '}
+              <code className={c}>connections()</code> also says whether each is <code className={c}>open</code>, and its{' '}
+              <code className={c}>failure</code>: why it last failed through your route, its address left out.{' '}
+              <code className={c}>tryConnection(id)</code> connects a saved connection your route carries and closes it again:{' '}
+              <code className={c}>{'{ ok }'}</code> or <code className={c}>{'{ ok: false, error }'}</code>, e.g. to try it on a new circuit.
             </P>
             <Code copy>{`const folder = await FilePilotAPI.dataFolder();
 await FilePilotAPI.startProgram('tor', torPath, ['--SocksPort', '127.0.0.1:9350', '--DataDirectory', folder + '/tor']);
@@ -675,7 +752,7 @@ JSON.parse(r.body);                                      // { IsTor: true, IP: '
 
           <Section id="databases" title="Databases">
             <P>
-              With the <code className={c}>database</code> permission a plugin opens MySQL, MariaDB, PostgreSQL and SQLite databases through{' '}
+              With the <code className={c}>database</code> permission a plugin opens MySQL, MariaDB, PostgreSQL and SQLite databases (and MongoDB, below) through{' '}
               <code className={c}>FilePilotAPI.db</code>. <code className={c}>{"open({ engine, host, port, user, password, database, via })"}</code>{' '}
               connects directly, or with <code className={c}>via</code> (a saved SSH connection's id from <code className={c}>db.servers()</code>)
               through that server, so a database only the server can reach (127.0.0.1:3306) works from here. The person allows each server once.
@@ -715,6 +792,54 @@ await FilePilotAPI.db.dump(db.handle, { name: 'shop' });   // the person picks w
               <code className={c}>db.snapshots</code> lists them); a database on a production server only when the workflow may change
               production servers.
             </P>
+            <P>
+              <b>MongoDB</b> (FilePilot 0.9.1, the same permission): <code className={c}>FilePilotAPI.mongo</code>.{' '}
+              <code className={c}>{"open({ uri | host, port, user, secret, authSource, tls, via, readOnly, production })"}</code> takes a{' '}
+              <code className={c}>mongodb://</code> or <code className={c}>mongodb+srv://</code> address (Atlas) or a host, directly or with{' '}
+              <code className={c}>via</code> through a saved SSH connection (a direct connection to the server it sees; Atlas only directly).
+              Documents are extended JSON both ways: canonical out, so every type is kept (<code className={c}>{'{ $oid }'}</code>,{' '}
+              <code className={c}>{'{ $date }'}</code>, <code className={c}>{'{ $numberInt }'}</code>, <code className={c}>{'{ $numberDecimal }'}</code>…),
+              canonical or relaxed in. <code className={c}>databases</code>, <code className={c}>collections</code>, <code className={c}>find</code> (at most
+              1000), <code className={c}>count</code>, <code className={c}>aggregate</code>, <code className={c}>insertOne</code> …{' '}
+              <code className={c}>deleteMany</code> and <code className={c}>command</code> work on it; a <code className={c}>readOnly</code> connection
+              refuses writes, writing pipelines ($out, $merge) and commands that change anything, and no plugin runs shutdown or the like.
+            </P>
+            <P>
+              <code className={c}>export</code> (JSON, JSON lines, CSV with dotted columns), <code className={c}>import</code>,{' '}
+              <code className={c}>backup</code> and <code className={c}>restore</code> (FilePilot's .mongo.gz: collections with their options,
+              validators, indexes and views, every document's types) and <code className={c}>copy</code> use files the person picks, with a progress
+              card and Stop; FilePilot asks before changing data. <code className={c}>{'snapshot(handle, { db, collections, filter })'}</code> keeps a
+              backup in FilePilot's folder without asking (with a filter, only the documents about to change); steps use{' '}
+              <code className={c}>ctx.openMongo</code>, <code className={c}>ctx.mongoBackup</code>, <code className={c}>mongoExport</code>,{' '}
+              <code className={c}>mongoRestore</code>, <code className={c}>mongoImport</code> and <code className={c}>mongoCopy</code> as they do for SQL.
+            </P>
+            <Code copy>{`const m = await FilePilotAPI.mongo.open({ uri: 'mongodb+srv://shop@cluster0.x1y2z.mongodb.net/', secret: 'atlas' });
+const docs = await FilePilotAPI.mongo.find(m.handle, 'shop', 'orders', { status: 'paid' }, { sort: { createdAt: -1 }, limit: 20 });
+docs[0]._id;   // { $oid: '6768f1c2a91e4b0d3c8e21a3' }
+// Change a document only if it is still as you read it:
+const r = await FilePilotAPI.mongo.updateOne(m.handle, 'shop', 'orders', { _id: docs[0]._id, status: 'paid' }, { $set: { status: 'refunded' } });
+if (r.matched === 0) { /* someone changed it meanwhile */ }`}</Code>
+          </Section>
+
+          <Section id="network" title="Network connections">
+            <P>
+              With the <code className={c}>sockets</code> permission (FilePilot 0.9.1) a plugin connects to any service and speaks its
+              protocol itself: Redis, MQTT, SMTP, a game server, your own app. <code className={c}>{'FilePilotAPI.net.connect({ host, port, tls, via })'}</code>{' '}
+              gives a connection to <code className={c}>write</code> text or bytes to, and <code className={c}>read</code>,{' '}
+              <code className={c}>readExact(n)</code>, <code className={c}>readUntil(delimiter)</code> or <code className={c}>readLine()</code> from.
+              FilePilot does the TLS, with the system's certificates (<code className={c}>insecureTls</code> for a self-signed one).
+            </P>
+            <P>
+              Internet addresses connect at once. An address on this computer or the local network (localhost, 192.168…) is asked of the
+              person once, for that address and port; FilePilot looks the name up itself and connects to the address it allowed. A service
+              only a server reaches (its 127.0.0.1) goes through a saved SSH connection: <code className={c}>via</code> is its id (from{' '}
+              <code className={c}>FilePilotAPI.net.servers()</code>, names only), and the person allows that server once. A plugin holds at most 32 connections; they close when it is turned off. Web services there
+              need no protocol of your own: <code className={c}>{"FilePilotAPI.http('http://127.0.0.1:9200/_cat/indices', { via })"}</code>.
+            </P>
+            <Code copy>{`const s = await FilePilotAPI.net.connect({ host: 'cache.example.com', port: 6380, tls: true });
+await s.write('*1\\r\\n$4\\r\\nPING\\r\\n');   // Redis's protocol, RESP
+await s.readLine();                                  // '+PONG'
+await s.close();`}</Code>
           </Section>
 
           <Section id="settings" title="Settings">
@@ -757,17 +882,187 @@ FilePilotAPI.registerCheck(async () => {
 });`}</Code>
           </Section>
 
+          <div className="text-[11px] font-bold uppercase tracking-wider text-text-muted -mb-8">The plugin kit (FilePilot 0.9.1)</div>
+
+          <Section id="kit" title="Panel parts">
+            <P>
+              Beside its look, the kit has parts FilePilot draws and wires itself, so a plugin writes a tag and gives its data, never a
+              tree, a chart or a menu of its own. <b>Plugins → ⋯ → Plugin kit</b> shows each one live: try its options, see what onAction
+              gets, copy its code. Parts that show data take it from what <code className={c}>render()</code> returns, by the
+              element’s name; the others are drawn from their own HTML.
+            </P>
+            <Table
+              head={['Part', 'What it is']}
+              rows={[
+                ['<fp-tree data-tree="id">', 'A tree from render()’s trees[id]: what is open, chosen and ticked stays; children given \'later\' are asked for with tree-open:<id>.'],
+                ['<fp-list data-list="id">', 'A long list from lists[id] ({ rows, total }): only what shows is drawn; data-more asks for the next ones.'],
+                ['<fp-chart data-chart="id">', 'Lines, areas, bars, stacked bars, donuts, meters from charts[id], with a legend and a card on hover. <fp-spark values="…"> for a sparkline.'],
+                ['<fp-json data-json="id">', 'A value folded open to a depth, its types in colour; data-ejson reads MongoDB’s extended JSON.'],
+                ['<fp-log data-log="id">', 'Lines as a log: errors stand out, terminal colours kept, it follows new lines; data-tools adds find, Wrap, Follow.'],
+                ['<fp-dialog heading open>', 'A dialog over the panel while it has open; Escape, ✕ and a click outside run data-close.'],
+                ['data-menu, <fp-menu id>', 'A menu under its button (icons, keys, ticks, submenus); data-context-menu opens it on a right-click, with values.context.'],
+                ['data-popover, <fp-popover id>', 'A small form under its button.'],
+                ['data-required, data-min, data-pattern…', 'Fields that check themselves before a primary button’s action: onAction never sees a bad form.'],
+                ['<fp-segmented>, <fp-chips>, <fp-pager>, <fp-steps>', 'One of a few choices, tags, pages, set-up steps.'],
+                ['<fp-markdown>, <fp-skeleton>, <fp-meter>, <fp-drop>', 'Text as Markdown (safely), loading lines, a meter, files dropped on the panel (values.files, readable in that action).'],
+                ['.fp-timeline, dl.fp-props, [data-copy], .fp-tabs > button[data-close]', 'A timeline, labels and values, a copy button, tabs that close.'],
+              ]}
+            />
+            <Code copy>{`FilePilotAPI.registerPanel('files', {
+  title: 'Files',
+  render: () => ({
+    html: '<fp-tree data-tree="site" data-action="open" data-checkboxes></fp-tree>',
+    trees: { site: [{ id: 'public', label: 'public', icon: 'Folder', children: 'later' }] },
+  }),
+  onAction: async (action, values) => {
+    // 'tree-open:public' → give its children in the next render; 'open:<id>' when one is chosen
+    // values.site: the ticked ids
+    return { toast: { text: 'Done', tone: 'ok' } }; // optional: a toast after the action
+  },
+});`}</Code>
+          </Section>
+
+          <Section id="look" title="Your own look">
+            <P>
+              Panels start in FilePilot’s look, light or dark as the app is. A plugin makes them its own in three ways, from the lightest:
+              its colour (<code className={c}>"accent"</code> in the manifest), the kit’s tokens in a <code className={c}>&lt;style&gt;</code> of
+              its HTML, and the options of each part. <b>Plugin kit → Theme</b> tries them live and writes the style to copy.
+            </P>
+            <Code copy>{`render: () => \`<style>
+  :host {
+    --fp-accent: #7c3aed;     /* or "accent" in the manifest */
+    --fp-radius: 4px;         /* corners: --fp-radius-md and -lg follow */
+    --fp-font-size: 12.5px;
+  }
+</style>
+<div class="fp-compact">…your panel…</div>\`,`}</Code>
+            <Table
+              head={['Token', 'What it sets']}
+              rows={[
+                ['--fp-accent, --fp-brand', 'Primary buttons, what is chosen, focus rings, icons'],
+                ['--fp-radius, --fp-radius-md, --fp-radius-lg', 'Corners: controls, cards, dialogs'],
+                ['--fp-font, --fp-font-mono, --fp-font-size', 'Text'],
+                ['--fp-control-h, --fp-control-h-sm, --fp-row-h', 'Buttons and fields; rows of trees, lists and menus'],
+                ['--fp-pad, --fp-gap', 'The panel’s padding; the space between its parts'],
+                ['--fp-shadow', 'Menus, popovers, dialogs'],
+                ['--fp-chart-1 … --fp-chart-6', 'The colours of chart series without a tone of their own'],
+                ['class="fp-compact" | "fp-comfortable"', 'The density: on the first element, of the whole panel; on any other, of that part'],
+              ]}
+            />
+            <P>
+              Set on <code className={c}>:host</code> a token holds for the whole panel; set on an element (<code className={c}>style="--fp-row-h: 34px"</code>)
+              only for that part. Errors, warnings and the light or dark theme stay FilePilot’s, so a panel still reads as part of the app.
+            </P>
+            <Table
+              head={['Part', 'Its options']}
+              rows={[
+                ['<fp-list>', 'columns: [{ key, title, width, align, sort }] and row cells (a table; a header click sorts, data-sort="sort" leaves it to you); actions: buttons on each row (<id>:<row id>); a row’s badgeColor ("#rrggbb"); data-multiple; data-row-menu="menu"'],
+                ['<fp-tree>', 'trees[id] = { nodes, actions } (buttons on each node); a node’s badge, tone, badgeColor and own actions; data-lines (guide lines), data-indent; data-folders="toggle" (a click opens a folder); data-row-menu'],
+                ['<fp-chart>', 'A series’ color ("#rrggbb"); lines: [{ value, label, tone }] across it; smooth; legend: false; grid: false; data-action="point" (point:<index>, values.x)'],
+                ['<fp-dialog>', 'data-size="sm | md | lg | full"; data-placement="right" (a drawer); data-no-dismiss (a click outside keeps it)'],
+                ['data-menu, data-popover', 'data-align="end": lined up with the button’s right edge'],
+                ['<fp-json>, <fp-log>', 'data-tools: expand, collapse and copy; find, a level filter (all, warnings, errors), wrap and follow'],
+                ['<fp-segmented>', 'Options as value:Label:Icon (value::Icon shows the icon only, its label as a tip); data-size="small"'],
+              ]}
+            />
+          </Section>
+
+          <Section id="ui" title="Dialogs, toasts and quick picks">
+            <P>
+              <code className={c}>FilePilotAPI.ui</code> shows FilePilot’s own dialogs from anywhere in a plugin: a panel, a timer, an
+              event. Each says which plugin asks; one question at a time.
+            </P>
+            <Code copy>{`const { ok, checked } = await FilePilotAPI.ui.confirm({ title: 'Flush the cache?', text: 'Its keys go.', danger: true, confirmLabel: 'Flush', checkbox: 'Keep sessions' });
+const values = await FilePilotAPI.ui.form({ title: 'New check', fields: [{ key: 'url', label: 'Address', type: 'text', required: true }] }); // as ctx.ask
+const id = await FilePilotAPI.ui.pick({ placeholder: 'Choose a server', items: [{ id: 'web', title: 'prod-web', sub: 'production', icon: 'Server' }] });
+const choice = await FilePilotAPI.ui.toast({ title: 'mail is down', text: 'No answer for 4 minutes.', tone: 'error', actions: [{ id: 'open', label: 'Open it' }] });
+await FilePilotAPI.ui.openLink('https://status.example.com');   // http(s) or mailto, one every 2 seconds
+await FilePilotAPI.ui.copy('https://status.example.com');`}</Code>
+          </Section>
+
+          <Section id="storage" title="Storage">
+            <P>
+              JSON values by name, kept with the plugin and removed with it: lists, what was last chosen, caches. Up to 1 MB a value,
+              500 names and 5 MB in all. For a secret (a token, a password), use <code className={c}>saveSecret</code>: it goes to the
+              system keychain.
+            </P>
+            <Code copy>{`const checks = await FilePilotAPI.storage.get('checks', []);
+checks.push({ url, every: 5 });
+await FilePilotAPI.storage.set('checks', checks);   // undefined removes it
+await FilePilotAPI.storage.delete('old');
+const names = await FilePilotAPI.storage.keys();`}</Code>
+          </Section>
+
+          <Section id="frame" title="Badges and the status bar">
+            <P>
+              A count (or a short word) on a panel’s button in the activity bar, its title now, and up to 3 items in the status bar;
+              clicking an item opens the panel or runs the command it names. They go when the plugin is turned off.
+            </P>
+            <Code copy>{`await FilePilotAPI.panel('checks').setBadge(1, 'error');   // null, 0 or '' removes it
+await FilePilotAPI.panel('checks').setTitle('Uptime · 1 down');
+await FilePilotAPI.statusBar.set('down', { text: '1 down', icon: 'Activity', tone: 'error', tip: 'mail.example.com', panel: 'checks' });
+await FilePilotAPI.statusBar.remove('down');`}</Code>
+          </Section>
+
+          <Section id="events" title="App events and file marks">
+            <P>
+              <code className={c}>FilePilotAPI.events.on</code> hears what happens in FilePilot. Following the file list needs{' '}
+              <code className={c}>files:read</code>; connections need <code className={c}>files:read</code>,{' '}
+              <code className={c}>ssh</code> or <code className={c}>proxy</code> (names only, never addresses).
+            </P>
+            <Table
+              head={['Event', 'With']}
+              rows={[
+                ['theme-changed', '{ theme: \'dark\' | \'light\' }'],
+                ['connection-opened, connection-closed', '{ id, name, protocol }'],
+                ['folder-changed', '{ pane, connection, path }'],
+                ['selection-changed', '{ pane, connection, paths } (at most 500)'],
+              ]}
+            />
+            <P>
+              <code className={c}>registerDecorations</code> puts small marks after file names in the file list (needs{' '}
+              <code className={c}>files:read</code>): it is asked for each folder a pane shows, its first 2,000 entries by name, and
+              answers within 3 seconds.
+            </P>
+            <Code copy>{`FilePilotAPI.events.on('folder-changed', ({ pane, path }) => FilePilotAPI.refreshPanel('main'));
+await FilePilotAPI.registerDecorations(({ connection, path, files }) =>
+  files.filter((f) => f.name === '.env').map((f) => ({ name: f.name, badge: 'secret', tone: 'info', tip: 'Holds passwords' })),
+);`}</Code>
+          </Section>
+
+          <Section id="pickers" title="Files people pick">
+            <P>
+              In a panel or a command, the person picks a file or a folder on this computer, and the plugin may read it in that run (with{' '}
+              <code className={c}>files:read</code>), or picks where to save something (with <code className={c}>files:write</code>).
+              Files dropped on an <code className={c}>&lt;fp-drop&gt;</code> may be read the same way.
+            </P>
+            <Code copy>{`const file = await ctx.pickFile({ title: 'Choose a backup', extensions: ['sql', 'gz'] });
+if (file) rows = parse(await ctx.readText(file.path));
+const folder = await ctx.pickFolder();
+const saved = await ctx.saveFile('report.csv', csv, { extensions: ['csv'] });   // { path, name } or null`}</Code>
+          </Section>
+
+          <div className="text-[11px] font-bold uppercase tracking-wider text-text-muted -mb-8">Testing and publishing</div>
+
           <Section id="debug" title="Testing and debugging">
             <ul className="list-disc pl-5 space-y-1.5 text-[13px] text-text-secondary">
               <li>
                 <code className={c}>FilePilotAPI.log('info', …)</code> and <code className={c}>ctx.log(…)</code> write to the plugin’s log in
                 its page (Plugins view → your plugin → Log). Errors that stop your plugin from loading show there too, and in the list.
               </li>
+              <li>
+                The plugin’s page has an <b>Inspector</b> (FilePilot 0.9.1): every call it makes to FilePilot and everything FilePilot asks
+                of it (panels drawn, actions, steps, events), with how long each took. A call that failed says why, a missing permission
+                by name, and which line of your code made it. It records while it is open, and always for plugins you are developing.
+              </li>
               <li>A step’s log lines also appear in the workflow’s run log.</li>
               <li>Test workflow steps with Test run: steps with “changes”: false run; others say they would.</li>
               <li>
-                Without FilePilot: the plugin starter’s <code className={c}>npm test</code> runs your steps, commands and previews against
-                files in memory, with the same permissions and file rules.
+                Without FilePilot: the plugin starter’s <code className={c}>npm test</code> runs your steps, commands, previews and
+                panels against files in memory, with the same permissions and file rules, and stand-ins for dialogs, storage, events,
+                databases and network connections. <code className={c}>npm run preview</code> draws your panels as FilePilot does, dark
+                and light, in a browser; <code className={c}>npm run check</code> finds permissions you ask for but never use, or use
+                without asking.
               </li>
               <li>
                 A call your plugin may not make fails with a clear message (“may only read the files it was given”), so you see at once

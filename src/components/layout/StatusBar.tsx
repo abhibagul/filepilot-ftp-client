@@ -5,6 +5,50 @@ import { formatBytes, formatSpeed } from '../../lib/formatters';
 import type { RemoteEntry } from '../../types/file';
 import { ExternalEditsIndicator } from './ExternalEditsIndicator';
 import { Waypoints } from 'lucide-react';
+import { usePluginStore, type PluginStatusItem } from '../../stores/pluginStore';
+import { PanelIcon } from '../plugins/PluginParts';
+
+const TONE_CLS: Record<NonNullable<PluginStatusItem['tone']>, string> = {
+  ok: 'text-accent-green',
+  warn: 'text-accent-amber',
+  error: 'bg-accent-red/15 text-accent-red',
+  info: 'text-accent-cyan',
+};
+
+/** Items plugins put here (FilePilotAPI.statusBar): a click opens their panel or runs their command. */
+function PluginStatusItems() {
+  const items = usePluginStore((s) => s.statusItems);
+  const plugins = usePluginStore((s) => s.plugins);
+  if (!items.length) return null;
+  const open = async (it: PluginStatusItem) => {
+    if (it.panel) window.dispatchEvent(new CustomEvent('show-sidebar-section', { detail: `panel:${it.pluginId}:${it.panel}` }));
+    else if (it.command) {
+      const { runCommandOnFiles } = await import('../../lib/pluginCommands');
+      const title = plugins.find((p) => p.manifest.id === it.pluginId)?.manifest.contributes?.commands?.find((c) => c.id === it.command)?.title ?? it.text;
+      await runCommandOnFiles(it.pluginId, it.command, title, [], null);
+    }
+  };
+  return (
+    <>
+      {items.map((it) => {
+        const from = plugins.find((p) => p.manifest.id === it.pluginId)?.manifest.name ?? 'A plugin';
+        const tip = `${it.tip ? `${it.tip}\n` : ''}From ${from}`;
+        const cls = `inline-flex items-center gap-1 h-[18px] px-1.5 rounded ${it.tone ? TONE_CLS[it.tone] : 'text-text-secondary'}`;
+        return it.panel || it.command ? (
+          <button key={`${it.pluginId}:${it.id}`} type="button" title={tip} onClick={() => void open(it)} className={`${cls} border-none bg-transparent cursor-pointer hover:bg-surface-hover text-[11px] font-inherit ${it.tone === 'error' ? 'bg-accent-red/15' : ''}`}>
+            {it.icon && <PanelIcon name={it.icon} size={11} fallback={() => null} />}
+            {it.text}
+          </button>
+        ) : (
+          <span key={`${it.pluginId}:${it.id}`} title={tip} className={cls}>
+            {it.icon && <PanelIcon name={it.icon} size={11} fallback={() => null} />}
+            {it.text}
+          </span>
+        );
+      })}
+    </>
+  );
+}
 
 /** "12 items · 3 selected (4.2 MB)" for the focused pane. */
 function describeFolder(entries: RemoteEntry[], selected: Set<string>): string {
@@ -58,6 +102,7 @@ export function StatusBar() {
         )}
       </div>
       <div className="flex items-center gap-3 shrink-0">
+        <PluginStatusItems />
         <ExternalEditsIndicator />
         {activeConnection ? (
           <span className="flex items-center gap-1.5 text-text-secondary">

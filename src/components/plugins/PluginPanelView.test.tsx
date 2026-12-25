@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 // The plugin's side: render() and onAction, as the store would send them.
@@ -9,7 +9,7 @@ let finishRun: (() => void) | null = null;
 // (In a wrapper: the test DOM's parser drops the first element of a fragment the sanitizer is given.)
 const html = () => `<div class="fp-row"><button data-action="run">Run</button><button data-action="stop" data-while-busy>Stop</button><button data-action="other">Other</button><span data-tip="Explained">i</span></div>`;
 vi.mock('../../stores/pluginStore', () => {
-  const state = { registeredPanels: [{ pluginId: 'p', id: 'sql', title: 'SQL' }], registeredFolderViews: [], panelRevisions: {} };
+  const state = { registeredPanels: [{ pluginId: 'p', id: 'sql', title: 'SQL' }], registeredFolderViews: [], panelRevisions: {}, plugins: [] };
   return {
     usePluginStore: (sel: (s: typeof state) => unknown) => sel(state),
     renderPluginPanel: vi.fn(async () => html()),
@@ -43,13 +43,31 @@ describe('a plugin panel', () => {
     host = document.createElement('div');
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root.render(<PluginPanelView pluginId="p" panelId="sql" />));
+    // As in the app: React's strict mode, which mounts, cleans up and mounts again in development.
+    await act(async () =>
+      root.render(
+        <StrictMode>
+          <PluginPanelView pluginId="p" panelId="sql" />
+        </StrictMode>,
+      ),
+    );
     // Drawn as soon as the plugin's HTML is in.
     for (let i = 0; i < 50 && !host.querySelector('[aria-busy]')?.shadowRoot?.querySelector('[data-action="run"]'); i++) await tick();
   });
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+  });
+
+  it('its tooltips work, also after React mounted it twice (development)', async () => {
+    const tipped = shadow().querySelector('[data-tip]')!;
+    await act(async () => {
+      tipped.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, composed: true }));
+      await new Promise((r) => setTimeout(r, 200));
+    });
+    const tip = shadow().querySelector('.fp-tipbox');
+    expect(tip?.hasAttribute('data-show')).toBe(true);
+    expect(tip?.textContent).toBe('Explained');
   });
 
   it('a Stop button (data-while-busy) shows and gets through while another action runs; the others wait', async () => {

@@ -1,53 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import DOMPurify from 'dompurify';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
 import { usePluginStore, renderPluginPanel, sendPluginPanelAction, type PanelPlace } from '../../stores/pluginStore';
 import { useModalStore } from '../../stores/modalStore';
-import { PANEL_KIT_CSS } from './panelKit';
 import { PanelIcon } from './PluginParts';
 import { applyFilter } from './panelFilter';
 import { applyResizers } from './panelResize';
 import { attachTips } from './panelTips';
 import { PluginGrid, cleanGridSpec, type GridSpec } from './PluginGrid';
 import { PluginCode, cleanCodeSpec, type CodeSpec } from './PluginCode';
+import { accentStyle, accepted, collectValues, panelMarkup } from './panelMarkup';
 
-// Plugin HTML is shown only after this: no scripts, event handlers, frames,
-// forms or embedded objects. Buttons work through data-action (see the docs).
-const PURIFY_CONFIG = {
-  FORBID_TAGS: ['form', 'iframe', 'frame', 'object', 'embed', 'base', 'meta', 'link', 'script'],
-  FORBID_ATTR: ['action', 'formaction', 'target', 'srcset', 'ping'],
-  ALLOW_DATA_ATTR: true,
-  ADD_TAGS: ['style', 'fp-grid', 'fp-code'],
-  // A <style> at the very start would otherwise be dropped (it is parsed into the head).
-  FORCE_BODY: true,
-  // Inputs keep any name (name="name", name="size"): the HTML lives in a
-  // shadow root, out of the page's document, and has no forms to clobber.
-  SANITIZE_DOM: false,
-};
-
-/** Turned off in Settings → Appearance: the app's own switch reaches in here too. */
-const APP_MOTION_OFF = `:host-context(.reduce-motion) *, :host-context(.reduce-motion) *::before, :host-context(.reduce-motion) *::after { transition: none !important; animation-duration: .001s !important; }`;
-
-export function collectValues(root: ParentNode): Record<string, string | boolean> {
-  const values: Record<string, string | boolean> = {};
-  root.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input[name], select[name], textarea[name]').forEach((el) => {
-    if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
-      if (el.type === 'checkbox') values[el.name] = el.checked;
-      else if (el.checked) values[el.name] = el.value;
-    } else {
-      values[el.name] = el.value;
-    }
-  });
-  return values;
-}
-
-/** The plugin's HTML, cleaned, in the app's look. */
-export function panelMarkup(html: string, bar = false): string {
-  const clean = DOMPurify.sanitize(html, PURIFY_CONFIG) as string;
-  return `<style>${PANEL_KIT_CSS}${APP_MOTION_OFF}</style><div class="fp-root${bar ? ' fp-bar' : ''}">${clean}</div>`;
-}
+export { accepted, collectValues, panelMarkup } from './panelMarkup';
+import { actionExtra, afterAction, checkFields, checksBefore, enhancePanel, panelData, scopeOf } from './parts';
+import { captureDrop, isOsFileDrag, stageDrop } from '../../lib/osDrop';
+import { useToastStore } from '../../stores/toastStore';
+import { useFileSystemStore } from '../../stores/fileSystemStore';
+import { useConnectionStore } from '../../stores/connectionStore';
+import { invoke } from '@tauri-apps/api/core';
+import type { Grant } from '../../lib/pluginContributions';
 
 /**
  * A plugin's panel (registerPanel): its HTML, cleaned, in a shadow root, in
@@ -71,7 +43,16 @@ export function PluginPanelView({
   const shadowRef = useRef<ShadowRoot | null>(null);
   // Tooltips drawn above the whole panel (data-tip), set up once per panel.
   const stopTips = useRef<(() => void) | null>(null);
-  useEffect(() => () => stopTips.current?.(), []);
+  // Gone: its tooltips' listeners go too, and are attached again if it comes back (React mounts twice in development).
+  useEffect(
+    () => () => {
+      stopTips.current?.();
+      stopTips.current = null;
+      partsUndo.current?.();
+      partsUndo.current = null;
+    },
+    [],
+  );
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState('');
   const busyRef = useRef(false);
@@ -85,9 +66,17 @@ export function PluginPanelView({
   // <fp-code name="…">: code editors the app draws over those places.
   const [codes, setCodes] = useState<{ el: Element; id: string; spec: CodeSpec; initial: string }[]>([]);
   const outerRef = useRef<HTMLDivElement>(null);
-  const performRef = useRef<(action: string, extra: Record<string, string>, target?: HTMLElement) => Promise<void>>(async () => {});
+  const performRef = useRef<(action: string, extra: Record<string, unknown>, target?: HTMLElement, grants?: Grant[]) => Promise<void>>(async () => {});
+  // The kit's parts: what each keeps between redraws (open nodes, scroll), and what undoes them.
+  const partsKeep = useRef(new Map<string, unknown>());
+  const partsUndo = useRef<(() => void) | null>(null);
+  const keptFor = useRef<string | null>(null);
+  const iconScan = useRef(false);
 
   const registeredPanel = usePluginStore((s) => s.registeredPanels.find((p) => p.pluginId === pluginId && p.id === panelId));
+  // The plugin's own accent colour (manifest "accent").
+  const accent = usePluginStore((s) => s.plugins.find((p) => p.manifest.id === pluginId)?.manifest.accent);
+  const accentVars = accentStyle(accent) as React.CSSProperties | undefined;
   const view = usePluginStore((s) => (kind === 'folderView' ? s.registeredFolderViews.find((v) => v.pluginId === pluginId && v.id === panelId) : undefined));
   const panel = kind === 'folderView' ? (view ? { title: view.title } : undefined) : registeredPanel;
   const revision = usePluginStore((s) => s.panelRevisions[`${pluginId}:${panelId}`] || 0);
@@ -106,7 +95,38 @@ export function PluginPanelView({
       const codeSpecs = typeof drawn === 'object' && drawn && typeof (drawn as { code?: unknown }).code === 'object' ? ((drawn as unknown as { code: Record<string, unknown> }).code ?? {}) : {};
       // Keep a text box's place while the panel is drawn again (an SQL editor).
       const focusedName = (shadowRef.current.activeElement as HTMLInputElement | null)?.name;
-      shadowRef.current.innerHTML = panelMarkup(html, kind === 'folderView');
+      const shadow = shadowRef.current;
+      partsUndo.current?.();
+      partsUndo.current = null;
+      // Another folder or tab state: parts start afresh.
+      if (keptFor.current !== placeKey) {
+        partsKeep.current.clear();
+        keptFor.current = placeKey;
+      }
+      shadow.innerHTML = panelMarkup(html, kind === 'folderView');
+      partsUndo.current = enhancePanel({
+        root: shadow,
+        host,
+        data: panelData(drawn),
+        keep: partsKeep.current,
+        act: (action, extra, target) => void performRef.current(action, extra ?? {}, target),
+        copy: (t) => {
+          navigator.clipboard?.writeText(t).then(
+            () => useToastStore.getState().addToast('Copied', 'success', 1500),
+            () => useToastStore.getState().addToast('Could not copy', 'error'),
+          );
+        },
+        iconsChanged: () => {
+          // Drawn again by a part (a tree opened): its icons too, once per turn.
+          if (iconScan.current) return;
+          iconScan.current = true;
+          queueMicrotask(() => {
+            iconScan.current = false;
+            if (shadowRef.current) setIcons(Array.from(shadowRef.current.querySelectorAll('i[data-icon]')).map((el) => ({ el, name: el.getAttribute('data-icon') || '' })));
+          });
+        },
+        drop: (el, e) => void dropOn(el, e),
+      });
       // data-autofocus: the field to type in as it appears (e.g. a quick-open box); else the one that had the keys.
       const autofocus = shadowRef.current.querySelector<HTMLElement>('[data-autofocus]');
       if (autofocus) autofocus.focus();
@@ -154,17 +174,59 @@ export function PluginPanelView({
     void draw();
   }, [draw, revision]);
 
+  // Files dropped on (or picked for) an <fp-drop>: the plugin may read them in that action.
+  const dropOn = async (el: HTMLElement, e: DragEvent | null) => {
+    const action = el.dataset.action;
+    if (!action) return;
+    const say = (m: string) => useToastStore.getState().addToast(m, 'warning');
+    let files: { name: string; size: number; path: string; connection: string | null }[] = [];
+    if (!e) {
+      const extensions = String(el.getAttribute('accept') ?? '')
+        .split(',')
+        .map((x) => x.trim().replace(/^\./, ''))
+        .filter(Boolean);
+      const path = await invoke<string | null>('db_pick_file', { save: false, title: el.textContent?.trim() || 'Choose a file', extensions }).catch(() => null);
+      if (!path) return;
+      files = [{ name: path.split(/[\\/]/).pop() || path, size: 0, path, connection: null }];
+    } else {
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      if (isOsFileDrag(dt)) {
+        const entries = captureDrop(dt);
+        if (!accepted(entries.map((x) => x.name), el.getAttribute('accept'))) return say(`Only ${el.getAttribute('accept')} here`);
+        files = (await stageDrop(entries)).map((f) => ({ ...f, connection: null }));
+      } else {
+        // A file from the file pane.
+        try {
+          const { pane, entry } = JSON.parse(dt.getData('application/json') || '{}');
+          if (!entry?.path) return;
+          const fs = useFileSystemStore.getState();
+          const connection = pane === 'local' ? (fs.leftConnectionId ?? null) : (useConnectionStore.getState().activeConnection?.connection_id ?? null);
+          if (!accepted([entry.name], el.getAttribute('accept'))) return say(`Only ${el.getAttribute('accept')} here`);
+          files = [{ name: entry.name, size: Number(entry.size) || 0, path: entry.path, connection }];
+        } catch {
+          return;
+        }
+      }
+    }
+    if (!files.length) return;
+    const grants: Grant[] = files.map((f) => ({ connectionId: f.connection ?? 'local', path: f.path, kind: 'file' }));
+    await performRef.current(action, { files }, el, grants);
+  };
+
   // An action of a button, a text box (data-submit) or a grid, with the panel's inputs.
-  performRef.current = async (action, extra, target) => {
+  performRef.current = async (action, extra, target, grants) => {
     const root = shadowRef.current;
     if (!root) return;
+    // A right-click menu's element: values.context.
+    extra = { ...actionExtra(target), ...extra };
     if (busyRef.current) {
       // data-while-busy (a Stop button): sent while another action runs; the panel is drawn
       // again when that one ends, not before.
       if (!target?.hasAttribute('data-while-busy')) return;
       target.setAttribute('data-busy', '');
       try {
-        await sendPluginPanelAction(pluginId, panelId, action, { ...collectValues(root), ...extra }, place, kind);
+        await sendPluginPanelAction(pluginId, panelId, action, { ...collectValues(root), ...extra }, place, kind, grants);
       } catch (err: any) {
         setError(err?.message || String(err));
       }
@@ -180,7 +242,8 @@ export function PluginPanelView({
     const wasDisabled = buttons.map((b) => b.hasAttribute('disabled'));
     buttons.forEach((b) => b.setAttribute('disabled', ''));
     try {
-      const redraw = await sendPluginPanelAction(pluginId, panelId, action, { ...collectValues(root), ...extra }, place, kind);
+      afterAction(target, root);
+      const redraw = await sendPluginPanelAction(pluginId, panelId, action, { ...collectValues(root), ...extra }, place, kind, grants);
       if (redraw) await draw();
       else {
         target?.removeAttribute('data-busy');
@@ -230,6 +293,8 @@ export function PluginPanelView({
       const root = shadowRef.current;
       if (!root) return;
       if ((busyRef.current && !target.hasAttribute('data-while-busy')) || target.hasAttribute('disabled')) return;
+      // Its fields are checked first (a primary button, data-check).
+      if (checksBefore(target) && !checkFields(scopeOf(target, root.querySelector('.fp-root') ?? root))) return;
       // data-confirm="Clear everything?": asked first, in the app's own dialog.
       const question = target.dataset.confirm;
       if (question) {
@@ -247,7 +312,9 @@ export function PluginPanelView({
       if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) || !target.dataset.submit || e.key !== 'Enter') return;
       if (target instanceof HTMLTextAreaElement && !(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
-      void performRef.current(target.dataset.submit, {});
+      const root = shadowRef.current;
+      if (root && !checkFields(scopeOf(target, root.querySelector('.fp-root') ?? root))) return;
+      void performRef.current(target.dataset.submit, {}, target);
     };
     host.addEventListener('click', onClick);
     host.addEventListener('change', onChange);
@@ -296,7 +363,7 @@ export function PluginPanelView({
             </button>
           </div>
         )}
-        <div ref={hostRef} aria-busy={busy} data-folder-view={panelId} />
+        <div ref={hostRef} aria-busy={busy} data-folder-view={panelId} style={accentVars} />
         {icons.map(({ el, name }, i) => createPortal(<PanelIcon name={name} size={14} fallback={NoIcon} />, el, `${i}-${name}`))}
       </div>
     );
@@ -328,7 +395,7 @@ export function PluginPanelView({
           <Loader2 size={14} className="animate-spin" /> Loading {panel?.title}…
         </div>
       )}
-      <div ref={hostRef} className="flex-1 overflow-auto" aria-busy={busy} />
+      <div ref={hostRef} className="flex-1 overflow-auto" aria-busy={busy} style={accentVars} />
       {icons.map(({ el, name }, i) => createPortal(<PanelIcon name={name} size={16} fallback={NoIcon} />, el, `${i}-${name}`))}
       {outerRef.current &&
         codes.map(({ el, id, spec, initial }) => (

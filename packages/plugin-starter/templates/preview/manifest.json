@@ -1,0 +1,27 @@
+{
+  "$schema": "https://raw.githubusercontent.com/abhibagul/filepilot-ftp-client/main/packages/plugin-types/manifest.schema.json",
+  "id": "com.example.my-plugin",
+  "name": "My plugin",
+  "version": "0.1.0",
+  "description": "Shows .csv files as a table in the preview.",
+  "author": "",
+  "icon": "Table",
+  "entry": "index.js",
+  "permissions": [
+    "files:read"
+  ],
+  "contributes": {
+    "previews": [
+      {
+        "id": "csv-table",
+        "title": "Table",
+        "extensions": [
+          "csv"
+        ]
+      }
+    ]
+  },
+  "permission_reasons": {
+    "files:read": "To read the .csv file the preview shows."
+  }
+}

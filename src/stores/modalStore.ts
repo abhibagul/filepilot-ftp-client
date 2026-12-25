@@ -10,7 +10,9 @@ export interface ConfirmOptions {
    * A box to tick under the message (Delete: "Delete permanently"). Ticked,
    * the button takes `confirmLabel` and turns red.
    */
-  checkbox?: { label: string; hint?: string; confirmLabel?: string };
+  checkbox?: { label: string; hint?: string; confirmLabel?: string; /** Ticked, nothing turns red (a plugin's own question). */ neutral?: boolean };
+  /** Who asks, in small letters by the buttons (a plugin's name). */
+  source?: string;
 }
 
 interface ConfirmConfig extends ConfirmOptions {

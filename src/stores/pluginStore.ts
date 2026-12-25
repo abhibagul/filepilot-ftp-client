@@ -1,8 +1,22 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import type { FolderContext } from '../lib/pluginFolders';
+import type { Grant } from '../lib/pluginContributions';
 import { listen } from '@tauri-apps/api/event';
 import { startPlugin, type PluginRuntime } from '../lib/pluginHost';
+import { markDeveloping, requestKind, timed, useInspector } from '../lib/pluginInspector';
+
+/** A request's parameters as the inspector shows them: what matters, not the invocation's id. */
+function inspectParams(method: string, params: Record<string, unknown>) {
+  const { invocation: _i, stream_id: _s, data, ...rest } = params as Record<string, unknown>;
+  return data instanceof Uint8Array ? { ...rest, data } : method === 'app_event' || method === 'decorate' ? params : rest;
+}
+
+/** The inspector opens (or closes) for a plugin: its calls say where they come from. */
+export function inspecting(pluginId: string, on: boolean) {
+  useInspector.setState((s) => ({ open: { ...s.open, [pluginId]: Math.max(0, (s.open[pluginId] ?? 0) + (on ? 1 : -1)) } }));
+  void runtimes.get(pluginId)?.request('inspect', { on: !!useInspector.getState().open[pluginId] }).catch(() => {});
+}
 import { useToastStore } from './toastStore';
 import { saveDurable } from '../lib/durableStorage';
 import { checkContributions, type Contributions, type PluginCommand, type PluginFolderView, type PluginPreview } from '../lib/pluginContributions';
@@ -27,6 +41,10 @@ export interface PluginManifest {
   entry?: string;
   /** Extra abilities the plugin asks for; see PERMISSION_LABELS. */
   permissions?: string[];
+  /** Why it asks for each permission, shown before installing or updating (FilePilot 0.9.1). */
+  permission_reasons?: Record<string, string>;
+  /** Its own colour for its panels, "#rrggbb" (FilePilot 0.9.1). */
+  accent?: string;
   protocol?: {
     scheme: string;
     name: string;
@@ -117,6 +135,25 @@ function devPaths(): string[] {
   }
 }
 
+export interface PanelMeta {
+  badge?: string;
+  tone?: 'ok' | 'warn' | 'error' | 'info';
+  title?: string;
+}
+
+export interface PluginStatusItem {
+  pluginId: string;
+  id: string;
+  text: string;
+  icon?: string;
+  tone?: 'ok' | 'warn' | 'error' | 'info';
+  tip?: string;
+  /** Clicked: this panel of the plugin opens. */
+  panel?: string;
+  /** Clicked: this command of the plugin runs. */
+  command?: string;
+}
+
 interface PluginState {
   plugins: PluginDetails[];
   /** scheme -> plugin id */
@@ -133,6 +170,12 @@ interface PluginState {
   loadErrors: Record<string, string>;
   /** Bumped when a plugin asks for a panel to be drawn again ("pluginId:panelId"). */
   panelRevisions: Record<string, number>;
+  /** A count or word on a panel's activity-bar button, and its title now ("pluginId:panelId"; FilePilotAPI.panel(id)). */
+  panelMeta: Record<string, PanelMeta>;
+  /** Items plugins put in the status bar (FilePilotAPI.statusBar). */
+  statusItems: PluginStatusItem[];
+  /** Plugins that mark files in the file list (registerDecorations, with "files:read"). */
+  decorators: string[];
   registeredCommands: RegisteredCommand[];
   registeredPreviews: RegisteredPreview[];
   /** Bars above the file list in folders they name (e.g. with .git). */
@@ -213,7 +256,12 @@ export interface PanelPlace {
 }
 
 /** Ask a plugin for the HTML of one of its panels (or with `kind` "folderView", of a bar above the file list). */
-export async function renderPluginPanel(pluginId: string, panelId: string, place?: PanelPlace, kind: 'panel' | 'folderView' = 'panel'): Promise<string | { html: string; grids?: Record<string, unknown>; code?: Record<string, unknown> }> {
+export async function renderPluginPanel(
+  pluginId: string,
+  panelId: string,
+  place?: PanelPlace,
+  kind: 'panel' | 'folderView' = 'panel',
+): Promise<string | { html: string; grids?: Record<string, unknown>; code?: Record<string, unknown>; trees?: unknown; charts?: unknown; lists?: unknown; json?: unknown; logs?: unknown }> {
   const rt = runtimes.get(pluginId);
   if (!rt) throw new Error('The plugin is not running');
   if (!place) return rt.request('panel_render', { id: panelId });
@@ -226,26 +274,76 @@ export async function renderPluginPanel(pluginId: string, panelId: string, place
   );
 }
 
-/** Tell a plugin a button in its panel was pressed. Resolves true if the panel should be redrawn. */
+/**
+ * Tell a plugin a button in its panel was pressed. Resolves true if the panel should be redrawn.
+ * `grants`: files the action may also read (dropped on an <fp-drop>, or picked there).
+ */
 export async function sendPluginPanelAction(
   pluginId: string,
   panelId: string,
   action: string,
-  values: Record<string, string | boolean>,
+  values: Record<string, unknown>,
   place?: PanelPlace,
   kind: 'panel' | 'folderView' = 'panel',
+  grants: Grant[] = [],
 ): Promise<boolean> {
   const rt = runtimes.get(pluginId);
   if (!rt) throw new Error('The plugin is not running');
-  if (!place) return !!(await rt.request('panel_action', { id: panelId, action, values }))?.rerender;
-  const { runInFolder } = await import('../lib/pluginBridge');
-  const r = await runInFolder(
-    pluginId,
-    place.folder,
-    (invocation, folder, connection) => rt.request(kind === 'folderView' ? 'folder_view_action' : 'panel_action', { id: panelId, action, values, invocation, folder, state: place.state ?? null, connection }),
-    place.server,
-  );
+  let r: { rerender?: boolean; toast?: unknown } | undefined;
+  if (!place && !grants.length) r = await rt.request('panel_action', { id: panelId, action, values });
+  else {
+    const { runInFolder } = await import('../lib/pluginBridge');
+    const at = place ?? { folder: null };
+    r = await runInFolder(
+      pluginId,
+      at.folder,
+      (invocation, folder, connection) => rt.request(kind === 'folderView' ? 'folder_view_action' : 'panel_action', { id: panelId, action, values, invocation, folder, state: at.state ?? null, connection }),
+      at.server,
+      grants,
+    );
+  }
+  // onAction may return { toast } to say how it went.
+  if (r?.toast) showPluginToast(pluginId, r.toast);
   return !!r?.rerender;
+}
+
+/** An app event for a plugin that listens (FilePilotAPI.events.on). */
+export function sendPluginEvent(pluginId: string, name: string, data: unknown) {
+  runtimes.get(pluginId)?.request('app_event', { name, data }).catch(() => {});
+}
+
+/** Marks for the files of a folder, from a plugin's registerDecorations. */
+export async function pluginDecorations(pluginId: string, folder: Record<string, unknown>): Promise<unknown> {
+  const rt = runtimes.get(pluginId);
+  if (!rt) return [];
+  return rt.request('decorate', folder);
+}
+
+/** A toast from a plugin (onAction's { toast } or FilePilotAPI.ui.toast): its words, with the plugin's name under them. */
+export function showPluginToast(pluginId: string, raw: unknown, onChoice?: (id: string | null) => void): string {
+  const o = (raw && typeof raw === 'object' ? raw : { text: raw }) as Record<string, unknown>;
+  const str = (v: unknown, max: number) => (v === undefined || v === null ? '' : String(v).slice(0, max));
+  const tone = String(o.tone ?? o.type ?? 'info');
+  const type = tone === 'ok' || tone === 'success' ? 'success' : tone === 'error' ? 'error' : tone === 'warn' || tone === 'warning' ? 'warning' : 'info';
+  const name = usePluginStore.getState().plugins.find((p) => p.manifest.id === pluginId)?.manifest.name ?? 'A plugin';
+  const title = str(o.title, 120);
+  const text = str(o.text ?? o.message, 400);
+  let chosen = false;
+  const actions = (Array.isArray(o.actions) ? o.actions : []).slice(0, 3).map((a) => {
+    const x = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
+    const id = str(x.id, 80);
+    return {
+      label: str(x.label ?? x.id, 40),
+      onClick: () => {
+        chosen = true;
+        onChoice?.(id);
+      },
+    };
+  });
+  const seconds = Number(o.seconds);
+  const duration = Number.isFinite(seconds) && seconds >= 0 ? Math.min(60, seconds) * 1000 : type === 'error' || actions.length ? 8000 : 4000;
+  const id = useToastStore.getState().addToast(text || title || name, type, duration, actions.length ? actions : undefined, { title: text ? title : undefined, source: name, onClose: () => !chosen && onChoice?.(null) });
+  return id;
 }
 
 /** The choices a plugin gives for one of its settings (registerSetting with options: async () => [...]). */
@@ -289,6 +387,14 @@ async function letGo(pluginId: string) {
   await letGoOf(pluginId).catch(() => {});
   const { closeDatabasesOf } = await import('../lib/pluginDatabase');
   await closeDatabasesOf(pluginId).catch(() => {});
+  const { closeMongoOf } = await import('../lib/pluginMongo');
+  await closeMongoOf(pluginId).catch(() => {});
+  const { closeNetOf } = await import('../lib/pluginNet');
+  await closeNetOf(pluginId).catch(() => {});
+  const { forgetKitOf } = await import('../lib/pluginKitApi');
+  forgetKitOf(pluginId);
+  const { stopEventsOf } = await import('../lib/pluginEvents');
+  stopEventsOf(pluginId);
 }
 
 export async function handlePluginCall(pluginId: string, pluginName: string, method: string, args: unknown[]): Promise<unknown> {
@@ -307,6 +413,7 @@ export async function handlePluginCall(pluginId: string, pluginName: string, met
     case 'setRoute':
     case 'connections':
     case 'reconnect':
+    case 'tryConnection':
     case 'probeProxy': {
       const { handleRouteCall } = await import('../lib/pluginRoutes');
       return handleRouteCall(pluginId, pluginName, manifests.get(pluginId)?.permissions ?? [], method, args);
@@ -332,6 +439,55 @@ export async function handlePluginCall(pluginId: string, pluginName: string, met
       const { handleDatabaseCall } = await import('../lib/pluginDatabase');
       return handleDatabaseCall(pluginId, pluginName, manifests.get(pluginId)?.permissions ?? [], method, args);
     }
+    case 'mongoServers':
+    case 'mongoFindConfigs':
+    case 'mongoOpen':
+    case 'mongoDatabases':
+    case 'mongoCollections':
+    case 'mongoFind':
+    case 'mongoCount':
+    case 'mongoAggregate':
+    case 'mongoWrite':
+    case 'mongoCommand':
+    case 'mongoCancel':
+    case 'mongoClose':
+    case 'mongoExport':
+    case 'mongoImport':
+    case 'mongoBackup':
+    case 'mongoRestore':
+    case 'mongoCopy':
+    case 'mongoSnapshot':
+    case 'mongoSnapshots':
+    case 'mongoRestoreSnapshot': {
+      const { handleMongoCall } = await import('../lib/pluginMongo');
+      return handleMongoCall(pluginId, pluginName, manifests.get(pluginId)?.permissions ?? [], method, args);
+    }
+    case 'uiConfirm':
+    case 'uiForm':
+    case 'uiPick':
+    case 'uiToast':
+    case 'uiOpenLink':
+    case 'uiCopy':
+    case 'storageGet':
+    case 'storageSet':
+    case 'storageDelete':
+    case 'storageKeys':
+    case 'panelMeta':
+    case 'statusSet':
+    case 'statusRemove':
+    case 'eventsOn':
+    case 'decorationsOn': {
+      const { handleKitCall } = await import('../lib/pluginKitApi');
+      return handleKitCall(pluginId, pluginName, manifests.get(pluginId)?.permissions ?? [], method, args);
+    }
+    case 'netServers':
+    case 'netConnect':
+    case 'netRead':
+    case 'netWrite':
+    case 'netClose': {
+      const { handleNetCall } = await import('../lib/pluginNet');
+      return handleNetCall(pluginId, pluginName, manifests.get(pluginId)?.permissions ?? [], method, args);
+    }
     case 'findProgram': {
       if (!manifests.get(pluginId)?.permissions?.includes('programs')) throw new Error(`${pluginName} has no permission to open programs (it needs "programs")`);
       const { findProgram } = await import('../lib/tauri-api');
@@ -342,10 +498,23 @@ export async function handlePluginCall(pluginId: string, pluginName: string, met
     case 'http': {
       const manifest = manifests.get(pluginId);
       if (!manifest?.permissions?.includes('network')) throw new Error(`${pluginName} has no permission to use the internet (it needs "network")`);
-      const [url, options] = args as [string, { method?: string; headers?: Record<string, string>; body?: string; viaRoute?: boolean }];
+      const [url, options] = args as [string, { method?: string; headers?: Record<string, string>; body?: string; viaRoute?: boolean; via?: string }];
       const viaRoute = options?.viaRoute === true;
       if (viaRoute && !manifest?.permissions?.includes('proxy')) throw new Error(`${pluginName} has no route to send requests through (it needs "proxy")`);
       const { webRequest } = await import('../lib/tauri-api');
+      // Through a saved SSH server (FilePilot 0.9.1): a web service only that server reaches, e.g. its 127.0.0.1.
+      if (typeof options?.via === 'string' && options.via) {
+        if (viaRoute) throw new Error('A request goes through a server (via) or through the route (viaRoute), not both');
+        const { viaCredentials } = await import('../lib/pluginNet');
+        let target = url;
+        try {
+          target = new URL(url).host;
+        } catch {
+          // Said by the backend.
+        }
+        const v = await viaCredentials(pluginId, pluginName, options.via, target);
+        return webRequest({ url, method: options?.method, headers: options?.headers, body: options?.body, publicOnly: false, via: v.ssh });
+      }
       return webRequest({ url, method: options?.method, headers: options?.headers, body: options?.body, publicOnly: true, routeOwner: viaRoute ? pluginId : undefined });
     }
     case 'getSetting': {
@@ -467,6 +636,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
     changeListeners: [],
     loadErrors: {},
     panelRevisions: {},
+    panelMeta: {},
+    statusItems: [],
+    decorators: [],
     registeredCommands: [],
     registeredPreviews: [],
     registeredFolderViews: [],
@@ -503,6 +675,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
       await previous;
       try {
         for (const rt of runtimes.values()) rt.terminate();
+        // Started again, they listen again (FilePilotAPI.events.on).
+        void import('../lib/pluginEvents').then((m) => m.stopAllEvents());
         runtimes.clear();
         manifests.clear();
         unregisterPluginSteps();
@@ -518,6 +692,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
           registeredPreviews: [],
           registeredFolderViews: [],
           loadErrors: {},
+          panelMeta: {},
+          statusItems: [],
+          decorators: [],
         });
 
         // Plugins being developed are read from their folders and take the
@@ -615,9 +792,20 @@ export const usePluginStore = create<PluginState>((set, get) => {
                 else if (level === 'warn') console.warn(line);
                 else console.info(line);
               },
-              onCall: (method, args) => handlePluginCall(manifest.id, manifest.name, method, args),
+              onCall: (method, args, at) => {
+                // ctx calls are named by what they do (ctx.readFile), with their own arguments.
+                const isCtx = method === 'ctx';
+                const name = isCtx ? `ctx.${String(args[1] ?? '')}` : method;
+                return timed(manifest.id, isCtx ? 'ctx' : 'call', name, isCtx ? args[2] : args, () => handlePluginCall(manifest.id, manifest.name, method, args), at);
+              },
             });
+            // What FilePilot asks of it, timed too (the inspector).
+            const ask = rt.request.bind(rt);
+            rt.request = (method, params, transfer) => (method === 'inspect' ? ask(method, params, transfer) : timed(manifest.id, requestKind(method), method, inspectParams(method, params), () => ask(method, params, transfer)));
+            markDeveloping(manifest.id, !!item.dev);
             runtimes.set(manifest.id, rt);
+            // The inspector is open: where calls come from.
+            if (useInspector.getState().open[manifest.id]) void rt.request('inspect', { on: true }).catch(() => {});
           } catch (err: any) {
             const message = err?.message || String(err);
             manifests.delete(manifest.id);

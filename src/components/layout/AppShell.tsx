@@ -35,7 +35,7 @@ import { MacroDocsTabPane } from './MacroDocsTabPane';
 import { PluginPanelTabPane } from './PluginPanelTabPane';
 import { PluginDocsTabPane } from './PluginDocsTabPane';
 import { PluginDetailsTabPane } from '../plugins/PluginDetailsTabPane';
-import { InstallReviewHost } from '../plugins/PluginParts';
+import { PluginInstallHost } from '../plugins/PluginInstallDialog';
 import { PluginUiHost } from '../plugins/PluginUiHost';
 import { SshMacroEditorTabPane } from './SshMacroEditorTabPane';
 
@@ -498,7 +498,7 @@ export function AppShell() {
       {/* Alert Modals Overlay */}
       <AlertContainer />
       <McpApprovalDialog />
-      <InstallReviewHost />
+      <PluginInstallHost />
       <PluginUiHost />
       <ToastContainer />
       <WindowOutline />

@@ -8,6 +8,7 @@
   "icon": "FileText",
   "entry": "index.js",
   "permissions": ["files:read"],
+  "permission_reasons": { "files:read": "To read the text files you count lines and words in, and the .csv files it previews." },
   "contributes": {
     "steps": [
       {

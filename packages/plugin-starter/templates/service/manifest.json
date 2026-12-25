@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/abhibagul/filepilot-ftp-client/main/packages/plugin-types/manifest.schema.json",
+  "id": "com.example.my-plugin",
+  "name": "My plugin",
+  "version": "0.1.0",
+  "description": "A console for a service that answers lines, directly or through a saved SSH server.",
+  "author": "",
+  "icon": "Network",
+  "entry": "index.js",
+  "min_app_version": "0.9.1",
+  "permissions": ["sockets"],
+  "permission_reasons": {
+    "sockets": "To connect to the service you name and send it the lines you type."
+  },
+  "panels": [{ "id": "main", "title": "Service", "icon": "Network" }]
+}
