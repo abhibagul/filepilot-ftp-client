@@ -209,9 +209,10 @@ export function drawChart(el: HTMLElement, spec: ChartSpec, height?: number, onP
       }
     });
   el.append(h('div', { class: 'fp-chart-body' }, axisY, area));
-  // Labels under: at most about 8, evenly.
+  // Labels under: evenly, at most about 8, and as many as the width has room for (one each 56 px or so).
   if (spec.x.length) {
-    const step = Math.max(1, Math.ceil(spec.x.length / 8));
+    const room = area.clientWidth ? Math.max(2, Math.floor(area.clientWidth / 56)) : 8;
+    const step = Math.max(1, Math.ceil(spec.x.length / Math.min(8, room)));
     const labels = spec.x.map((l, i) => (i % step === 0 ? h('span', { style: `left:${(xAt(i) / W) * 100}%` }, l) : null)).filter(Boolean) as HTMLElement[];
     el.append(h('div', { class: 'fp-chart-x', style: `margin-left:${axisW + 6}px` }, ...labels));
   }

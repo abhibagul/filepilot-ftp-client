@@ -453,6 +453,20 @@ describe('customizing the look', () => {
     }
   });
 
+  it('a narrow chart shows fewer labels under it, so they never run together', () => {
+    const x = Array.from({ length: 24 }, (_, i) => `${String(i).padStart(2, '0')}:00`);
+    const charts = { c: { type: 'line', x, series: [{ name: 'n', values: x.map((_, i) => i) }] } };
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(240);
+    try {
+      draw('<fp-chart data-chart="c"></fp-chart>', { charts });
+      expect($$('.fp-chart-x > span').length).toBeLessThanOrEqual(4);
+    } finally {
+      width.mockRestore();
+    }
+    draw('<fp-chart data-chart="c"></fp-chart>', { charts });
+    expect($$('.fp-chart-x > span').length).toBe(8);
+  });
+
   it('a chart’s axis labels sit on their grid lines, top to bottom', () => {
     draw('<fp-chart data-chart="c" data-height="100"></fp-chart>', { charts: { c: { type: 'line', x: ['a', 'b'], max: 100, series: [{ name: 'n', values: [10, 80] }] } } });
     expect($$('.fp-chart-y > span').map((s) => [s.textContent, (s as HTMLElement).style.top])).toEqual([

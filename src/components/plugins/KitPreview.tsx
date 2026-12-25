@@ -71,15 +71,17 @@ export function KitPreview({ html, data, height, onAction }: { html: string; dat
       const t = e.composedPath()[0];
       if ((t instanceof HTMLSelectElement || t instanceof HTMLInputElement) && t.dataset.action) report(t.dataset.action, {}, t);
     };
+    // A change event is not composed: it stays in the shadow root and never reaches the host element.
+    const changes: EventTarget = host.shadowRoot ?? host;
     host.addEventListener('click', onClick);
     host.addEventListener('keydown', onKey);
-    host.addEventListener('change', onChange);
+    changes.addEventListener('change', onChange);
     return () => {
       undo();
       stopTips();
       host.removeEventListener('click', onClick);
       host.removeEventListener('keydown', onKey);
-      host.removeEventListener('change', onChange);
+      changes.removeEventListener('change', onChange);
     };
   }, [html, data]);
 

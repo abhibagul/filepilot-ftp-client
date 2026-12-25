@@ -86,7 +86,16 @@ export function PluginPanelView({
   const draw = useCallback(async () => {
     const host = hostRef.current;
     if (!host || !panel) return;
-    if (!shadowRef.current) shadowRef.current = host.attachShadow({ mode: 'open' });
+    // Another host element: the panel was gone a moment (its plugin updated or restarted while the tab was open),
+    // and this one is new. It is drawn in its own shadow root, not the old one, which is no longer on screen.
+    if (shadowRef.current && shadowRef.current.host !== host) {
+      stopTips.current?.();
+      stopTips.current = null;
+      partsUndo.current?.();
+      partsUndo.current = null;
+      shadowRef.current = null;
+    }
+    if (!shadowRef.current) shadowRef.current = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
     if (!stopTips.current) stopTips.current = attachTips(shadowRef.current);
     try {
       const drawn = await renderPluginPanel(pluginId, panelId, place, kind);
@@ -316,13 +325,15 @@ export function PluginPanelView({
       if (root && !checkFields(scopeOf(target, root.querySelector('.fp-root') ?? root))) return;
       void performRef.current(target.dataset.submit, {}, target);
     };
+    // A change event is not composed: it stays in the shadow root and never reaches the host element.
+    const changes: EventTarget = host.shadowRoot ?? host;
     host.addEventListener('click', onClick);
-    host.addEventListener('change', onChange);
+    changes.addEventListener('change', onChange);
     host.addEventListener('input', onInput);
     host.addEventListener('keydown', onKeyDown);
     return () => {
       host.removeEventListener('click', onClick);
-      host.removeEventListener('change', onChange);
+      changes.removeEventListener('change', onChange);
       host.removeEventListener('input', onInput);
       host.removeEventListener('keydown', onKeyDown);
     };

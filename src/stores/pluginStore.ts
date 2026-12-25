@@ -255,6 +255,18 @@ export interface PanelPlace {
   server?: string | null;
 }
 
+/**
+ * A plugin's runtime. While plugins are starting (FilePilot just opened with a plugin's tab restored, or one was
+ * installed or updated), its panel waits for it rather than saying it is not running.
+ */
+async function runtimeOf(pluginId: string): Promise<PluginRuntime> {
+  const until = Date.now() + 15_000;
+  while (!runtimes.get(pluginId) && !usePluginStore.getState().isLoaded && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+  const rt = runtimes.get(pluginId);
+  if (!rt) throw new Error('The plugin is not running');
+  return rt;
+}
+
 /** Ask a plugin for the HTML of one of its panels (or with `kind` "folderView", of a bar above the file list). */
 export async function renderPluginPanel(
   pluginId: string,
@@ -262,8 +274,7 @@ export async function renderPluginPanel(
   place?: PanelPlace,
   kind: 'panel' | 'folderView' = 'panel',
 ): Promise<string | { html: string; grids?: Record<string, unknown>; code?: Record<string, unknown>; trees?: unknown; charts?: unknown; lists?: unknown; json?: unknown; logs?: unknown }> {
-  const rt = runtimes.get(pluginId);
-  if (!rt) throw new Error('The plugin is not running');
+  const rt = await runtimeOf(pluginId);
   if (!place) return rt.request('panel_render', { id: panelId });
   const { runInFolder } = await import('../lib/pluginBridge');
   return runInFolder(
@@ -287,8 +298,7 @@ export async function sendPluginPanelAction(
   kind: 'panel' | 'folderView' = 'panel',
   grants: Grant[] = [],
 ): Promise<boolean> {
-  const rt = runtimes.get(pluginId);
-  if (!rt) throw new Error('The plugin is not running');
+  const rt = await runtimeOf(pluginId);
   let r: { rerender?: boolean; toast?: unknown } | undefined;
   if (!place && !grants.length) r = await rt.request('panel_action', { id: panelId, action, values });
   else {

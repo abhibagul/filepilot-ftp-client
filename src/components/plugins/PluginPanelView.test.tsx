@@ -7,9 +7,10 @@ import { createRoot, type Root } from 'react-dom/client';
 const sent: string[] = [];
 let finishRun: (() => void) | null = null;
 // (In a wrapper: the test DOM's parser drops the first element of a fragment the sanitizer is given.)
-const html = () => `<div class="fp-row"><button data-action="run">Run</button><button data-action="stop" data-while-busy>Stop</button><button data-action="other">Other</button><span data-tip="Explained">i</span></div>`;
+const html = () => `<div class="fp-row"><button data-action="run">Run</button><button data-action="stop" data-while-busy>Stop</button><button data-action="other">Other</button><span data-tip="Explained">i</span><select name="db" data-action="db"><option>0</option><option>3</option></select><label><input type="radio" name="how" value="host" data-action="how">Host</label></div>`;
 vi.mock('../../stores/pluginStore', () => {
   const state = { registeredPanels: [{ pluginId: 'p', id: 'sql', title: 'SQL' }], registeredFolderViews: [], panelRevisions: {}, plugins: [] };
+  (globalThis as unknown as { panelState: typeof state }).panelState = state;
   return {
     usePluginStore: (sel: (s: typeof state) => unknown) => sel(state),
     renderPluginPanel: vi.fn(async () => html()),
@@ -87,6 +88,41 @@ describe('a plugin panel', () => {
     await tick();
     expect(vi.mocked(renderPluginPanel).mock.calls.length).toBe(draws + 1);
     expect(shadow().querySelector('.fp-root')!.hasAttribute('data-busy')).toBe(false);
+  });
+
+  it('a list or a choice with data-action acts when it changes (a change event stays in the panel’s shadow root)', async () => {
+    const select = shadow().querySelector('select')!;
+    select.value = '3';
+    // As the browser sends it: it bubbles, but is not composed, so it never reaches the panel's host element.
+    await act(async () => void select.dispatchEvent(new Event('change', { bubbles: true })));
+    const radio = shadow().querySelector<HTMLInputElement>('input[type=radio]')!;
+    radio.checked = true;
+    await act(async () => void radio.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(sent).toEqual(['db', 'how']);
+  });
+
+  it('its plugin updated while the tab is open (the panel gone a moment): drawn again in the new place, and its buttons work', async () => {
+    const state = (globalThis as unknown as { panelState: { registeredPanels: unknown[] } }).panelState;
+    // The same tree as at first (only the store changed), so React keeps the component and its refs.
+    const draw = () =>
+      act(async () =>
+        root.render(
+          <StrictMode>
+            <PluginPanelView pluginId="p" panelId="sql" />
+          </StrictMode>,
+        ),
+      );
+    const saved = state.registeredPanels;
+    state.registeredPanels = [];
+    await draw();
+    expect(host.textContent).toContain('not available');
+    state.registeredPanels = [{ pluginId: 'p', id: 'sql', title: 'SQL' }];
+    await draw();
+    for (let i = 0; i < 50 && !host.querySelector('[aria-busy]')?.shadowRoot?.querySelector('[data-action="other"]'); i++) await tick();
+    expect(button('other')).not.toBeNull();
+    await click(button('other'));
+    expect(sent).toEqual(['other']);
+    state.registeredPanels = saved;
   });
 
   it('when nothing runs, Stop is hidden (by the kit’s style); if pressed anyway, it is an ordinary action', async () => {
